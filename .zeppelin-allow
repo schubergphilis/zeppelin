@@ -1,0 +1,2419 @@
+[[allow]]
+rule_id = 'cidr-range'
+match = '192.168.0.0/16'
+reason = 'RFC 1918 CIDR range defined as a source code constant'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Esc Back'
+path = 'src/zeppelin/tui/'
+reason = 'Keyboard shortcut label misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Esc Cancel'
+reason = 'Keyboard shortcut label misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus von Braun'
+path = 'src/zeppelin/plugins/'
+reason = 'Generic example name in algorithm documentation comments'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Complete Zeppelin'
+path = 'src/zeppelin/'
+reason = 'Class docstring phrase misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Email Address'
+path = 'src/zeppelin/'
+reason = 'Docstring example string misdetected as a person name'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "Category.SECRET:\n            boost_amount"
+path = 'src/zeppelin/'
+reason = 'Category.SECRET enum reference misdetected as a hardcoded secret'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'credentials": {Category.SECRET:'
+path = 'src/zeppelin/'
+reason = "Dict key 'credentials' in source code matched as a secret keyword"
+
+[[allow]]
+rule_id = 'aws-access-key-id'
+match = 'AKIAZ3MLJBWOFAKEKEY1'
+reason = 'Synthetic AWS access key ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'aws-account-id'
+match = '123456789012'
+reason = 'Synthetic AWS account ID in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws-cn:s3:::cn-demo-bucket'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws-us-gov:s3:::gov-demo-bucket'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:iam::123456789012:role/DeployRole'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:s3:::my-demo-bucket'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:o365/stub'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'bsn'
+match = '123456782'
+reason = 'Synthetic BSN test fixture in the test plugin source'
+
+[[allow]]
+rule_id = 'cidr-range'
+match = '10.0.0.0/16'
+reason = 'CIDR example in a code comment explaining detection behavior'
+
+[[allow]]
+rule_id = 'cidr-range'
+match = '10.0.0.0/8'
+reason = 'RFC 1918 CIDR range defined as a source code constant'
+
+[[allow]]
+rule_id = 'cidr-range'
+match = '172.16.0.0/12'
+reason = 'RFC 1918 CIDR range defined as a source code constant'
+
+[[allow]]
+rule_id = 'cidr-range'
+match = '192.168.1.0/24'
+reason = 'Synthetic CIDR range in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'cloud-resource-id'
+match = 'ami-0123456789abcdef0'
+reason = 'Synthetic cloud resource ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'cloud-resource-id'
+match = 'i-0abcdef1234567890'
+reason = 'Synthetic cloud resource ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'cloud-resource-id'
+match = 'sg-12345678'
+reason = 'Synthetic cloud resource ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'cloud-resource-id'
+match = 'vpc-abcdef01'
+reason = 'Synthetic cloud resource ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:postgresql://admin:s3cr3t@db.internal:5432/app'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3t@db.internal.corp:5432/mydb'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3t@db.internal:5432/mydb'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3t@localhost:5432/mydb'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://root:password@prod-db.corp:5432/app'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://user:pass@host/db'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgresql://appuser:Str0ngP@ss@13.84.33.231/mydb'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = '13.84.33.231'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db.internal'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db.internal.corp'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'prod-db.corp'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'redis.default.svc.cluster.local'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'cpr'
+match = '010199-1234'
+reason = 'Synthetic Danish CPR number in spec example or test fixture'
+
+[[allow]]
+rule_id = 'cpr'
+match = '211062-5629'
+reason = 'Synthetic Danish CPR number in spec example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'a@b.com'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'git@github.com'
+reason = 'git SSH URL scheme in a code comment, not a real email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan@devries.nl'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan@test.nl'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jane.doe@company.nl'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'password@prod-db.corp'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 's3cr3t@db.internal'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 's3cr3t@db.internal.corp'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'trailing.@company.nl'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'user@mail.company.nl'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'env-url'
+match = 'https://dev.myapp.com'
+reason = 'Synthetic environment URL in spec example or test fixture'
+
+[[allow]]
+rule_id = 'foedselsnummer'
+match = '01019112310'
+reason = 'Synthetic Norwegian foedselsnummer in spec example or test fixture'
+
+[[allow]]
+rule_id = 'github-pat'
+match = 'ghp_ABCDEFghijklmnop1234567890ABCDEF1234'
+reason = 'Synthetic GitHub PAT in spec example or test fixture'
+
+[[allow]]
+rule_id = 'github-pat'
+match = 'ghp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX12345'
+reason = 'Synthetic GitHub PAT in spec example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'admin_password = "xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'api_key: "a8f2k9x3m5p7r1t4w2y6"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = "xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password => "xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password": "mySecret123"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = "xK9#mP2$vL5nQ@7wRbTj3"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'iban'
+match = 'DE89370400440532013000'
+reason = 'Synthetic IBAN in spec example or test fixture'
+
+[[allow]]
+rule_id = 'iban'
+match = 'NL91 ABNA 0417 1643 00'
+reason = 'Synthetic IBAN in spec example or test fixture'
+
+[[allow]]
+rule_id = 'iban'
+match = 'NL91ABNA0417164300'
+reason = 'Synthetic IBAN in spec example or test fixture'
+
+[[allow]]
+rule_id = 'iban'
+match = 'nl91abna0417164300'
+reason = 'Synthetic IBAN in spec example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'db.internal.corp'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'db01.us-east.corp'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'db01.corp.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'myapp.office.local'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'redis.default.svc.cluster.local'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'registry.internal.corp'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'server01.corp.internal'
+reason = 'Example hostname in a code comment illustrating internal hostname detection'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'svc.cluster.local'
+reason = 'Kubernetes hostname suffix listed in INTERNAL_HOSTNAME_SUFFIXES constant'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = 'Server=13.84.33.231;Database=main;User Id=sa;Password=Str0ngP@ss;'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = 'Server=prod-db.corp;Database=main;User Id=sa;Password=Str0ngP@ss;'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string-host'
+match = '...'
+reason = 'Placeholder value from ODBC docstring example misclassified as a public hostname'
+
+[[allow]]
+rule_id = 'odbc-connection-string-host'
+match = '13.84.33.231'
+reason = 'Host from synthetic ODBC connection string in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string-host'
+match = 'prod-db.corp'
+reason = 'Host from synthetic ODBC connection string in documentation or test fixture'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Jan de Vries'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'John Smith'
+reason = 'Generic example name in algorithm documentation comments'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'John Smith\nReviewed'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller'
+reason = 'Generic example name in algorithm documentation comments'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Maria Elena Rodriguez'
+reason = 'Generic example name in algorithm documentation comments'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Pieter van den'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Van Halen'
+reason = 'Generic example name in algorithm documentation comments'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Zeppelin Scan'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'van der Berg'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'personnummer'
+match = '19811228-9874'
+reason = 'Synthetic Swedish personnummer in spec example or test fixture'
+
+[[allow]]
+rule_id = 'personnummer'
+match = '811228+9874'
+reason = 'Synthetic Swedish personnummer in spec example or test fixture'
+
+[[allow]]
+rule_id = 'personnummer'
+match = '811228-9874'
+reason = 'Synthetic Swedish personnummer in spec example or test fixture'
+
+[[allow]]
+rule_id = 'phone'
+match = '+12125551234'
+reason = 'Synthetic example phone number in documentation or test fixture'
+
+[[allow]]
+rule_id = 'phone'
+match = '+31612345678'
+reason = 'Synthetic example phone number in documentation or test fixture'
+
+[[allow]]
+rule_id = 'phone'
+match = '+4930123456'
+reason = 'Synthetic example phone number in documentation or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.0.0.5'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.1.2.3'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.2.3.4'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.5.6.7'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '172.16.0.0'
+reason = 'RFC 1918 boundary address defined as a source code constant'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '172.16.0.1'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '172.16.0.5'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '172.31.255.255'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '192.168.1.0'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '192.168.10.50'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-cidr'
+match = '203.0.114.0/24'
+reason = 'Synthetic public CIDR range in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-cidr'
+match = '8.8.8.0/24'
+reason = 'Synthetic public CIDR range in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '13.84.33.231'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '172.32.0.1'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '203.0.114.0'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '8.8.8.0'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '93.184.216.34'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'ssn'
+match = '078-05-1120'
+reason = 'Synthetic SSN test fixture in the test plugin source'
+
+[[allow]]
+rule_id = 'steuer_id'
+match = '86095742719'
+reason = 'Synthetic German Steuer-ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Checkout Zeppelin'
+path = '.github/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Resolve Zeppelin'
+path = '.github/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Run Zeppelin'
+path = '.github/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Fetch Zeppelin'
+path = 'scripts/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:my-service'
+path = 'docs/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:o365'
+path = 'docs/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = '...'
+path = 'docs/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan@example.nl'
+path = 'docs/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'zeppelin-collect@users.noreply.github.com'
+path = 'docs/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'API_KEY = "test-key-1234"'
+path = 'docs/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://...`'
+path = 'docs/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:` resource: confidence halved\n- `"
+path = 'docs/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret:o365/*`),'
+path = 'docs/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = 'Server=...;Password=...`) | `odbc-connection-string` | RED (+ AMBER for private/internal host) |'
+path = 'docs/'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Claude Code'
+path = 'docs/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Dutch Burgerservicenummer'
+path = 'docs/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Push ScanningScreen'
+path = 'docs/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Zhang Wei"'
+path = 'docs/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'cidr-range'
+match = '10.42.0.0/16'
+path = 'openspec/'
+reason = 'Synthetic CIDR range in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = ').'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'env-url'
+match = 'https://test.myapp.com'
+path = 'openspec/'
+reason = 'Synthetic environment URL in spec example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Auth: fine-grained'
+path = 'openspec/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Password=Str0ngP@ss;"'
+path = 'openspec/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'api_key = actual_secret_value"'
+path = 'openspec/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password: abc123"`'
+path = 'openspec/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret:o365/stub`'
+path = 'openspec/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'staging.api.corp'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Addr, Address'
+path = 'openspec/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.0.0.42'
+path = 'openspec/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.42.0.0'
+path = 'openspec/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-access-key-id'
+match = 'AKIAQWERTY1234567890'
+path = 'tests/'
+reason = 'Synthetic AWS access key ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'aws-access-key-id'
+match = 'AKIAXXXXXXXXXXXXXXXX'
+path = 'tests/'
+reason = 'Synthetic AWS access key ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'aws-access-key-id'
+match = 'AKIA0000000000000000'
+path = 'tests/'
+reason = 'Synthetic AWS access key ID in spec example or test fixture'
+
+[[allow]]
+rule_id = 'aws-account-id'
+match = '000000000000'
+path = 'tests/'
+reason = 'Synthetic AWS account ID in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-account-id'
+match = '987654321098'
+path = 'tests/'
+reason = 'Synthetic AWS account ID in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws-cn:secretsmanager:cn-north-1:123456789012:secret:prod/key"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws-us-gov:secretsmanager:us-gov-west-1:123456789012:secret:gov/key"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = "arn:aws:iam::123456789012:role/TestRole'\\n"
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:iam::987654321098:role/DeployRole"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:s3:::my-bucket/object"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:eu-west-1:123456789012:secret:svc/key"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:us-east-1:000000000000:secret:o365/stub"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:us-east-1:000000000000:secret:test/x"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:key"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'aws-arn'
+match = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:o365/stub"\n'
+path = 'tests/'
+reason = 'Synthetic AWS ARN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'bsn'
+match = '111111110'
+path = 'tests/'
+reason = 'Synthetic Dutch BSN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'bsn'
+match = '999999990'
+path = 'tests/'
+reason = 'Synthetic Dutch BSN in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'cidr-range'
+match = '10.20.30.0/24'
+path = 'tests/'
+reason = 'Synthetic CIDR range in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://rabbit:s3cure@mq.intranet:5672/vhost'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'ftp://deploy:ftptoken@files.corp:21/uploads'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'ldap://admin:ldappass@ldap.internal:389'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mongodb+srv://admin:hunter2@cluster.prod.internal/mydb'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mongodb://admin:p%40ssword@cluster.internal/db'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mongodb://root:r00tp@ss@mongo.corp:27017/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mysql://dbuser:Str0ng!P@ss@mysql-server.lan:3306/production'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:admin@prod-db.internal:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3t@10.0.1.50:5432/mydb'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3t@db.amazonaws.com:5432/mydb'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3t@db.internal:5432/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3t@db.internal:5432/myapp'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:s3cr3tP@ss@db.internal:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:xK9mP2vL@localhost:5432/mydb'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://appuser:Str0ngP@ssw0rd!@db.internal:5432/myapp'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://dbadmin:Str0ngP@ssw0rd!@prod-postgres.cluster.internal:5432/appdb'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://user:fakepass@localhost/devdb\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://user:fakepass@prod-db.internal/appdb\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://user:pass@host/db\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgresql://user:p4ssw0rd@10.0.1.50:5432/db'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgresql://user:pass@'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'redis://default:cacheP@ss!@cache.internal:6379'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'redis://default:redispass@cache.private:6379'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = '10.0.1.50'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'cache.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'cache.private'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'cluster.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'cluster.prod.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db.amazonaws.com'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'files.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'ldap.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mongo.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mq.intranet'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mysql-server.lan'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'prod-db.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'prod-postgres.cluster.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'admin@prod-db.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'alice@test.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'fakepass@prod-db.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ftptoken@files.corp'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'hunter2@cluster.prod.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan@x.com'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ldappass@ldap.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'maria@test.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'mgr@test.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'njan@test.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ops@acme-corp.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ops@acme.com'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'other@real.com'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'p%40ssword@cluster.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'redispass@cache.private'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 's3cr3t@db.amazonaws.com'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 's3cure@mq.intranet'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'secret@corp.com'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ss@db.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ss@mongo.corp'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ss@mysql-server.lan'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'test@real.com'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'user@github.com'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'env-url'
+match = 'https://staging.app.com'
+path = 'tests/'
+reason = 'Synthetic environment URL in spec example or test fixture'
+
+[[allow]]
+rule_id = 'github-pat'
+match = 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh01'
+path = 'tests/'
+reason = 'Synthetic GitHub PAT in spec example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'API_KEY = "sk-ant-1234567890abcdef1234567890abcdef"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'API_KEY="quoted_value"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "API_KEY='single_quoted'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'API_KEY=abc123"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'API_KEY=abc123\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'API_KEY=fakeapikey123\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'AWS_SECRET_ACCESS_KEY = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'AWS_SECRET_ACCESS_KEY=AKIAIOSFODNN7EXAMPLE"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCY",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYFAKEKEY'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "DATABASE_URL = 'postgresql://appuser:Str0ngP@ss@13.84.33.231/mydb'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://admin:s3cr3t@db.internal:5432/app\n"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://admin:s3cr3tP@ss@db.internal:5432/app",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://appuser:Str0ngP@ssw0rd!@db.internal:5432/myapp'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://user:changeme@localhost/mydb'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://user:fakepass@localhost/devdb\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://user:fakepass@prod-db.internal/appdb\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://user:pass@host/db",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://user:pass@host/db"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://user:pass@host/db\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DB_PASSWORD = "h8KqzXp9!vR3"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DB_PASSWORD="Kj8mP2xQ9n"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "PASSWORD': 'Str0ngDBp@ssw0rd!'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "PWD=p@ssword123;'\","
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "Password=Str0ngP@ss'\\n\""
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "Password=Str0ngP@ss;'\","
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Pwd = xK9mP2nL5qR8vW\n"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "Pwd=s3cr3t;'\","
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'SECRET = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:svc/key"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "SECRET_KEY = 'xK9#mP2$vL5nRqW7!bTj3hNyZpCd8sAe'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'SECRET_KEY=django-insecure-a8f2k9x3m5p7r1t4",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'SECRET_KEY=django-insecure-xK9mP2vL5nRqW7bTj3hNyZp'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'SECRET_KEY=mysecretvalue"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": "AKIAIOSFODNN7EXAMPLE"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": "actual_secret_value"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": "ghp_1234567890abcdefABCDEF"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": "some-api-key-value"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": match_value,'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'api_key = "sk-ant-1234567890abcdef1234567890abcdef"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'api_key = abc123\n",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'api_key = actual_secret_value",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'api_key: xK9mP2nL5qR8vW\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'auth": auth_no_colon}}})'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'old_password = "xK9#mP2$vL5nQ@7wR"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password          = "Str0ngP@ssw0rd!"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = "Kj8mP2xQ"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = "R3alS3cret!x9z"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = "xK9#mP2$vL5n"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = old_secret\n"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = s3cr3t\n",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = s3cr3t\n"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password = xK9mP2nL5qR8vW\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password": "Set description: abc"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password": "xK9mP2nL5qR8vW"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password: mySecret123",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password: mySecret123\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password: s3cr3t\n"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password:"R3alS3cret!x9z"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret:gov/key"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:gov/key\"\\n'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:o365/*\",',"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:o365/*\",\\n'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret:o365/stub"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:o365/stub\"'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret:o365/stub",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:o365/stub\"\\n'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret:prod/key"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:prod/key\"\\n'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret:svc/key"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "secret:test/x\"\\n'"
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret_key": "dGhpcyBpcyBhIHRlc3Qh"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'spring.datasource.password=xK9mP2nL5qR8vW\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'spring.datasource.password=xK9mP2nL5qR8vW\n"]'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh01"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = "ghp_ABCDEFghijklmnop1234567890ABCDEF1234"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = "ghx_ABCDEFghijklmnop1234567890ABCDEF1234"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = "tui_org_allowed_value"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = f"{no_alg_header}.{_JWT_PAYLOAD}.{_JWT_SIG}"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = f"{prefix}ABCDEFghijklmnop1234567890ABCDEF1234"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'app.internal.corp'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'app.staging.private'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'cache.svc.cluster.local'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'cluster.prod.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'printer.office.lan'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'prod-postgres.cluster.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'web.my.local'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = 'Data Source=10.0.1.50;Initial Catalog=mydb;User ID=admin;Pwd=s3cr3t;'
+path = 'tests/'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = "Server=db.corp;Password=Str0ngP@ss'\\n\""
+path = 'tests/'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = 'Server=db.internal;UID=user;PWD=p@ssword123;'
+path = 'tests/'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string-host'
+match = '10.0.1.50'
+path = 'tests/'
+reason = 'Host from synthetic ODBC connection string in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string-host'
+match = 'db.corp'
+path = 'tests/'
+reason = 'Host from synthetic ODBC connection string in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string-host'
+match = 'db.internal'
+path = 'tests/'
+reason = 'Host from synthetic ODBC connection string in documentation or test fixture'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Anna von Trapp'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Anna-Maria Schmidt'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'De Vries'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "De Vries'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Erik af Lindberg'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Het Vries'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'IAM ARN'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "JOHN SMITH'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Jan de Vries'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "John Smith'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Klaus Mueller'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Lars Joergensen'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Lars Joergensen'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Marco di Rossi'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Maria Elena Rodriguez'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Pieter van den Broek'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Pieter van den Broek'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Sven av Nordhagen'"
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'af Lindberg'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'de Vries'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.0.1.50'
+path = 'tests/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.0'
+path = 'tests/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.40'
+path = 'tests/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.255.255.255'
+path = 'tests/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '192.168.255.255'
+path = 'tests/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '192.168.5.5'
+path = 'tests/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '11.0.0.1'
+path = 'tests/'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '172.15.255.255'
+path = 'tests/'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'public-ip'
+match = '192.169.0.1'
+path = 'tests/'
+reason = 'Synthetic public IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = "odbc-connection-string"
+match = "Server=...;Password=...`` format is distinctive enough to"
+reason = "False positive - not actually sensitive data"
+path = "src/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "xK9mP2nL5qR8vW"
+reason = "Example or placeholder credential - not a real secret"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "ghp_1234567890abcdefABCDEF"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "a8f2k9x3m5p7r1t4w2y6"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "dGhpcyBpcyBhIHRlc3Qh"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "AKIAIOSFODnn7exampl"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "ghx_ABCDEFghijklmnop1234567890ABCDEF1234"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "private-key"
+match = "-----BEGIN RSA PRIVATE KEY-----\" header and valid base64 body\n- WHEN the private-key detector runs\n- THEN a finding with rule_id \"private-key\" and confidence 0.95 is produced\n\n#### Scenario: all six key types detected\n\n- GIVEN a PEM block for each of RSA PRIVATE KEY, PRIVATE KEY, ENCRYPTED PRIVATE KEY, OPENSSH PRIVATE KEY, DSA PRIVATE KEY, EC PRIVATE KEY\n- WHEN the private-key detector runs\n- THEN a finding is produced for each\n\n#### Scenario: empty PEM block suppressed\n\n- GIVEN text containing \"-----BEGIN PRIVATE KEY-----"
+reason = "Example or placeholder credential - not a real secret"
+path = "openspec/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "a8f2k9x3m5p7r1t4w2y6"
+reason = "Example or placeholder credential - not a real secret"
+path = "openspec/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "dGhpcyBpcyBhIHRlc3Q="
+reason = "Example or placeholder credential - not a real secret"
+path = "openspec/"
+
+[[allow]]
+rule_id = "person-name"
+match = "Jan de Vries``"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "person-name"
+match = "Jane Doe\\n\""
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "aws-arn"
+match = "arn:aws:s3:::bucket-name"
+reason = "Synthetic finding in documentation example or test fixture"
+
+[[allow]]
+rule_id = "aws-arn"
+match = "arn:aws:s3:::my-production-bucket"
+reason = "Synthetic finding in documentation example or test fixture"
+
+[[allow]]
+rule_id = "aws-arn"
+match = "arn:aws:iam::123456789012:role/${var.role"
+reason = "Synthetic finding in documentation example or test fixture"
+
+[[allow]]
+rule_id = "aws-arn"
+match = "arn:aws:iam::123456789012:role/Admin"
+reason = "Synthetic finding in documentation example or test fixture"
+
+[[allow]]
+rule_id = "aws-arn"
+match = "arn:aws:iam::123:role/${var.role"
+reason = "Synthetic finding in documentation example or test fixture"
+
+[[allow]]
+rule_id = "env-url"
+match = "https://staging.myapp.com/api"
+reason = "Synthetic finding in documentation example or test fixture"
+
+[[allow]]
+rule_id = "email"
+match = "user@real.com"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.3.4.5'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.4.5.6'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.6.7.8'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.7.8.9'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.7.8.10'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.8.9.10'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.9.10.11'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.9.10.12'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.10.11.12'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.12.13.14'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.41'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.42'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.43'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.44'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.45'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.58'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.51'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.52'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.53'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.54'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.55'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.56'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.57'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.30.40.59'
+path = 'tests/'
+reason = 'Synthetic private IP address in test fixture'
+
+[[allow]]
+rule_id = 'bsn'
+match = '444444440'
+path = 'tests/'
+reason = 'Synthetic BSN in test fixture'
+
+[[allow]]
+rule_id = "connection-string"
+match = "mssql://sa:sa@localhost/master"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "connection_string = 'mssql://sa:sa@localhost/master'"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "email"
+match = "test@test.nl"
+reason = "Test fixture with synthetic data"
+
+[[allow]]
+rule_id = "email"
+match = "real@email.com"
+reason = "Test fixture with synthetic data"
+
+[[allow]]
+rule_id = "email"
+match = "real@test.com"
+reason = "Test fixture with synthetic data"
+
+[[allow]]
+rule_id = "email"
+match = "new_email@test.com"
+reason = "Test fixture with synthetic data"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "xK9mP2vL5nQ7wR8tY3zA6bC1dE4fG0hJ2kMnOpQrStUvWxYz"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "hJ5kL9mN3pQ7rS1tU4vW8xY2zA6bC0dE3fG7iJkLmNoPqRs"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "secret_key = 'xK9mP2vL5nQ7wR8tY3zA6bC1dE4fG0hJ2kMnOpQrStUvWxYz'"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "api_token = 'hJ5kL9mN3pQ7rS1tU4vW8xY2zA6bC0dE3fG7iJkLmNoPqRs'"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "api_token='hJ5kL9mN3pQ7rS1tU4vW8xY2zA6bC0dE3fG7iJkLmNoPqRs'"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "person-name"
+match = "Maria Elena"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "bsn"
+match = "200000007"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "person-name"
+match = "Klaus Mueller\\n"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "private-ip"
+match = "10.0.0.2"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "aws-arn"
+match = "arn:aws:iam::123456789012:role/DeployRole'\\n"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "private-ip"
+match = "10.0.0.3"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "cidr-range"
+match = "10.0.1.0/24"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "person-name"
+match = "Thomas Bergmann"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "private-ip"
+match = "10.0.1.0"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "private-key"
+match = "-----BEGIN RSA PRIVATE KEY-----\\n\" + _RSA_KEY_BODY\n        findings = _scan_text(text, enabled_detectors=[\"private-key\"])\n        # Truncated block must not produce a high-confidence finding\n        hits = [f for f in findings if f.rule_id == \"private-key\"]\n        for hit in hits:\n            assert hit.confidence < 0.95, \"Truncated PEM block should not have full confidence\"\n\n    def test_empty_pem_block_suppressed(self):\n        \"\"\"SPEC: plugins-secrets-regex/private-key-detection — empty PEM block suppressed.\"\"\"\n        # BEGIN immediately followed by END — no actual key material\n        text = \"-----BEGIN PRIVATE KEY-----"
+reason = "Test fixture with synthetic data"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "api_key = 'AKIAIOSFODNN7EXAMPLE'"
+reason = "False positive - not actually sensitive data"
+path = "tests/"
+
+[[allow]]
+rule_id = "person-name"
+match = "Neutralise GitleaksPlugin"
+reason = "False positive - not actually sensitive data"
+path = "tests/"
+
+# Synthetic secret fixtures for the hardcoded-secret ReDoS regression tests (#142).
+# Global (no path) to match the sibling xK9 entries above — a global match also
+# allows the value where it appears in this .zeppelin-allow file itself, so the
+# allow file does not trip its own scan.
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password="xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'db.password="xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret_key="xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'AWS_SECRET_ACCESS_KEY=aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab",'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = '__password="xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'self.__password="xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'café_password="xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'passwörter_secret="xK9#mP2$vL5nQ@7wR"'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "token = \"org_guard_secret_value\""
+reason = "False positive - not actually sensitive data"
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Schuberg Philis B.V.'
+path = 'NOTICE'
+reason = 'Copyright holder in the NOTICE file, not a person'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Zeppelin Crash'
+reason = 'Product/tool name in the crash report banner, not a person'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Run Zeppelin'
+path = 'openspec/'
+reason = 'Workflow step name quoted in spec text, not a person'
+
+[[allow]]
+rule_id = 'email'
+match = 'abuse@schubergphilis.com'
+path = 'SECURITY.md'
+reason = 'Public security reporting contact, not personal data'
+
+[[allow]]
+rule_id = 'email'
+match = 'abuse@schubergphilis.com'
+path = 'CODE_OF_CONDUCT.md'
+reason = 'Public code of conduct enforcement contact, not personal data'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Schuberg Philis'
+path = 'SECURITY.md'
+reason = 'Company name in the security policy, not a person'

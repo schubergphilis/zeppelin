@@ -1,0 +1,198 @@
+# Composite GitHub Action for Zeppelin scanning.
+# Lives in the Zeppelin repo — GitHub downloads the repo's file contents as a
+# tarball (no .git folder) when this action runs from an external workflow.
+# Because Zeppelin now derives its version from git tags via hatch-vcs, the
+# install step detects the presence of .git and falls back to a git+https
+# install at the action's ref when there's no local history. No access token
+# is needed: the Zeppelin repository is public.
+#
+# Usage in consumer workflow:
+#
+#   - uses: actions/checkout@v5
+#   - uses: schubergphilis/zeppelin/.github/actions/scan@main
+#
+name: "Zeppelin Scan" # zeppelin: allow(person-name, reason="tool name, not a person")
+description: "Scan repository for sensitive data and classify AI-readiness"
+
+inputs:
+  python-version:
+    description: "Python version to use"
+    default: "3.13"
+  gitleaks-version:
+    description: "Gitleaks version to install"
+    default: "8.30.0"
+  spacy-model-version:
+    description: "spaCy English model version"
+    default: "3.8.0"
+  presidio:
+    description: "Install presidio for NER-based person name detection"
+    default: "true"
+  gitleaks:
+    description: "Install gitleaks for secret detection"
+    default: "true"
+  scan-args:
+    description: "Additional arguments for zeppelin scan (e.g., --show-allowed --verbose)"
+    default: ""
+  result-json-path:
+    description: "If set, write the result-json repository summary (no finding detail) to this path via --summary-json-out. The masked findings table still goes to the job log either way. Leave empty to produce no summary file."
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    # Resolve the Zeppelin install spec and the cache key.
+    #
+    # Three invocation modes to handle, in priority order:
+    #
+    # 1. Direct composite use with a version tag
+    #    (`uses: schubergphilis/zeppelin/.github/actions/scan@vX.Y.Z`). GitHub delivers
+    #    the action as a tarball without .git, so hatch-vcs cannot resolve a
+    #    version from source. Skip git resolution entirely by setting
+    #    SETUPTOOLS_SCM_PRETEND_VERSION from the ref itself. Auth-free, works
+    #    against public and private repos equally, and is the recommended
+    #    consumption pattern for a security tool.
+    #
+    # 2. Reusable workflow (scan.yml) — checks out Zeppelin with fetch-depth: 0
+    #    into .zeppelin-source, then invokes this composite via a local path.
+    #    github.action_path points inside that checkout, so .git is present
+    #    with reachable tags.
+    #
+    # 3. Direct composite use with a non-tag ref (`@main`, `@<sha>`). Fall
+    #    back to git+https install at the action's ref, which triggers a
+    #    fresh clone where hatch-vcs works. Requires the repo to be public or
+    #    consumer-supplied git auth; for private repos, pin to a release tag
+    #    (mode 1) instead.
+    - name: Resolve Zeppelin install spec # zeppelin: allow(person-name, reason="tool name, not a person")
+      id: zeppelin
+      shell: bash
+      run: |
+        set -euo pipefail
+        ZEPPELIN_ROOT="$(cd "${{ github.action_path }}/../../.." && pwd)"
+        echo "hash=$(sha256sum "$ZEPPELIN_ROOT/pyproject.toml" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+        ACTION_REPO="${GITHUB_ACTION_REPOSITORY:-}"
+        ACTION_REF="${GITHUB_ACTION_REF:-}"
+
+        # Mode 1: tag ref — emit pretend-version, install from the tarball.
+        # Matches vX.Y.Z, vX.Y.Z-pre, vX.Y.Z+build, and combinations.
+        if [[ "$ACTION_REF" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.+-]+)?)$ ]]; then
+          PRETEND_VERSION="${BASH_REMATCH[1]}"
+          echo "mode=pretend-version" >> "$GITHUB_OUTPUT"
+          echo "pretend-version=$PRETEND_VERSION" >> "$GITHUB_OUTPUT"
+          echo "spec=$ZEPPELIN_ROOT" >> "$GITHUB_OUTPUT"
+          echo "Resolved install: pretend-version=$PRETEND_VERSION (from action_ref=$ACTION_REF)"
+        # Mode 2: local path with reachable tags.
+        elif [ -d "$ZEPPELIN_ROOT/.git" ] && git -C "$ZEPPELIN_ROOT" describe --tags --abbrev=0 >/dev/null 2>&1; then
+          echo "mode=local-path" >> "$GITHUB_OUTPUT"
+          echo "spec=$ZEPPELIN_ROOT" >> "$GITHUB_OUTPUT"
+          echo "Resolved install: local path ($ZEPPELIN_ROOT)"
+        # Mode 3: git+https fallback. Needs a public repo (no auth wired).
+        elif [ -n "$ACTION_REPO" ] && [ -n "$ACTION_REF" ]; then
+          echo "mode=git-https" >> "$GITHUB_OUTPUT"
+          echo "spec=zeppelin-scanner @ git+https://github.com/${ACTION_REPO}@${ACTION_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved install: git+https at ${ACTION_REPO}@${ACTION_REF}"
+        else
+          echo "::error::Cannot resolve Zeppelin install: no usable local git history at $ZEPPELIN_ROOT and github.action_repository/github.action_ref are unset. If you're invoking this composite via a local path, check out Zeppelin with fetch-depth: 0 first. If you're invoking it directly, pin to a release tag (e.g. @v1.3.0)."
+          exit 1
+        fi
+
+    - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+      id: setup-python
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    # Cache the venv with presidio + spaCy model (~500MB). Stored outside the
+    # workspace so it never gets scanned. Split into restore/save so the cache
+    # is saved even when the scan fails (RED/AMBER).
+    #
+    # The key pins the EXACT Python patch (setup-python's resolved output), not
+    # the requested minor (`inputs.python-version` is e.g. "3.13"). A venv's
+    # bin/python symlinks into /opt/hostedtoolcache/Python/<patch>/...; when the
+    # runner image bumps the 3.13 patch, the old patch dir disappears and the
+    # cached venv's interpreter symlink dangles, so pip fails with exit 127
+    # ("cannot execute: required file not found"). Keying on the patch forces a
+    # rebuild on a patch bump instead of replaying a broken venv.
+    - name: Restore dependency cache
+      id: cache-deps
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
+      with:
+        path: ${{ runner.temp }}/zeppelin-venv
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}
+
+    - name: Create virtual environment
+      if: steps.cache-deps.outputs.cache-hit != 'true'
+      shell: bash
+      run: python -m venv "${{ runner.temp }}/zeppelin-venv"
+
+    - name: Add venv to PATH
+      shell: bash
+      run: echo "${{ runner.temp }}/zeppelin-venv/bin" >> $GITHUB_PATH
+
+    # SETUPTOOLS_SCM_PRETEND_VERSION is empty except in mode 1 (tag ref), where
+    # it carries the version parsed from github.action_ref. In that mode the
+    # tarball has no .git, so hatch-vcs would fail without the pretend value.
+    # The variable is universal (no _FOR_zeppelin suffix) because hatch-vcs 0.5
+    # does not respect the per-package variant reliably; step-scoping keeps it
+    # from leaking into unrelated builds, and in practice only zeppelin itself
+    # is built from source here (presidio, spacy, etc. arrive as wheels).
+    - name: Install heavy dependencies
+      if: steps.cache-deps.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.zeppelin.outputs.pretend-version }}
+      run: |
+        pip install "${{ steps.zeppelin.outputs.spec }}"
+        if [ "${{ inputs.presidio }}" = "true" ]; then
+          pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${{ inputs.spacy-model-version }}/en_core_web_lg-${{ inputs.spacy-model-version }}-py3-none-any.whl"
+        fi
+
+    # Always install Zeppelin fresh so it's the latest version from the ref
+    # the consumer pinned (e.g., @main, @v1.0.0). This is fast — heavy deps
+    # are already in the cached venv.
+    - name: Install Zeppelin # zeppelin: allow(person-name, reason="tool name, not a person")
+      shell: bash
+      env:
+        SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.zeppelin.outputs.pretend-version }}
+      run: |
+        pip install "${{ steps.zeppelin.outputs.spec }}"
+
+    - name: Install gitleaks
+      if: inputs.gitleaks == 'true'
+      shell: bash
+      run: |
+        curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${{ inputs.gitleaks-version }}/gitleaks_${{ inputs.gitleaks-version }}_linux_x64.tar.gz" \
+          | tar xz -C /usr/local/bin gitleaks
+
+    # Disable a detector whose dependency was not installed; otherwise the scan
+    # fails loud under the strict-init policy (presidio: spaCy model missing;
+    # gitleaks: binary missing). Passing --disable-plugin makes the reduced
+    # coverage an explicit, recorded choice rather than a silent skip.
+    #
+    # --summary-json-out writes the summary to a file, leaving stdout free for the
+    # masked findings table. Redirecting stdout instead would put the summary in
+    # the file and nothing in the job log, so a result-json run would be the only
+    # kind of run that logs no findings at all.
+    - name: Run Zeppelin scan # zeppelin: allow(person-name, reason="tool name, not a person")
+      shell: bash
+      run: |
+        DISABLE_ARGS=""
+        if [ "${{ inputs.presidio }}" != "true" ]; then
+          DISABLE_ARGS="--disable-plugin presidio_pii"
+        fi
+        if [ "${{ inputs.gitleaks }}" != "true" ]; then
+          DISABLE_ARGS="$DISABLE_ARGS --disable-plugin gitleaks"
+        fi
+        # An array, not a string: the path is a single argument and must survive
+        # word-splitting, unlike DISABLE_ARGS and scan-args which rely on it.
+        SUMMARY_ARGS=()
+        if [ -n "${{ inputs.result-json-path }}" ]; then
+          SUMMARY_ARGS=(--summary-json-out "${{ inputs.result-json-path }}")
+        fi
+        zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
+
+    - name: Save dependency cache
+      if: always() && steps.cache-deps.outputs.cache-hit != 'true'
+      uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
+      with:
+        path: ${{ runner.temp }}/zeppelin-venv
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}

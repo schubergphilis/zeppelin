@@ -1,0 +1,51 @@
+# caller-workflow.yml — example caller workflow for an onboarded repo
+#
+# Copy this to .github/workflows/zeppelin-scan.yml in the onboarded repo.
+# Adjust org-config-repo and org-config-path to match your central config repo.
+#
+# Prerequisites:
+# - The central config repo (e.g. example-org/zeppelin-configs) exists with the
+#   zeppelin/ directory containing .zeppelin.toml, .zeppelin-allow, repos.toml
+# - A fine-grained PAT with contents:read + actions:read is stored as an
+#   org-level Actions secret named ZEPPELIN_CONFIG_PAT with all-repositories
+#   visibility (covers the entire org, no per-repo PAT scoping needed)
+# - This repo is listed in repos.toml in the central config repo
+
+name: Zeppelin Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  scan:
+    uses: schubergphilis/zeppelin/.github/workflows/scan.yml@main
+    with:
+      # The central config repo containing org-level Zeppelin config.
+      # Omit to scan with local config only (no org config merge).
+      org-config-repo: example-org/zeppelin-configs
+
+      # Path within org-config-repo that contains .zeppelin.toml and .zeppelin-allow.
+      # Default is "zeppelin" — matches the recommended central config repo layout.
+      org-config-path: zeppelin
+
+      # Python version to use. Default: "3.13"
+      # python-version: "3.13"
+
+      # Runner label for the scan job. Default: "ubuntu-24.04" (GitHub-hosted).
+      # Omit this unless your org has a runner pool your repo can reach — the
+      # default needs no runner infrastructure. If you do have one, either
+      # hardcode the label or read it from an Actions variable you control:
+      # runs-on: ${{ vars.ZEPPELIN_CI_RUNNER || 'ubuntu-24.04' }}
+      #
+      # Note: the variable must be set on YOUR repo (or your org), not on the
+      # Zeppelin repo. A called reusable workflow does not read the variables
+      # of the repository that hosts it, which is why this is an input.
+
+    secrets:
+      # Fine-grained PAT for reading the org config repo and fetching artifacts.
+      # Used on pull_request as well as push, so a PR is checked against the
+      # same org config as the push that follows it. A fork PR cannot reach the
+      # secret and falls back to local config.
+      CONFIG_PAT: ${{ secrets.ZEPPELIN_CONFIG_PAT }}

@@ -1,0 +1,1201 @@
+# Zeppelin - Architecture
+
+## Detection Categories
+
+Zeppelin detects four categories of sensitive data. Detection rules are language-agnostic by default — they scan file content regardless of programming language or tech stack.
+
+### Secrets
+
+- API keys and tokens (AWS, Azure, GCP, generic)
+- Passwords and credentials (hardcoded, in config files)
+- Private keys and certificates
+- Connection strings (databases, message queues)
+- OAuth client secrets
+- Webhook URLs with tokens
+
+### PII (Personally Identifiable Information)
+
+- Full names (in comments, test data, configuration) — see "Multi-language PII Detection" below
+- Email addresses
+- Phone numbers (Dutch, German, Scandinavian, US, and international formats)
+- National ID numbers (Dutch BSN, German Steuer-ID, US SSN, Nordic personal numbers, etc.)
+- Physical addresses
+- IP addresses (when tied to individuals)
+- Bank account numbers (IBAN, local formats)
+
+### Sensitive Infrastructure
+
+- Internal hostnames and FQDNs
+- Private IP addresses and CIDR ranges
+- Environment-specific URLs (staging, production endpoints)
+- Cloud resource identifiers (ARNs, resource IDs)
+- VPN/network configuration details
+- Internal domain names
+
+### Custom
+
+- Organization-specific patterns and keywords (defined via TOML config)
+- Customer-specific terminology or identifiers
+- Proprietary identifiers
+- Compliance-sensitive data patterns
+
+## Multi-language PII Detection
+
+The tool detects PII across multiple languages and naming conventions in Latin alphabet:
+
+- **Dutch names**: Including prefixes (van, van de, van der, de, het), e.g., "van der Berg", "de Vries"
+- **German names**: Including umlaut substitutions (ae/oe/ue), e.g., "Mueller", "Schroeder"
+- **Scandinavian names**: Including ae/oe/aa and patronymics (-son, -sen, -dottir), e.g., "Joergensen", "Oestergaard"
+- **US/English names**: Standard English name patterns
+- **Romanized Asian names**: Phonetically transliterated, e.g., "Zhang Wei", "Takahashi", "Nguyen"
+- Non-Latin scripts are out of scope
+
+Country-specific PII formats:
+
+| Country/Region | ID Numbers | Phone Formats | Address Patterns |
+|---|---|---|---|
+| Netherlands | BSN (9 digits, 11-check) | +31, 06-xxxxxxxx | Postcode: 1234 AB |
+| Germany | Steuer-ID, Personalausweis | +49 formats | PLZ: 5-digit |
+| Nordics (SE/NO/DK/FI) | Personnummer / CPR / Henkilotunnus | +46/+47/+45/+358 | Various postal formats |
+| USA | SSN (XXX-XX-XXXX) | +1, (XXX) XXX-XXXX | ZIP: 5 or 9 digit |
+
+## Plugin System
+
+### Plugin Interface
+
+Each plugin implements a simple interface:
+
+```python
+class ScannerPlugin(Protocol):
+    name: str                                    # Plugin identifier
+    version: str                                 # Plugin version
+    categories: list[Category]                   # What this plugin detects
+
+    def scan(self, context: ScanContext) -> list[Finding]:
+        """Scan the given context and return findings."""
+        ...
+
+    def configure(self, config: dict[str, Any]) -> None:
+        """Apply plugin-specific configuration."""
+        ...
+```
+
+### Plugin Config Schema
+
+Plugins declare their configurable options via an optional `config_schema()` classmethod. The TUI settings screen renders plugin configuration dynamically from this metadata — no TUI changes needed when a plugin adds or modifies options.
+
+```python
+@classmethod
+def config_schema(cls) -> list[ConfigOption]:
+    return [
+        ConfigOption(
+            key="min_confidence",
+            type="float",
+            default=0.1,
+            description="Minimum confidence threshold",
+            min=0.0,
+            max=1.0,
+        ),
+        ...
+    ]
+```
+
+`ConfigOption` is a frozen dataclass in `src/zeppelin/plugins/base.py`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `key` | `str` | TOML key name (e.g., `"max_file_size"`) |
+| `type` | `str` | One of: `"str"`, `"int"`, `"float"`, `"bool"`, `"list[str]"`, `"detectors"` |
+| `default` | `Any` | Default value when not configured |
+| `description` | `str` | One-line human-readable description |
+| `min` | `float \| int \| None` | Minimum (inclusive) for int/float fields |
+| `max` | `float \| int \| None` | Maximum (inclusive) for int/float fields |
+| `choices` | `list[str] \| None` | Valid values for str or detectors fields |
+| `section` | `str` | Grouping label (reserved for future use) |
+
+The `"detectors"` type is special: `choices` lists all available detector IDs from the plugin, and a `None` default means "all enabled". See `docs/design/SETTINGS_SCREEN.md` for the full design.
+
+Plugins that do not implement `config_schema()` show only an enable/disable toggle in the settings screen. All plugins should implement it.
+
+### Fatal Plugin Error Contract
+
+Three exception classes form the fatal-error family, all defined in `zeppelin.plugins.base` and re-exported from `zeppelin.scanner` for backward compatibility:
+
+```python
+# Preferred — import from the plugin contract module
+from zeppelin.plugins.base import FatalPluginError, PluginInitError, PluginExecutionError
+
+# Also works — scanner re-exports for existing callers
+from zeppelin.scanner import FatalPluginError, PluginInitError, PluginExecutionError
+```
+
+| Class | When to raise |
+|---|---|
+| `FatalPluginError` | Base class only — catch this to handle both failure modes; never raise it directly |
+| `PluginInitError(FatalPluginError)` | Plugin **cannot start**: missing model, missing or unimportable dependency, binary not in PATH, or any condition that prevents the detector from beginning work |
+| `PluginExecutionError(FatalPluginError)` | Plugin **started but could not complete**: external process timed out, exited with an error status, or crashed so the detector produced no valid result |
+
+Each exception carries the failing plugin's `plugin_name` and a human-readable `message` suitable for display to an end user.
+
+Plugin authors **MUST raise the appropriate subclass** rather than returning an empty findings list from a plugin that did not actually run. Returning `[]` from a failed plugin is a **contract violation** because the scanner cannot distinguish "failed and returned nothing" from "ran and found nothing". An empty result from a failure is cached as valid, the user sees a clean result with a detection layer silently missing, and because the file hash and plugin version still match, the stale entry will be served on every subsequent scan. For a tool that gates AI-readiness, this is the highest-cost failure mode.
+
+Any `FatalPluginError` propagates out of `Scanner.scan()` — it is the only exception family the scanner does not catch and swallow. The CLI translates it into exit code **255** (deliberately outside the TLP range 0/1/2, so CI gates that tolerate AMBER cannot mask an aborted scan) and a single stderr line:
+
+```
+Error: plugin '<name>' failed: <message>
+```
+
+Silent degradation is deliberately impossible: a configured plugin that cannot start or cannot complete fails the scan loudly.
+
+**Runtime errors are different.** An exception that occurs while scanning an individual file — not during plugin initialization or whole-repo execution — is a per-file runtime error. The scanner catches it, logs it, and continues. Only `FatalPluginError` (init failure or execution failure) is fatal.
+
+Plugin authors: the line between init/execution and per-file runtime is the scope of the failure. If you need a model, a binary, or an external service to process any file, validate that it exists and is usable before processing the first file — and raise `PluginInitError` if it is not. If that external process fails or times out during the scan itself, raise `PluginExecutionError`.
+
+### Unified Finding Format
+
+Every plugin produces findings in this structure (see `src/zeppelin/models.py` for the canonical implementation):
+
+```python
+@dataclass
+class Finding:
+    # Identity — id is a computed property, not set by plugins
+    rule_id: str                     # Which rule/detector triggered (e.g., "bsn", "aws-access-key")
+
+    # Classification
+    category: Category               # SECRET | PII | INFRASTRUCTURE | CUSTOM
+    severity: Severity               # CRITICAL | HIGH | MEDIUM | LOW
+    confidence: float                # 0.0 - 1.0 (from the plugin)
+
+    # Location
+    file_path: str                   # Relative path within the repo
+    line_number: int | None          # Line number (if applicable)
+    commit: str | None               # Git commit SHA (if from history scan)
+
+    # Content
+    match: str                       # The matched text (redacted in reports)
+    context: str                     # Surrounding context for human review
+    description: str                 # Human-readable explanation
+
+    # Source
+    plugin: str                      # Which plugin produced this finding
+
+    # Plugin-specific data (wrapper plugins preserve source tool details here)
+    metadata: dict[str, Any]         # e.g., gitleaks entropy, presidio entity type
+
+    # Allow-list resolution (populated by core engine, not plugins)
+    allowed: bool = False
+    allow_reason: str | None = None
+
+    @property
+    def id(self) -> str:             # Stable fingerprint (hash of file + line + commit + match + rule)
+        ...
+```
+
+### ScanResult
+
+The pipeline produces a `ScanResult` (see `src/zeppelin/models.py`) that collects all findings and pipeline metadata:
+
+```python
+@dataclass
+class ScanResult:
+    tlp_level: TLPLevel                   # GREEN / AMBER / RED
+    findings: list[Finding]               # Active + allowed findings (post-dedup)
+    suppressed: list[Finding]             # Below-threshold findings
+    allow_errors: list[tuple[Path, str]]  # Allow-list parse errors
+
+    # Diagnostic timing — does NOT affect classification, exit code, or any output format
+    timings: dict[str, float]             # plugin_name -> scan() wall-clock seconds
+    total_seconds: float                  # Grand-total scan wall clock (discovery through classify)
+
+    # Diagnostic plugin-run metadata — does NOT affect classification, exit code, or any output format
+    plugins_ran: list[str]                # Names of plugins that executed, in execution order
+    plugins_skipped: list[PluginSkip]     # Default-enabled plugins that did not run, unknown names, or modules that failed to import
+    plugin_errors: list[PluginError]      # Plugins invoked that raised a non-fatal exception (see PluginError)
+
+    # Diagnostic, opt-in — empty unless the caller asks for it
+    pre_dedup_findings: list[Finding]     # Findings before cross-plugin dedup; populated only when Scanner(retain_pre_dedup=True)
+```
+
+`timings` contains one entry per plugin whose `scan()` was invoked and completed successfully. A plugin is absent from `timings` when it was fully served from cache (no `scan()` call), when its `scan()` raised and was caught, or when it was disabled. `total_seconds` covers the whole pipeline including discovery, plugin execution, deduplication, allow-list, and classification — it is always `>= sum(timings.values())` since plugins run sequentially. Both fields default to empty/zero so existing construction sites remain valid.
+
+These fields are diagnostic only: they are logged at `INFO` level during the scan and attached to `ScanResult` for programmatic use. By default they do not appear in any output format. With the opt-in `--timing` flag, `--format result-json` gains a top-level `timing` block and the terminal prints a timing table; `--format json` and `--format sarif` never include timing under any circumstances. No plugin implementation is required to support timing — measurement happens at the orchestration boundary in `Scanner._run_plugins`. An optional per-plugin sub-timing interface is explicitly deferred (see design Decision 8 in `openspec/changes/archive/2026-06-08-perf-read-alloc-timing/design.md`).
+
+`plugins_ran` lists the names of all plugins that executed during the scan, in execution order. `plugins_skipped` carries a `PluginSkip` entry for each detection layer that did not run:
+
+```python
+@dataclass(frozen=True)
+class PluginSkip:
+    name: str    # Plugin name
+    reason: str  # One of: "cli_flag", "config", "unknown"
+```
+
+| `reason` | Meaning |
+|---|---|
+| `"cli_flag"` | Plugin was removed from the active set by `--disable-plugin` |
+| `"config"` | Plugin is default-enabled but absent from `plugins_enabled` in configuration |
+| `"unknown"` | Plugin expected to register but missing from the registry — either a name in the enabled set with no match (e.g. a typo), or a plugin module that raised on import, in which case `name` is the module's filename |
+
+Only **default-enabled** plugins that did not run appear in `plugins_skipped` — with one exception: a plugin module that fails to import is recorded regardless of `plugins_enabled`, because a failed import never reaches the code that would tell the registry its intended `default_enabled` value, so it cannot be dismissed as a normal opt-in absence. Aside from that case, opt-in plugins (`default_enabled=False`) that were simply never enabled are not listed — their absence is expected, not a degradation signal.
+
+Both `plugins_ran` and `plugins_skipped` default to empty lists so existing `ScanResult` constructors remain valid. They are **diagnostic only**: they MUST NOT affect TLP level, `active_findings`, `allowed_findings`, or the process exit code. The same contract applies to `timings`.
+
+`plugin_errors` closes the gap `plugins_skipped` cannot cover: a plugin that raised mid-scan was invoked (it belongs in `plugins_ran`, not `plugins_skipped`) but contributed no findings for that run — its cache hits are discarded along with its fresh results. Without this field, a plugin that crashed after starting is indistinguishable from one that ran cleanly and found nothing, which is exactly the failure mode that makes stale-entry detection unsafe (see the `cleanup-stale-requires-trustworthy-scan` rule; see "When stale removal is skipped" in User Manual §10). Each entry is a `PluginError`:
+
+```python
+@dataclass(frozen=True)
+class PluginError:
+    name: str     # Plugin name
+    message: str  # The exception rendered as text
+```
+
+`plugin_errors` defaults to an empty list and never affects classification, under the same contract as `timings` and `plugins_skipped` — but unlike `timings`, it is not purely internal: the `scan` command surfaces it to the user via a stderr warning line and the `plugin_errors` field in `--format result-json` (see "Result JSON Schema" below), mirroring how `plugins_skipped` is already reported.
+
+`pre_dedup_findings` holds the findings as the plugins produced them, before cross-plugin deduplication and confidence filtering — the set that still contains every plugin's `rule_id` for a value two plugins both reported, before deduplication keeps only the highest-confidence one and discards the rest. It is populated only when the caller opts in (`Scanner(..., retain_pre_dedup=True)`); every other caller leaves it empty and carries no second copy of the finding set. `zeppelin clean` is the first consumer: it needs to know that a `rule_id` cross-plugin deduplication discarded is still present in the codebase, not stale. Diagnostic only, same contract as `timings`.
+
+### Plugins
+
+| Plugin | Type | Wraps | Categories | Status |
+|--------|------|-------|------------|--------|
+| `test_plugin` | Internal | N/A (generates synthetic findings) | All (for testing) | ✓ Phase 1 — disabled by default |
+| `regex_pii` | Internal | Custom regex + checksums + `phonenumbers` | PII (structured: BSN, Steuer-ID, SSN, Nordic IDs, IBAN, email, phone) | ✓ Phase 2 — default-enabled |
+| `gitleaks` | Wrapper | Gitleaks CLI | SECRET | ✓ Phase 2 — default-enabled, fails loud if binary absent |
+| `infrastructure` | Internal | Custom regex patterns | INFRASTRUCTURE | ✓ Phase 3 — default-enabled |
+| `presidio_pii` | Internal | Microsoft Presidio NER | PII (unstructured: person names via NER) | ✓ Phase 3 — default-enabled, fails loud if spaCy model absent |
+| `secrets_regex` | Internal | Custom regex + structural validation | SECRET + INFRASTRUCTURE (dual findings for connection strings) | ✓ Phase 3.5.1 — default-enabled |
+| `structured_pii` | Internal | Column-header/key classification via keyword registry | PII (names, addresses, DOB in CSV columns, JSON/YAML key-inferred) | ✓ Phase 3.5.4 — default-enabled |
+| `credential_files` | Internal | Positional and structured credential file parsing | SECRET (passwords) + INFRASTRUCTURE (hosts/registries) | ✓ Phase 3.5.6 — default-enabled |
+| `custom_rules` | Internal | User-defined TOML rules | CUSTOM | Backlog |
+| `trufflehog` | Wrapper | TruffleHog CLI | SECRET | Phase 3+ |
+| `llm_verify` | Internal | Ollama (optional) | PII (verification of borderline findings) | Phase 4 |
+
+`regex_pii` handles structured PII using regex, checksums, and pip-installable libraries (`phonenumbers` for phone number validation). It has no external tooling dependencies — everything installs with the package itself. `presidio_pii` adds unstructured PII detection (person names) via NER. `presidio-analyzer` is a hard runtime dependency (no longer an opt-in extra), but a spaCy model must still be installed separately: `python -m spacy download en_core_web_lg`. Init failures (missing model, failed auto-download, broken NLP engine) are fatal under the strict-init policy: a configured plugin that cannot start raises `PluginInitError`, which the CLI translates into a non-zero exit. Silent degradation is rejected because a missed PII finding in a tool that signals AI-readiness can mean a data breach. Both plugins can coexist — the cross-plugin deduplication step handles overlap on email/phone.
+
+`credential_files` parses positional and structured credential file formats that other plugins handle only with blanket file-type boosts. It currently supports two formats: `.pgpass` (PostgreSQL password file — colon-delimited, field 5 = password, field 1 = host) and `.docker/config.json` (Docker registry auth blocks — base64 `user:password` in the `auth` field). It emits `pgpass-password` (SECRET, 0.95 confidence), `pgpass-host` (INFRASTRUCTURE), `docker-auth-password` (SECRET, 0.90 confidence), and `docker-auth-registry` (INFRASTRUCTURE). These findings are produced from structural parsing, not value-pattern matching — confidence reflects the format's unambiguity.
+
+`secrets_regex` provides zero-dependency secret detection that **complements** (not replaces) `gitleaks`. It focuses on detectors where Zeppelin offers genuine differentiation over gitleaks' many prefix rules: full URI parsing for connection strings, context-aware keyword + entropy detection, structural PEM validation, JWT header decoding, and a minimal prefix set (AWS AKIA, GitHub PATs). Connection strings emit **two findings per match**: a SECRET finding for the embedded password and an INFRASTRUCTURE finding for the host when the host is private, internal, or public. See "Dual-finding behavior" below.
+
+`secrets_regex` and `gitleaks` are designed to coexist. The cross-plugin deduplication step handles any overlap (e.g., both detecting the same AWS AKIA key). Gitleaks is default-enabled and required — operators who do not want secret detection must disable it explicitly (`--disable-plugin gitleaks`), at which point `secrets_regex` alone provides baseline secret coverage.
+
+**structured_pii column/key-inferred detection**: The `structured_pii` plugin detects PII in CSV, JSON, and YAML files using column headers and key names as the primary evidence. It fills the gap where `regex_pii` and `presidio_pii` cannot detect values like single-word names ("Jan", "de Vries"), street addresses ("Keizersgracht 123"), and dates of birth ("1990-05-15") that have no reliable regex pattern.
+
+**CSV (column-inferred)**: The plugin classifies each CSV column header using the shared keyword registry (`src/zeppelin/keywords.py`), then generates findings only for PII subtypes that existing plugins miss: names, addresses, and DOB. Email, phone, national ID, and financial columns are skipped because `regex_pii` handles those. Rule IDs are `column-inferred-name`, `column-inferred-address`, and `column-inferred-dob`.
+
+Confidence is based on header specificity:
+- Specific name headers (`first_name`, `last_name`, `fname`, etc.): 0.70 (REVIEW)
+- Ambiguous name header (`name`): 0.20 (SUPPRESSED — earns visibility through co-occurrence boosting)
+- Address headers (`street`, `city`, `zip_code`, etc.): 0.60 (REVIEW)
+- DOB headers (`date_of_birth`, `birthday`, etc.): 0.65 (REVIEW)
+
+**JSON/YAML (key-inferred)**: The plugin walks every mapping at any depth in `.json`, `.yaml`, and `.yml` files. Each key is classified using the shared keyword registry. PII-classified keys (names, addresses, DOB) generate findings at the same confidence tiers as CSV. Rule IDs are `key-inferred-name`, `key-inferred-address`, and `key-inferred-dob` — distinct from the `column-inferred-*` IDs used for CSV.
+
+**Sibling co-occurrence (JSON/YAML)**: Within a single JSON/YAML mapping, the count of PII-classified sibling keys is used to boost confidence. Each additional PII key in the same mapping adds `sibling_boost_per_key` (default: 0.05) to the finding's confidence, capped at `sibling_boost_cap` (default: 0.30). For example, a mapping with `first_name`, `last_name`, and `email` has two PII siblings relative to `first_name`, yielding a +0.10 boost. When sibling boosting is applied, `metadata["co_occurrence_applied"] = True` is set on the finding, which signals the pipeline co-occurrence boosting pass (Pass 2) to skip it — preventing double-counting. See `co_occurrence_applied` semantics below.
+
+Both tabular arrays (lists of employee records) and nested config structures (deeply nested application settings) are supported.
+
+**PII dataset flag**: When a CSV file has ≥3 PII-classified columns (including those handled by `regex_pii`), all findings in the file receive `metadata["pii_dataset"] = True`, displayed as `[pii-dataset]` in terminal output. This is informational — it does not change confidence or TLP.
+
+**Shared keyword registry**: `src/zeppelin/keywords.py` is the single source of truth for field/column/key classification. It provides segment-based matching (for .env/JSON/YAML keys) and exact matching (for CSV headers), with camelCase header normalization (`firstName` → `first_name`). Both `format_parsers.py` (confidence adjustment) and `structured_pii` (detection) use the same registry, ensuring consistency.
+
+**gitleaks placeholder suppression**: The gitleaks plugin suppresses findings whose matched value is a known placeholder (e.g., `REDACTED`, `CHANGEME`, `YOUR_PASSWORD_HERE`). These appear frequently in `.env.example` and template files — gitleaks flags them because they match password/secret patterns, but they carry zero risk. The matched value is stripped of surrounding quotes (`"`, `'`) and whitespace, then compared case-insensitively against a configurable list. Suppressed findings are dropped before entering the pipeline and never appear in output.
+
+Built-in defaults: `REDACTED`, `CHANGEME`, `PLACEHOLDER`, `REPLACE_ME`, `YOUR_PASSWORD_HERE`, `TODO`, `FIXME`, `EXAMPLE`, `DUMMY`, `FAKE`, `TEST`, `SAMPLE`.
+
+Configure via `suppress_placeholder_values` in `[plugins.gitleaks]`. When set, it **replaces** (not extends) the built-in defaults. Set to an empty list (`[]`) to disable placeholder suppression entirely.
+
+**presidio_pii entity scope**: Only PERSON detection is enabled by default. LOCATION detection is available but disabled by default due to high false positive rates on code repositories (timezone strings, AWS regions, config values). Enable via `enabled_entities = ["PERSON", "LOCATION"]` in `.zeppelin.toml`.
+
+**Dependency model**: Internal plugins may use any pip-installable Python library — these are standard dependencies declared in `pyproject.toml`. Wrapper plugins depend on external tools (separate binaries like gitleaks, trufflehog). External tools are auto-detected at runtime. A default-enabled wrapper plugin whose binary is absent raises `PluginInitError` and aborts the scan — silent skip is a contract violation because the user would see a clean result with a detection layer missing. To run without a wrapper plugin, disable it explicitly (`--disable-plugin gitleaks`) or install the binary.
+
+### Dual-finding behavior (`secrets_regex`)
+
+Connection strings (URI format and ODBC/ADO.NET key-value format) produce two independent findings from a single match:
+
+1. **SECRET finding** — the embedded password (e.g., `rule_id: connection-string`, category SECRET, severity CRITICAL).
+2. **INFRASTRUCTURE finding** — the host, when the host is classified as private (RFC 1918), internal (known organizational suffix), or public (routable). Private/internal hosts emit at 0.85–0.90 confidence; public hosts emit at 0.70 (REVIEW). Localhost, documentation IP ranges, and well-known DNS resolvers do not produce an INFRASTRUCTURE finding.
+
+Both findings are emitted at the same line number and can be allow-listed independently. This is intentional: a password might be a placeholder (`${DB_PASSWORD}`) while the host is still a real internal address worth flagging — or vice versa. In gitleaks, this pattern is architecturally impossible because gitleaks operates on the whole match and produces a single finding.
+
+### `net_classify` shared module
+
+`src/zeppelin/net_classify.py` is a shared utility module used by both `infrastructure` and `secrets_regex` to make consistent host classification decisions. It provides:
+
+| Function / class | Description |
+|---|---|
+| `classify_host(host) -> HostClass` | Primary entry point. Returns LOCALHOST, PRIVATE, INTERNAL, PUBLIC, or UNKNOWN. |
+| `is_localhost(host)` | True for `localhost`, `localhost.localdomain`, `127.x.x.x`, `::1`, `0.0.0.0`. |
+| `is_private_ip(ip_str)` | True for RFC 1918 addresses (10.x, 172.16-31.x, 192.168.x). Does not include loopback. |
+| `is_excluded_ip(ip_str)` | True for loopback, link-local, broadcast, `0.0.0.0`, RFC 5737 documentation ranges (192.0.2/24, 198.51.100/24, 203.0.113/24). |
+| `is_well_known_public_ip(ip_str)` | True for well-known public DNS resolvers (8.8.8.8, 1.1.1.1, 9.9.9.9, etc.) — not org-specific infrastructure. |
+| `is_multicast_or_reserved(ip_str)` | True for multicast (224.0.0.0/4) and reserved (240.0.0.0/4) ranges — not routable. |
+| `is_internal_hostname(hostname)` | True if the hostname ends with `.internal`, `.local`, `.corp`, `.lan`, `.private`, `.intranet`, or `.svc.cluster.local`. |
+| `HostClass` | StrEnum: `LOCALHOST`, `PRIVATE`, `INTERNAL`, `PUBLIC`, `UNKNOWN`. |
+
+Classification decision order in `classify_host`: localhost check → IP path (excluded → private → public) → hostname path (internal suffix → public) → UNKNOWN for bare words with no dots.
+
+Both `infrastructure` and `secrets_regex` import from this module to avoid logic duplication. Any update to host classification rules (e.g., adding a new internal suffix) takes effect in both plugins.
+
+### Scan Modes: Full, Diff, and Partial
+
+Zeppelin operates in one of three scan modes, selected at invocation time. All three run the identical pipeline (plugins, deduplication, context adjustment, allow-list, classification) over whatever file set the mode resolves — the mode changes *what is scanned*, never *how*.
+
+**Full scan** (default, `zeppelin scan` or `zeppelin scan .` from the repository root) — discovers and scans all files in the repository root (subject to exclude patterns). This is the only authoritative mode: it is the sole mode whose `result-json` payload can claim `scan_mode: "full"`, meaning the payload is an inventory of the whole repository it names. Full scans are used on push-to-main, scheduled runs, and any run that feeds the central dashboard.
+
+**Diff scan** (`--changed-since <ref>`) — constrains the scan to whole files changed since a git base ref. Zeppelin computes `git merge-base <ref> HEAD` (merge-base / three-dot diff semantics) and runs `git diff --name-only --diff-filter=ACMRT` to enumerate Added, Copied, Modified, Renamed (new path), and Type-changed files; deleted files are skipped. Whole files are scanned end-to-end — not just the changed hunks — so context-aware detectors see each match in its full file context and pre-existing findings in a touched file are surfaced.
+
+Diff mode is designed for PR workflows: it scans in time proportional to the PR's changed file set, not the entire repository.
+
+**Important limitations of diff mode:**
+
+- Diff mode is blind to unchanged files by construction. Secrets or PII in untouched files are not surfaced by the diff scan; they appear on the next full or scheduled scan.
+- If the base ref cannot be resolved (the path is not a git repository, the ref is unknown, git is unavailable, or the checkout is too shallow to contain the merge-base), the CLI exits **255** with an actionable error — it never scans zero files and reports a false GREEN.
+- The scan cache is forced off in diff mode (`cache_mode = "off"`, no read, no write). The win comes from scanning fewer files, not from caching.
+- Diff mode requires the scan target to be a single repository-root path — not a single file, not a subdirectory, and not two or more paths.
+- **Diff mode cannot see unchanged files; the full/scheduled scan is the safety net. Zeppelin is a classification signal for the dashboard — it is not a release gate.**
+
+Configured and default exclude patterns apply to the changed-file set in diff mode: a changed file under an excluded path is not scanned.
+
+**Partial scan** covers three invocation shapes that all get the same `scan_mode: "partial"` label because none of them is an authoritative inventory of the repository, even though only the first changes *how* the scan runs:
+
+- **Multi-path** (two or more `PATH` arguments) — `Scanner.scan()` takes an explicit `targets: list[Path] | None` parameter for this: a named regular file is added to the scan set with **no** exclude filtering (a human naming a path outranks a default-scope glob — dropping it would scan zero files and report a false GREEN), and a named directory is walked with exclude patterns applied exactly like a full scan. The scan set is `sorted(named_files | walked_files)`, so overlap, duplicates, and argument order all resolve for free.
+- **Single-file scan** (`zeppelin scan app.py`) — unchanged single-file mode, pre-dating this label: the scan root becomes the file's project root and the file set is that one file, with no exclude filtering.
+- **Subdirectory scan** (`zeppelin scan src/` from a git repository whose root is above `src/`) — an ordinary full discovery walk, unchanged; only its scan_mode label and banner are new, because a walk of `src/` was never a whole-repository inventory either.
+
+**Root resolution for two or more PATH arguments.** `resolve_scan_root()` (`src/zeppelin/config.py`, next to `find_project_root`) anchors each target (itself if a directory, else its parent) and walks every anchor up — inclusive of the anchor — for project markers. The two kinds of marker are **not** treated alike:
+
+- **Declarative** (`.zeppelin.toml`, `.zeppelin-allow`) — authored, committed, and carrying project identity. These resolve the root: one shared declarative directory is the scan root, and disagreement is a refusal.
+- **Derived** (`.zeppelin-cache.json`) — written by Zeppelin itself, recording only where some earlier scan was framed. It is consulted only when *no* anchor has a declarative root, and only frames the scan when *every* anchor walks up to the *same* cache directory. A cache root can never cause a refusal; disagreeing cache roots are ignored.
+
+A derived artifact must not change how the next scan is framed. Treating the cache file as a declaration meant `zeppelin scan src/` (which plants `src/.zeppelin-cache.json`) made the following `zeppelin scan src/a.py README.md` refuse as "different Zeppelin projects" inside one repository — and deleting the cache file made the identical command work again. Keeping the cache file in the second pass rather than dropping it outright covers the opposite failure: in a repository whose only marker is a root cache file, `scan src/a.py src/b.py` would otherwise narrow to `src/` and plant a second cache file there. A cache root shared by every anchor is an ancestor-or-self of all of them, so honouring it can only widen the frame, never narrow it.
+
+When neither pass yields a root, the root is the common ancestor of the anchors — git is deliberately not consulted to pick a root, only to detect a conflict between git working trees. **That git conflict check guards every root not resolved from a declaration** — the shared cache root as well as the common ancestor. Checking only the common ancestor would make the refusal depend on whether an earlier scan left a cache file above both anchors: two repositories under a `/parent` holding one would fuse into a single TLP verdict, with the cache file landing in a directory neither path named. `find_project_root()` keeps the full marker set including the cache file; a single-PATH invocation never calls `resolve_scan_root()`, so `zeppelin scan src/` still roots at `src/` exactly as before this helper existed (an accepted frame inconsistency with the two-or-more-argument case, since re-rooting it would relocate existing cache files for every subdirectory-scanning user). Targets that resolve to more than one declarative project root — or a marker-less git working tree that disagrees with another — are refused with a usage error (exit 2) naming the conflicting roots, never silently widened to an ancestor: an ancestor root would fuse two repositories into one TLP verdict, load both `.zeppelin-allow` files into one namespace, and write a cache file into a directory nobody named.
+
+**Important limitations of partial mode:**
+
+- Partial mode is blind to everything outside the named targets by construction, exactly like diff mode is blind to unchanged files — a GREEN result covers only what was named.
+- The scan cache is **not** forced off (unlike diff mode): cache entries are keyed on `(file_content_sha256, plugin_version)`, so a partial-scope write can never poison a later full scan. Missing-file eviction is skipped in partial mode (see "Scan Cache" below), same as single-file and diff mode.
+- **Partial mode cannot see anything outside the named targets; the full/scheduled scan is the safety net, same as diff mode.**
+
+The terminal output shows a partial-scan banner before the findings table for every partial scan, stating how many files were scanned and how many paths were named:
+
+```
+Partial scan — 12 files scanned from 3 named paths; this is NOT a full-repo scan.
+```
+
+The `result-json` payload includes a top-level `scan_mode` field (`"full"`, `"diff"`, or `"partial"`) on every run — see the Result JSON Schema table below for the exact rule. The banner and `scan_mode` are computed from the same predicate in the CLI, so a human reading a CI log and a consumer reading the `result-json` artifact for the same invocation are always told the same thing. The reusable `scan.yml` workflow always scans the checkout root with no `PATH` argument and skips the result-artifact upload for PR diff runs, so the central dashboard only ever sees `scan_mode: "full"`.
+
+### Pipeline Flow
+
+```
+[Plugins run sequentially]               (parallel execution is a future optimization)
+  regex_pii, gitleaks, infrastructure, presidio_pii, secrets_regex, structured_pii, credential_files
+         |
+         v
+[Unified findings collected]
+         |
+         v
+[Deduplication (by finding id)]  Remove exact duplicates from overlapping plugins
+         |
+         v
+[CSV column assignment]          Assign csv_column_index to findings in CSV files
+         |
+         v
+[Cross-plugin deduplication]     Same (file, line, match, csv_column) → keep highest confidence
+         |
+         v
+[Context-aware confidence]       Four passes: structured lowering → file-type adjustment →
+                                 co-occurrence boosting → test context flagging
+                                 (see "Context Adjustment" below)
+         |
+         v
+[Allow-list check]               Match against .zeppelin-allow files + inline comments + baseline
+         |
+         v
+[Confidence threshold]           Apply confidence-based classification rules
+         |
+         v
+[TLP classification]             Determine GREEN / AMBER / RED
+         |
+         v
+[Report generation]              Terminal, JSON, SARIF
+```
+
+### JSON Output Schema (`--format json`)
+
+`--format json` produces a machine-readable full-detail report including all finding objects and aggregation summaries. Use this format for scripted analysis, dashboards, or downstream tooling that needs the raw findings.
+
+#### Base structure
+
+```json
+{
+  "tlp_level": "amber",
+  "counts": {
+    "total": 49,
+    "active": 35,
+    "active_by_trust": { "confirmed": 20, "review": 10, "low": 5 },
+    "allowed": 7,
+    "suppressed": 5
+  },
+  "counts_by_category": {
+    "active":     { "SECRET": 10, "PII": 15, "INFRASTRUCTURE": 10, "CUSTOM": 0 },
+    "allowed":    { "SECRET": 5,  "PII": 2,  "INFRASTRUCTURE": 0,  "CUSTOM": 0 },
+    "suppressed": { "SECRET": 2,  "PII": 3,  "INFRASTRUCTURE": 0,  "CUSTOM": 0 }
+  },
+  "counts_by_rule": {
+    "active":     { "PASSWORD_IN_ENV": 8, "AWS_ACCESS_KEY": 6, "EMAIL_ADDRESS": 5 },
+    "allowed":    { "AWS_ACCOUNT_ID": 5, "INTERNAL_IP": 2 },
+    "suppressed": { "POSSIBLE_SECRET": 3, "EMAIL_ADDRESS": 2 }
+  },
+  "findings": [ ... ]
+}
+```
+
+#### `counts`
+
+| Field | Description |
+|---|---|
+| `counts.total` | Total findings (active + allowed; excludes suppressed) |
+| `counts.active` | Rollup count of non-allowed, non-suppressed findings |
+| `counts.active_by_trust` | Trust-level breakdown of `active` — always present, sub-keys always present even when zero |
+| `counts.active_by_trust.confirmed` | Active findings at CONFIRMED trust level |
+| `counts.active_by_trust.review` | Active findings at REVIEW trust level |
+| `counts.active_by_trust.low` | Active findings at LOW trust level |
+| `counts.allowed` | Allow-listed findings |
+| `counts.suppressed` | Findings below the confidence threshold (not classified) |
+
+The invariant `counts.active == counts.active_by_trust.confirmed + counts.active_by_trust.review + counts.active_by_trust.low` always holds.
+
+`counts.active` is a rollup total; the TLP verdict lives in the top-level `tlp_level` field. A scan can be GREEN with `counts.active > 0` when all active findings are `LOW`-trust — LOW findings are reported but do not affect classification.
+
+`counts_by_category` and `counts_by_rule` expose only `active`, `allowed`, and `suppressed` sub-objects. The trust breakdown is not propagated to those blocks.
+
+#### `counts_by_category`
+
+| Field | Description |
+|---|---|
+| `counts_by_category.active` | Finding counts from `active_findings` (not allow-listed), broken down by category |
+| `counts_by_category.allowed` | Finding counts from `allowed_findings` (allow-listed), broken down by category |
+| `counts_by_category.suppressed` | Finding counts from `suppressed` (below confidence threshold), broken down by category |
+
+All three sub-objects always include all four category keys (`SECRET`, `PII`, `INFRASTRUCTURE`, `CUSTOM`) with zero values when no findings of that category were found. This makes the field stable for consumers that rely on fixed keys.
+
+#### `counts_by_rule`
+
+| Field | Description |
+|---|---|
+| `counts_by_rule.active` | Finding counts from `active_findings` keyed by `rule_id`, sorted by count descending (alphabetical tie-break) |
+| `counts_by_rule.allowed` | Finding counts from `allowed_findings` keyed by `rule_id`, sorted by count descending (alphabetical tie-break) |
+| `counts_by_rule.suppressed` | Finding counts from `suppressed` keyed by `rule_id`, sorted by count descending (alphabetical tie-break) |
+
+Only rules with at least one finding appear in each sub-object (no zero-count entries).
+
+#### `--group-by` flag
+
+Pass `--group-by rule` or `--group-by category` to restructure the `findings` value from a flat array to a three-bucket object.
+
+With `--group-by rule`:
+
+```json
+{
+  "findings": {
+    "active": {
+      "PASSWORD_IN_ENV": [
+        { "rule_id": "PASSWORD_IN_ENV", "category": "secret", ... },
+        { "rule_id": "PASSWORD_IN_ENV", "category": "secret", ... }
+      ],
+      "AWS_ACCESS_KEY": [
+        { "rule_id": "AWS_ACCESS_KEY", "category": "secret", ... }
+      ]
+    },
+    "allowed": {
+      "AWS_ACCOUNT_ID": [ { "rule_id": "AWS_ACCOUNT_ID", ... } ]
+    },
+    "suppressed": {
+      "POSSIBLE_SECRET": [ { "rule_id": "POSSIBLE_SECRET", ... } ]
+    }
+  }
+}
+```
+
+Each bucket is a dict keyed by `rule_id`. Within `active`, keys follow `counts_by_rule.active` order (count descending, alphabetical tie-break). The same ordering applies to the `allowed` and `suppressed` buckets — each uses its own `counts_by_rule` sub-object (count descending, alphabetical tie-break). Active, allowed, and suppressed findings are strictly separated — no finding appears in more than one bucket. Suppressed findings are always included in the `suppressed` bucket regardless of `--show-suppressed`.
+
+With `--group-by category`:
+
+```json
+{
+  "findings": {
+    "active": {
+      "SECRET": [ { "rule_id": "PASSWORD_IN_ENV", ... } ],
+      "PII":    [ { "rule_id": "EMAIL_ADDRESS", ... }, { "rule_id": "bsn", ... } ]
+    },
+    "allowed": {
+      "SECRET": [ { "rule_id": "AWS_ACCOUNT_ID", ... } ]
+    },
+    "suppressed": {
+      "PII": [ { "rule_id": "POSSIBLE_NAME", ... } ]
+    }
+  }
+}
+```
+
+Each bucket is a dict keyed by uppercase category name in canonical order: `SECRET` → `PII` → `INFRASTRUCTURE` → `CUSTOM`. Only populated categories appear within each bucket. Active, allowed, and suppressed findings are strictly separated.
+
+`--group-by` has no effect outside `--format json` — a warning is written to stderr and the scan proceeds normally.
+
+### Result JSON Schema
+
+When running in a CI/CD pipeline configured for central scan management, Zeppelin produces a result JSON summarising the scan at repository level. It contains no finding-level detail — findings may contain sensitive matched values, and this payload is retained as a CI artifact and aggregated across repositories. Teams drill into findings via `zeppelin interactive` in the repo.
+
+The payload has two destinations and identical content in both: `--format result-json` writes it to stdout, and `--summary-json-out PATH` writes it to a file while `--format` continues to render to stdout. CI uses the latter, so one invocation both logs the masked findings table and produces the artifact. The "no finding-level detail" invariant is a property of the payload, not of the destination: the file carries no matched value, file path or line number even when stdout is rendering full finding detail. Both destinations serialise a single payload built once per scan, so they cannot disagree — including on `scanned_at`.
+
+A destination that cannot be written is fatal (exit 255, outside the TLP range), because a missing summary is indistinguishable from an unscanned repository to the collection workflow.
+
+```json
+{
+  "schema_version": 1,
+  "repo": "example-org/repo-a",
+  "ref": "main",
+  "sha": "abc1234",
+  "scanned_at": "2026-04-15T14:30:00Z",
+  "classification": "AMBER",
+  "zeppelin_version": "0.8.0",
+  "org_config_loaded": true,
+  "org_config_ref": "def5678",
+  "plugins_enabled": ["regex_pii", "gitleaks", "infrastructure", "secrets_regex"],
+  "plugin_versions": {
+    "regex_pii": "2.1.0",
+    "gitleaks": "1.3.0",
+    "infrastructure": "1.0.0",
+    "secrets_regex": "1.2.0"
+  },
+  "plugins_skipped": [
+    {"name": "presidio_pii", "reason": "cli_flag"}
+  ],
+  "plugin_errors": [],
+  "scan_mode": "full",
+  "summary": {
+    "total_findings": 42,
+    "confirmed": 5,
+    "review": 12,
+    "low": 20,
+    "suppressed": 5,
+    "allowed": 15,
+    "allowed_by_org": 8,
+    "allowed_by_repo": 7
+  },
+  "by_category": {
+    "SECRET": 0,
+    "PII": 3,
+    "INFRASTRUCTURE": 14,
+    "CUSTOM": 0
+  }
+}
+```
+
+| Field | Description |
+|---|---|
+| `schema_version` | Integer — always `1` for this format version |
+| `repo` | GitHub repository in `owner/repo` format |
+| `ref` | Git ref that was scanned (e.g. `main`) |
+| `sha` | Full commit SHA of the scanned HEAD |
+| `scanned_at` | ISO 8601 UTC timestamp when the scan completed |
+| `classification` | TLP result: `"GREEN"`, `"AMBER"`, or `"RED"` |
+| `zeppelin_version` | Zeppelin version string |
+| `org_config_loaded` | `true` if org config was loaded from `--org-config`; `false` if unavailable or not provided |
+| `org_config_ref` | Commit SHA of the org config directory at scan time when it lives inside a git repo; `null` when unavailable or `org_config_loaded` is `false` |
+| `plugins_enabled` | List of plugin names that actually ran (sourced from `ScanResult.plugins_ran`) |
+| `plugin_versions` | Map of plugin name → version string for plugins that ran (sourced from `ScanResult.plugins_ran`) |
+| `plugins_skipped` | Array of `{"name": <str>, "reason": <code>}` objects — always present, `[]` when nothing was skipped. Reason codes: `"cli_flag"` (removed by `--disable-plugin`), `"config"` (absent from `plugins_enabled` in configuration), `"unknown"` (expected to register but missing from the registry — a typo'd name or a module that failed to import). This field is additive: `schema_version` stays `1`. |
+| `plugin_errors` | Array of `{"name": <str>}` objects — always present, `[]` when no plugin raised. One entry per plugin that raised a non-fatal exception during the scan (see `PluginError`). Name only, never the exception message — it is free-form text that can embed a file path or config value. This field is additive: `schema_version` stays `1`. |
+| `scan_mode` | Always present. Means, and only means, repository coverage: `"full"` — a full walk whose scan root is the repository root, or one where no git repository could be identified for the scan root (so there is no repository claim to falsify). `"diff"` — the scan was constrained by `--changed-since`. `"partial"` — the scanned file set was supplied explicitly (two or more `PATH` arguments, or a single-file scan) or the scan was a full walk whose scan root lies below the repository root. A single-file scan and a subdirectory scan used to report `"full"`; both now report `"partial"`, correcting a false inventory claim — see "Scan Modes" above. This field is additive: `schema_version` stays `1`. |
+| `base_ref` | Present only in diff mode (`scan_mode == "diff"`). The git ref passed to `--changed-since`. Absent (or `null`) in full and partial scans. |
+| `summary.total_findings` | Total findings before allow-list (active + allowed) |
+| `summary.confirmed` / `review` / `low` / `suppressed` | Active findings by trust level |
+| `summary.allowed` | Findings suppressed by any allow-list source |
+| `summary.allowed_by_org` | Subset of `allowed` matched by org-level allow entries (`AllowSource.ORG_FILE`) |
+| `summary.allowed_by_repo` | Subset of `allowed` matched by any non-org source — repo `.zeppelin-allow` entries (`AllowSource.FILE`) or inline comments (`AllowSource.INLINE`). Includes repo `.zeppelin-allow` entries **and** inline comments — effectively, every allow source that isn't `ORG_FILE`. |
+| `by_category` | Active finding counts by category (`SECRET`, `PII`, `INFRASTRUCTURE`, `CUSTOM`) |
+
+The `allowed_by_org` / `allowed_by_repo` split makes org-level suppression visible — central dashboards show when org-wide allow entries are doing most of the suppression work, which may indicate org-config drift or overly broad suppressions.
+
+`plugins_skipped` and `plugin_errors` do not affect TLP classification, `summary` counts, or the process exit code. When `plugins_skipped` is non-empty, the CLI writes a warning line to stderr; when `plugin_errors` is non-empty, it writes a second, independent warning line — both can appear in the same run (see "Skipped-plugins warning" in the CLI section).
+
+### Context Adjustment
+
+After deduplication, the scanner applies a context-aware confidence adjustment pass before allow-list resolution. This is implemented in `src/zeppelin/context_adjustment.py` and runs four independent sub-passes in a fixed order:
+
+```
+Pass 1:   Structured context lowering (ARN patterns)
+Pass 1.5: File-type context adjustment (.env, CSV, JSON/YAML, credential files)
+Pass 2:   Co-occurrence boosting
+Pass 3:   Test context flagging
+```
+
+**Pass 1 — Structured context lowering**
+
+Reduces confidence for `hardcoded-secret` findings that appear inside known structured patterns where the keyword is not a secret. Currently handles one pattern: AWS ARNs (`arn:aws[...]:secret:...`). When the line containing a `hardcoded-secret` finding matches the ARN pattern, the confidence is multiplied by 0.5 (halved). This reflects the real-world false positive where the `secret` keyword is an ARN field separator, not a key-value operator.
+
+Lowering only applies to `hardcoded-secret` findings — other detectors use structural validation (checksums, PEM markers, URI parsing) that is not susceptible to this class of false positive.
+
+**Pass 1.5 — File-type context adjustment**
+
+Boosts or lowers confidence based on structured file context. Implemented in `src/zeppelin/format_parsers.py` (parsing) and dispatched from `context_adjustment.py`. Five file types are handled:
+
+**.env files** — a file is treated as .env when its filename is exactly `.env` or matches `.env.*` (e.g., `.env.local`, `.env.production`). Each `KEY=value` line is parsed and the key name is classified using segment-based keyword matching: the key is split on `_` into segments, and a keyword matches only if its segment sequence appears as a contiguous slice in the key's segments. This prevents false matches on compound words (`PASSPORT` does not match `PASS`; `GHOST_CONFIG` does not match `HOST`).
+
+Key categories and boost values:
+
+| Key category | Example keys | Boost for matching finding |
+|---|---|---|
+| SECRET | `PASSWORD`, `SECRET_KEY`, `API_KEY`, `DATABASE_URL`, `GITHUB_TOKEN`, `JWT_SECRET` | +0.10 (capped at 0.95) |
+| INFRASTRUCTURE | `HOST`, `HOSTNAME`, `SERVER`, `ENDPOINT`, `AWS_ACCOUNT_ID`, `AWS_REGION` | +0.08 |
+| PII | `EMAIL`, `PHONE`, `SSN`, `BSN`, `FIRST_NAME`, `USER_EMAIL` | +0.08 |
+
+A finding is boosted only when its category matches the key's category. A key can match multiple categories independently (e.g., `DATABASE_URL` matches SECRET; `ADMIN_EMAIL` can match both PII and SECRET depending on the keyword lists).
+
+**Credential files** — files with unambiguous filenames get a blanket category-appropriate boost for all findings, because the filename alone is sufficient context:
+
+| Filename | Boost |
+|---|---|
+| `credentials`, `.credentials` | +0.10 for SECRET findings |
+| `.htpasswd` | +0.10 for SECRET, +0.08 for PII |
+| `.netrc`, `_netrc` | +0.10 for SECRET |
+| `.pgpass` | +0.10 for SECRET, +0.08 for INFRASTRUCTURE |
+
+**CSV files** — column headers are parsed from the first row (using `csv.Sniffer` for dialect detection, falling back to comma-delimited). Headers are normalized (strip whitespace, lowercase, spaces replaced with underscores) before classification. This means a header like `"First Name"` becomes `first_name` and matches the PII keyword list. Classification uses whole-header matching: `name` matches, `filename` does not.
+
+PII header examples: `name`, `first_name`, `last_name`, `fname`, `lname`, `maiden_name`, `email`, `phone`, `mobile`, `ssn`, `bsn`, `cc_number`, `iban`, `date_of_birth`, `birthdate`, `national_id`, and multi-language equivalents (`naam`, `telefoon`, `geboortedatum`, `geburtsdatum`, etc.).
+
+Business header examples: `order_id`, `transaction_id`, `amount`, `price`, `timestamp`, `status`, `product_id`, `sku`, `version`, `cc_type`, `gender`, `notes`, `description`.
+
+**CSV column-aware dedup** — a pipeline step (`_assign_csv_columns`) runs before cross-plugin dedup to assign a `csv_column_index` to each finding in CSV files. The cross-plugin dedup key is `(file_path, line_number, match, csv_column_index)`, grouping by the matched text rather than by category. This means different PII types on the same line (e.g., a BSN, an IBAN, and an email in a SQL INSERT) each survive as distinct findings — only exact duplicate matches from overlapping plugins are collapsed. Non-CSV files are unaffected (`csv_column_index` is `None`).
+
+**Multi-column match priority** — when a value appears in multiple CSV columns, the highest-impact column is used for adjustment: PII > business > unclassified. This prevents incorrect lowering when a value appears in both a PII column and a business column.
+
+Confidence adjustment by column type:
+
+| Column type | Adjustment | Applies to |
+|---|---|---|
+| PII column | Boost +0.08 | All PII `rule_id`s |
+| Business column | Lower ×0.6 | Numeric-pattern `rule_id`s only (see below) |
+| Unclassified column | No adjustment | — |
+
+The lowering factor ×0.6 was chosen so that even the weakest validated match (CPR date-only at 0.75) stays above the suppression threshold after lowering (0.75 × 0.6 = 0.45, trust level LOW), while pushing checksum-validated matches like BSN (0.95 → 0.57) from CONFIRMED to LOW — reported for review but not blocking the pipeline.
+
+Rule IDs subject to business-column lowering (susceptible to numeric false positives in tabular data):
+
+```
+bsn, steuer_id, personnummer, foedselsnummer, cpr, ssn, phone, aws-account-id
+```
+
+Rule IDs NOT lowered (structural validation makes them reliable regardless of column):
+
+```
+iban, email
+```
+
+If the first row of the CSV is all-numeric or the file is empty, no column-based adjustment is applied.
+
+**JSON and YAML files** — for each finding in a `.json`, `.yaml`, or `.yml` file, the source line is checked for a recognizable key name using regex (not full structural parsing):
+
+- JSON: `"key_name"\s*:` — a quoted key followed by a colon
+- YAML: `key_name\s*:` — an unquoted or quoted key at the start of meaningful content
+
+The key name is classified using the same segment-based keyword matching as .env files. Boost values are the same (+0.10 for SECRET keys, +0.08 for INFRASTRUCTURE or PII keys). Lowering is not applied in JSON/YAML — numeric false positives are less common in key-value formats than in tabular CSV data.
+
+This does not handle minified JSON (safe default: no adjustment), YAML block scalars, or full key path traversal — those cases are deferred to future structural parsing work.
+
+**INI and properties files** — files with extensions `.ini`, `.properties`, `.cfg`, `.conf`, and files named `.my.cnf` or `.pypirc` are parsed line-by-line for `key = value` or `key: value` pairs. Comments (`#`, `;`), section headers (`[...]`), and blank lines are skipped. The key name is normalized before classification: dots and hyphens are replaced with underscores, then the result is split on `_` for segment-based keyword matching. This means `spring.datasource.password` normalizes to `spring_datasource_password` and matches the `PASSWORD` keyword segment, and `smtp-password` normalizes to `smtp_password` and matches `PASSWORD`. Boost values are the same as .env files (+0.10 for SECRET keys, +0.08 for INFRASTRUCTURE or PII keys). `PWD` is included in the SECRET keyword list to handle ODBC-style `Pwd =` keys. The parser is maximally defensive — malformed or binary content skips without error.
+
+**Pass 2 — Co-occurrence boosting**
+
+Increases confidence when two findings with different `(category, rule_id)` pairs appear close together. Co-location is corroborating evidence: an email address on the same line as a BSN is more likely to be real PII than either alone.
+
+| Distance | Boost |
+|----------|-------|
+| Same line (distance 0) | +0.08 |
+| Adjacent line (distance ±1) | +0.06 |
+| Nearby (distance ±2) | +0.04 |
+
+Boosts are additive and capped at 0.95. Only findings with a `line_number` participate. The same `(category, rule_id)` pair is counted at most once per finding, at its closest distance.
+
+Co-occurrence boosting runs after file-type adjustment so that it operates on already-adjusted confidence values. A finding boosted by a `.env` key name participates in co-occurrence at its new (higher) confidence.
+
+**Pass 3 — Test context flagging**
+
+Sets `metadata["test_context"] = True` for findings whose `file_path` matches a test directory (`tests/`, `test/`, `testing/`, `fixtures/`, `mock/`, `mocks/`, `mocking/`, `testdata/`, `__tests__/`) or a test file naming convention:
+
+- `test_*.py`, `*_test.py` — Python (pytest)
+- `conftest.py` — pytest infrastructure (fixtures, hooks)
+- `*_test.go` — Go
+- `*.test.js`, `*.test.ts`, `*.test.tsx` — JavaScript/TypeScript (Jest)
+- `*.spec.js`, `*.spec.ts`, `*.spec.tsx` — JavaScript/TypeScript (Jasmine/Mocha)
+- `*Test.java`, `*Tests.java` — Java (JUnit)
+- `test_*.rb` — Ruby (RSpec)
+- `*_test.dart` — Dart/Flutter
+
+This flag is **purely informational**. It does NOT change confidence or TLP classification. Real PII in test files is still a problem — the allow-list is the mechanism for handling it.
+
+**Ordering rationale**
+
+Structured lowering (Pass 1) runs first so that a finding corrected for a known false positive is not then inflated by file-type adjustment or co-occurrence boosting. File-type adjustment (Pass 1.5) runs before co-occurrence boosting (Pass 2) so that boosting operates on already-adjusted confidence values. Test context flagging (Pass 3) is orthogonal to confidence and runs last.
+
+**`original_confidence` field**
+
+When any adjustment changes a finding's confidence, the pre-adjustment (plugin-assigned) value is stored in `finding.original_confidence`. This field is `None` for unadjusted findings. It appears in JSON output and verbose terminal output so the adjustment is always transparent. `original_confidence` is never cached — it is recomputed on every run.
+
+**`metadata["co_occurrence_applied"]`**
+
+The `co_occurrence_applied` flag on a finding's metadata means: "context was already used as primary evidence — skip file-type and co-occurrence boosts to avoid double-counting." When this flag is set, the three consumers in `context_adjustment.py` skip their respective boosts for that finding:
+
+- **Pass 1.5 CSV handler** — skips the PII column header boost.
+- **Pass 1.5 JSON/YAML handler** — skips the key-name boost (e.g., `name:` on the same line).
+- **Pass 2 co-occurrence boosting** — the finding does not receive a boost, but it still acts as a neighbour for other findings.
+
+Two plugins set this flag:
+
+- **`structured_pii`**: set when sibling key co-occurrence boosting is applied inside the plugin (JSON/YAML key-inferred findings where adjacent PII keys are already counted as evidence).
+- **`presidio_pii`**: set when a PERSON finding is granted Tier 1 confidence because a context keyword (e.g., `name:`) appeared on the same line as the match. The plugin already incorporated that on-line keyword signal internally; the JSON/YAML file-type boost in `context_adjustment` would otherwise apply the same signal a second time.
+
+The semantics are the same for both setters: the context evidence was already consumed by the plugin as primary evidence, and applying it again externally is double-counting.
+
+**Pipeline position**
+
+Context adjustment runs after cross-plugin deduplication (so boosting sees the final, merged finding set) and before allow-list resolution (so the allow-list operates on adjusted confidence values, and allow-listed findings still show their adjustment in reports).
+
+## Scan Cache
+
+Zeppelin caches scan results per file to avoid re-scanning files whose content has not changed. This is especially valuable for the `presidio_pii` plugin, where NER can take 20-30 seconds on medium repositories.
+
+### How it works
+
+The cache operates at the `(file, plugin)` level. Before invoking a plugin on a file, the scanner checks whether a cache entry exists for that `(file_path, plugin_name)` pair with a matching file hash and plugin version. If so, the cached findings are replayed instead of running the plugin. Files that have changed, and files that have never been scanned, are passed to the plugin normally.
+
+**Cache key**: `(file_content_sha256, plugin_version)`. Both components must match for a cache hit. If the file content changes, or if the plugin version string changes, the entry is invalidated.
+
+**What is cached**: Raw `Finding` objects as produced by the plugin, before allow-list resolution. The allow-list is applied fresh on every run — to both cached and newly scanned findings. This means changing a `.zeppelin-allow` file takes effect immediately without invalidating the cache.
+
+**Cache eviction**: At the end of each full scan, entries for files that no longer exist in the repository are removed automatically. Eviction is skipped whenever the scanned file set was supplied by the caller rather than produced by full discovery — single-file mode, diff mode, and partial (explicit-target) mode all share this rule, and it holds even when the named targets happen to include the scan root itself: the cache file is shared with full scans of the same root, and a caller-supplied set is never guaranteed to be the full repository inventory, so evicting from it would silently discard entries a later full scan still needs. A stale entry surviving one extra scan is cheap and self-correcting (it is keyed on file content hash and plugin version, so it can never be served for changed content); discarding a live one costs a full rescan.
+
+### Cache modes
+
+| Mode | Behaviour |
+|------|-----------|
+| `auto` | Load cache, use hits, write updated cache after scan. **Default.** |
+| `read-only` | Load cache, use hits, but never write updates. |
+| `off` | Ignore cache entirely — full scan on every run. |
+| `refresh` | Load cache (to preserve entries outside the current scan scope), bypass every lookup (all files treated as misses and rescanned), write fresh results back. Recovery path for poisoned or stale entries. |
+
+The mode is controlled by the `cache` setting in `.zeppelin.toml`, or by CLI flags at runtime. CLI flags take precedence over config.
+
+`refresh` is an invocation-only mode — it is not a valid value for the `cache` config-file setting, which accepts only `"auto"`, `"read-only"`, and `"off"`. Persisting `refresh` in config would permanently defeat the cache; use the `--refresh-cache` CLI flag for one-shot recovery.
+
+The key difference between `off` and `refresh`: `off` never writes the cache file, so it cannot fix poisoned entries — bad entries stay in the file and will be served again on the next `auto` scan. `refresh` reads the cache (preserving other entries), rescans everything in scope, and overwrites stale entries with fresh results.
+
+### Plugin opt-out
+
+Plugins that cannot be cached per-file (because they scan the whole repository in a single invocation) declare `supports_cache = False`. The `gitleaks` plugin uses this: Gitleaks runs against the repo root and cannot be split into per-file calls, so it always runs in full regardless of cache mode.
+
+The scanner checks `supports_cache` via `getattr(plugin, "supports_cache", True)`, so any plugin that does not declare the attribute is assumed to support caching.
+
+### Cache file
+
+The cache is stored in `.zeppelin-cache.json` at the repository root. It is a JSON file with a version field and a nested structure of `file_path -> plugin_name -> {file_hash, plugin_version, findings}`.
+
+`.zeppelin-cache.json` is excluded from scanning by default (it is added to the default exclude list alongside `.git/` and `.venv/`).
+
+The cache file can be committed to git so that CI/CD pipelines benefit from a developer's local scan. Alternatively, use a pipeline artifact cache (GitHub Actions `actions/cache`, GitLab CI `cache:`) to restore it between runs without committing it. Both patterns are valid — see the User Manual for CI/CD workflow examples.
+
+### Plugin versioning and cache correctness
+
+The cache uses the plugin's `version` string as part of the cache key. If detection logic changes without a version bump, stale cached findings will be silently replayed, hiding new detections or preserving old false positives.
+
+**Plugin authors must bump `version` (following semver) whenever detection logic changes** — new rules, modified validation, confidence adjustments. Formatting and comment changes do not require a bump. See `CLAUDE.md` for the full convention.
+
+### Scan timing
+
+Scan timing is measured at the orchestration boundary in `Scanner._run_plugins` and requires no plugin participation — a plugin does not declare, implement, or opt into anything to be timed. Results are surfaced on `ScanResult.timings` (per-plugin seconds) and `ScanResult.total_seconds` (grand-total wall clock). There is no `scan_timings` plugin interface today; an optional per-plugin sub-timing interface is explicitly deferred until baseline data from real scans justifies its design (see design Decision 8 in `openspec/changes/archive/2026-06-08-perf-read-alloc-timing/design.md`).
+
+## TLP Classification
+
+Repositories are classified using a Traffic Light Protocol:
+
+| Level | Meaning | Implication |
+|-------|---------|-------------|
+| **GREEN** | No findings (or all findings allow-listed with justification) | Safe for AI tooling with any LLM |
+| **AMBER** | Findings detected, but no secrets / credentials or payment-card data | Restricted — e.g., EU-hosted tools only, or manual review required |
+| **RED**   | Secrets / credentials, or payment & cardholder (PCI) data detected | No AI tooling until resolved and re-scanned |
+
+### Default Classification Rules
+
+The convention is intentionally narrow at the top end: only secrets and PCI data
+escalate to RED. Everything else with findings is AMBER. Defaults are
+configurable per project via configuration.
+
+#### RED (any single finding triggers RED):
+
+| Category | Default Trigger |
+|----------|----------------|
+| **Secrets / credentials** | 1 confirmed secret (API key, token, password, private key, certificate, connection string, OAuth secret) |
+| **Payment & cardholder data (PCI)** | Credit card / cardholder PAN (`credit_card`, `creditcard`, `cc_number`, `cc_num`) — see "Known gap" below |
+
+> **Known gap — PCI → RED branch is currently unreached.** The
+> classification rule above is in place, but no production detector
+> emits the PCI `rule_id`s today: `regex_pii` lacks a card detector and
+> `structured_pii` skips the `financial` subtype. In practice every
+> real-world scan resolves to GREEN or AMBER until a card detector —
+> with checksum validation for PAN candidates — is built. When it
+> merges, the same classification rule will produce RED with no further
+> change here.
+
+#### AMBER (triggers AMBER if there are findings and none are RED):
+
+| Category | Default Trigger |
+|----------|----------------|
+| **PII (non-PCI)** | National IDs (BSN, SSN, Steuer-ID, personnummer), names, emails, phone numbers, addresses |
+| **Infrastructure** | 1+ internal hostname, FQDN, private/public IP, CIDR range, env-specific URL, cloud resource ID, VPN config |
+| **Customer-specific** | Customer-specific terminology, proprietary identifiers, customer-facing IPs and endpoints |
+
+#### GREEN:
+
+- No active findings (after allow-listing and confidence filtering)
+- GREEN status is valid until the next scan
+
+### Classification Edge Cases
+
+- **Test fixtures with fake PII**: Allow-list with justification. Repo stays GREEN.
+- **Example/placeholder values**: Allow-list with justification. Repo stays GREEN.
+- **Mixed findings (RED + AMBER)**: Always the worst level. RED takes precedence.
+
+> Git-history scanning is currently limited to the `gitleaks` plugin
+> (enabled via `scan_history = true`), which surfaces *secret* findings
+> from past commits. The other detectors (regex_pii, presidio_pii,
+> structured_pii, infrastructure, secrets_regex) scan the current
+> working tree only. PII / infrastructure findings that exist only in
+> git history are therefore NOT detected — there is no separate
+> classification rule for that case because the pipeline has nothing
+> to classify.
+
+### Confidence and Trust Levels
+
+The confidence score (0.0-1.0) from each plugin answers one question: "How sure are we this match is actually the thing we think it is?" The scanner maps confidence to a **trust level** that controls whether the finding affects TLP classification:
+
+| Confidence | Trust Level | Classification Behavior |
+|-----------|-------------|------------------------|
+| **>= 0.8 (high)** | CONFIRMED | Finding applies its natural TLP level. |
+| **0.6 - 0.8 (medium)** | REVIEW | Finding applies its natural TLP level but is flagged for human review. |
+| **0.4 - 0.6 (low)** | LOW | Reported but does NOT affect TLP classification. |
+| **< 0.4** | SUPPRESSED | Hidden by default (shown with `--show-suppressed` flag). |
+
+**Critical design rule**: confidence never changes a finding's TLP level. Category + rule_id determine TLP deterministically:
+- SECRET → RED (always)
+- PII with a PCI rule_id (`credit_card`, `creditcard`, `cc_number`, `cc_num`) → RED (always)
+- All other PII (names, email, BSN, SSN, phone, IBAN, bank account, …), INFRASTRUCTURE, CUSTOM → AMBER (always)
+
+A REVIEW-level SECRET is still RED — it is a *possible* RED that needs verification, not an AMBER. The trust level tells the human how much to trust the finding. The category tells them what the risk is.
+
+The TUI's scan-results screen lets the user show or hide each trust level independently: keys `1` / `2` / `3` toggle the CONFIRMED / REVIEW / LOW facet of a per-trust-level view filter, and `l` is retained as an alias for the LOW facet. The `[tui] hide_low_trust` config setting seeds the LOW facet as hidden on mount. Findings with no classifiable trust level are never hidden by this filter, regardless of which facets are visible. The CLI exposes a related but independent filter via `--hide-low-trust` (setting `[tui] hide_low_trust` does not affect CLI output and vice versa). Both filters are purely a render concern and have no effect on `_classify`, the exit code, or any machine-readable output format.
+
+All thresholds are configurable via `.zeppelin.toml`.
+
+## Configuration
+
+Zeppelin uses a layered configuration approach. Everything ships with sensible defaults — zero configuration is needed to get started.
+
+### Configuration Hierarchy
+
+```
+Built-in defaults                         (hardcoded in Zeppelin)
+  └── Org config (.zeppelin.toml)         (from --org-config directory, optional)
+        └── Project config (.zeppelin.toml)  (checked into the repo)
+              └── CLI flags               (override at runtime)
+```
+
+When `--org-config <path>` is provided, Zeppelin loads `.zeppelin.toml` from that directory as an additional layer between built-in defaults and the repo-level config. When `--org-config` is not provided, the system behaves identically to the two-layer merge (defaults → repo → CLI).
+
+#### Merge semantics
+
+| Config type | Merge behaviour |
+|---|---|
+| Scalars (`cache`, `scan_history`, `use_default_excludes`) | Later layer overrides entirely |
+| `exclude_paths` | Additive — later layers append to earlier layers (org + repo both contribute) |
+| `plugins_enabled` | Later layer replaces entirely (not merged) |
+| Nested sections (`thresholds`, `context_adjustment`) | Field-level merge — later layer overrides individual fields, unset fields retain the previous layer's value |
+| `plugin_configs` | One-level merge per plugin — later layer's keys override earlier layer's keys at the top level of each plugin dict; nested dicts within a plugin config are replaced, not recursively merged |
+| `.zeppelin-allow` entries | **Union** — both org and repo entries apply; neither replaces the other |
+
+**Exception — additive list fields in `[plugins.presidio_pii]` and `[plugins.structured_pii]`**
+
+Four fields under `[plugins.presidio_pii]` use additive merge semantics instead of replace semantics: `technical_terms`, `technical_terms_exclude`, `false_positive_hints`, and `false_positive_hints_exclude`. The `false_positive_hints` field under `[plugins.structured_pii]` also uses additive merge semantics. All other list-valued plugin config keys (e.g., `enabled_entities`, `languages`) retain replace semantics.
+
+For these four fields the effective set at scan time is:
+
+```
+effective = (shipped ∪ org ∪ repo) − exclude
+```
+
+Where `shipped` is the default value declared in the plugin's `ConfigOption`, `org` is what the org `.zeppelin.toml` adds, and `repo` is what the repo `.zeppelin.toml` adds. Both `technical_terms_exclude` and `false_positive_hints_exclude` also merge additively across layers — org and repo can each opt out of different defaults without conflict.
+
+This means a repo config entry of `technical_terms = ["mytool"]` adds to, rather than replaces, the shipped defaults. Use `technical_terms_exclude = ["cloud"]` to remove a specific entry from the merged list.
+
+**Top-level `false_positive_hints` shorthand**
+
+For convenience, `false_positive_hints` may also be set at the top level of `.zeppelin.toml` (outside any `[plugins.xxx]` section). When present, the list is fanned out additively into both `presidio_pii` and `structured_pii` so callers do not need to duplicate the same list under each plugin section:
+
+```toml
+# Top-level shorthand — applied to both presidio_pii and structured_pii
+false_positive_hints = ["acme", "exampleco"]
+
+# Optional plugin-specific additions still work and merge additively
+[plugins.presidio_pii]
+false_positive_hints = ["presidio-only-term"]
+```
+
+With the example above, `presidio_pii` sees `["acme", "exampleco", "presidio-only-term"]` and `structured_pii` sees `["acme", "exampleco"]`. The top-level list participates in the same additive merge as `[plugins.presidio_pii] false_positive_hints` and `[plugins.structured_pii] false_positive_hints`, so org-level and repo-level lists combine cleanly across layers.
+
+**`list_field_provenance`**
+
+`ZeppelinConfig` carries a parallel provenance structure alongside `plugin_configs`:
+
+```python
+list_field_provenance: dict[tuple[str, str], dict[str, str]]
+# keyed by (plugin_name, field_name) -> {term: layer}
+# where layer is one of: "shipped", "org", "repo"
+```
+
+This tracks which config layer contributed each term to the four additive fields. It is used by the TUI settings screen to render the three-section editor for `technical_terms` (showing shipped defaults, org additions, and repo additions as distinct sections). The provenance map is never serialised to disk — it is recomputed on every `load_config` call and has no effect on the scanning pipeline.
+
+**Example** — org sets `[thresholds] high = 0.9`, repo sets `[thresholds] low = 0.3`:
+
+```
+final: high=0.9 (from org), medium=0.6 (built-in default), low=0.3 (from repo)
+```
+
+**Example** — org sets `exclude_paths = ["**/pnpm-lock.yaml"]`, repo sets `exclude_paths = ["test/fixtures/**"]`:
+
+```
+final: exclude_paths = ["**/pnpm-lock.yaml", "test/fixtures/**"]  (org + repo combined)
+```
+
+**Example** — org sets `plugins_enabled = ["regex_pii", "gitleaks", "infrastructure"]`, repo sets `plugins_enabled = ["regex_pii", "gitleaks"]`:
+
+```
+final: plugins_enabled = ["regex_pii", "gitleaks"]  (repo replaces entirely)
+```
+
+**Example** — plugin config one-level merge — org sets `[plugins.gitleaks] extra_rules = "org.toml"` and `severity = "high"`, repo sets `[plugins.gitleaks] extra_rules = "repo.toml"`:
+
+```
+final: gitleaks config = {extra_rules: "repo.toml", severity: "high"}
+```
+
+**Example** — additive merge for presidio_pii — shipped defaults include `"cloud"`, org adds `["customercodename"]`, repo adds `["mytool"]`, repo excludes `["cloud"]`:
+
+```
+final technical_terms = (shipped ∪ {"customercodename"} ∪ {"mytool"}) − {"cloud"}
+```
+
+#### Error handling
+
+- If `--org-config` points to a directory that does not contain `.zeppelin.toml`, the org layer is silently skipped.
+- If the org `.zeppelin.toml` contains invalid TOML, a configuration error is raised with the file path.
+
+### What's Configurable
+
+| Setting | Scope | Example |
+|---------|-------|---------|
+| **Confidence thresholds** | Global | `[thresholds] high = 0.9` |
+| **Enabled plugins** | Per project | `plugins = ["regex_pii", "gitleaks", "infrastructure"]` |
+| **Plugin-specific settings** | Per plugin | `[plugins.gitleaks] extra_rules = "custom.toml"` |
+| **TLP classification rules** | Per project | Override which categories trigger RED vs AMBER |
+| **Excluded paths** | Per project / per run | `exclude_paths = ["test/fixtures/**"]` in `.zeppelin.toml`; `--exclude "build/**"` on the CLI (repeatable, additive) |
+| **Custom rules** | Per project | Custom regex patterns with category/severity mappings |
+| **Output format** | Per run | `--format json`, `--format sarif`, default terminal |
+| **Plugin override (CLI)** | Per run | `--enable-plugin test_plugin`, `--disable-plugin gitleaks` |
+
+### Example `.zeppelin.toml`
+
+```toml
+# Minimal config — most projects won't need more than this
+exclude_paths = ["test/fixtures/**"]
+
+[plugins]
+enabled = ["regex_pii", "gitleaks", "infrastructure"]
+
+# Override confidence thresholds (global, applied to all categories)
+[thresholds]
+high = 0.85
+medium = 0.65
+
+# Plugin-specific configuration
+[plugins.gitleaks]
+extra_rules = ".zeppelin-gitleaks.toml"
+# Suppress findings whose matched value is a known placeholder (case-insensitive,
+# surrounding quotes/whitespace stripped). Replaces the built-in defaults.
+# Set to [] to disable placeholder suppression entirely.
+suppress_placeholder_values = ["REDACTED", "CHANGEME", "PLACEHOLDER", "TODO"]
+
+[plugins.infrastructure]
+# Custom internal domain patterns for this project
+internal_domains = ["*.internal.example.com", "*.corp.example.com"]
+
+# Interactive TUI preferences (read only by the TUI — no effect on zeppelin scan)
+[tui]
+hide_allowed_after_action = true  # hide accepted findings from table after allow-list action
+hide_low_trust = false            # seed the LOW facet of the trust filter as hidden on mount
+```
+
+## Allow-listing
+
+Allow-listing suppresses known false positives or accepted risks. Every allow-listed finding requires a mandatory justification — no silent suppressions.
+
+### Three Mechanisms
+
+#### 1. Per-directory `.zeppelin-allow` files
+
+Similar to `.gitignore` — place a `.zeppelin-allow` file in any directory to allow-list findings in that directory's scope. This keeps allow-list decisions close to the code they apply to.
+
+```toml
+# src/tests/.zeppelin-allow
+
+[[allow]]
+rule_id = "bsn"
+match = "123456782"
+reason = "Anonymized test fixture — fails 11-proef checksum"
+
+[[allow]]
+rule_id = "email"
+match = "test@example.com"
+reason = "RFC 2606 reserved domain, not real PII"
+```
+
+**Rule-scoped wildcards.** Omit `match` to suppress every finding of `rule_id` within the entry's `path` scope. Useful when a single file or subtree contains many vetted values of the same rule (e.g. infrastructure IPs, synthetic test BSNs).
+
+```toml
+# root .zeppelin-allow
+
+[[allow]]
+rule_id = "public-ip"
+path = "terraform/dev/main.tf"
+reason = "Reviewed infrastructure IPs, 2026-04-21"
+
+[[allow]]
+rule_id = "bsn"
+path = "tests/fixtures/"
+reason = "Synthetic BSNs in test fixtures"
+```
+
+Rules:
+
+- `match` is **optional** when `path` is present. An omitted `match` means "any value for this `rule_id` within the path scope."
+- `path` is **required** when `match` is omitted. An entry with neither `match` nor `path` is skipped with a warning — this is the safety rail that prevents a single line from suppressing a rule repo-wide.
+- When multiple entries match a finding, **the first match in iteration order wins** (array-of-tables order within a file, then lexicographic file order across multiple `.zeppelin-allow` files). Exact-match entries do **not** automatically take precedence over wildcard entries — if you want a specific reason for a specific value, place that exact-match entry *before* the wildcard.
+- The `path` comparison is string-prefix based. Directory-scoped entries (`path` ending in `/`) match findings whose file path starts with the entry's path; file-scoped entries match exact file-path equality. Symlinks are not resolved — the scanner-provided relative path is compared as-is. A `path` without a trailing slash is always a file scope, so `path = "tests"` matches only a file literally named `tests`, not the `tests/` directory.
+
+#### 2. Inline comments
+
+Work in **any file type** that supports comments — Python, JSON (via `//` in JSONC), YAML, Markdown, plain text, Terraform, etc.
+
+```python
+test_bsn = "123456782"  # zeppelin: allow(bsn, reason="anonymized test fixture")
+```
+
+```hcl
+# zeppelin: allow(private-ip, reason="VPC CIDR for dev environment, not sensitive")
+cidr_block = "10.0.0.0/16"
+```
+
+```markdown
+<!-- zeppelin: allow(email, reason="documentation example, not real") -->
+Contact: user@example.com
+```
+
+For file types without comment syntax, use the `.zeppelin-allow` file in the same directory.
+
+#### 3. `zeppelin baseline` command
+
+Runs a full scan and writes all current findings as `[[allow]]` entries into the root `.zeppelin-allow` file. Uses the same TOML format as per-directory allow files — no new file format.
+
+```
+zeppelin baseline . --reason "Initial baseline — reviewed 2026-03-13"
+```
+
+`--reason` is mandatory — every entry gets an auditable justification. `--dry-run` previews what would be written without modifying the file. Findings already covered by existing allow entries are skipped (idempotent).
+
+**When to use**: onboarding an existing repository with many pre-existing findings that you cannot fix immediately. Use it to establish a clean baseline so CI/CD catches only *new* findings going forward.
+
+**Warning**: this suppresses all current findings in a single operation. Review the generated entries before committing. Prefer specific per-finding justifications for ongoing allow-listing; use `zeppelin interactive` (Phase 5) for guided bulk triage.
+
+`zeppelin clean` is not a fourth mechanism for creating entries — it is maintenance over the three above, removing duplicate, subsumed, invalid, and stale entries without ever creating, widening, or relocating one. See the User Manual (§10) for usage.
+
+### Entry coverage (`entry_covers`)
+
+"Which findings does this entry apply to?" is decided in exactly one place: `entry_covers` in `src/zeppelin/allowlist.py`. Scan-time resolution, the TUI's allow-list management screen, and `zeppelin clean` all call it rather than re-deriving the rule.
+
+This single-authority requirement replaced two implementations that disagreed. The scanner's matcher treated an absent or empty `match` as a wildcard over the entry's `path` scope; a separate copy in the TUI compared `match` for equality and so never recognized a wildcard entry as covering anything. The divergence meant the TUI's stale indicator and its `S` (select-stale) bulk-delete target flagged actively-suppressing wildcard entries as dead weight — a false-negative risk, since deleting one re-exposes every finding it was suppressing.
+
+`entry_covers(entry, finding, allow_dir)` returns whether `entry` covers `finding`: the `rule_id`s are equal, `match` is a wildcard (absent or empty) or equals the finding's matched value, the `path` scope holds, and the finding lies within `allow_dir` — the directory holding the entry's `.zeppelin-allow` file. `allow_dir=None` (or the scan root itself) imposes no directory constraint, which is what root-level and org-level entries need; it is an explicit parameter so coverage stays evaluable for an entry that is not being resolved during a live scan.
+
+Scan-time matching semantics are unchanged by this: `entry_covers` names the rule the scanner already applied. The TUI and `zeppelin clean` now share that same rule instead of each re-implementing it.
+
+### Allow-entry modules
+
+Allow-list logic is split across three modules by responsibility:
+
+| Module | Responsibility |
+|---|---|
+| `zeppelin.allowlist` | Scan-time resolution: loading allow files for a scan, matching findings against file entries and inline comments, and the shared `entry_covers` / `entry_validity_error` predicates. |
+| `zeppelin.allow_entries` | The editable allow-entry layer, importable from anywhere: parsing `[[allow]]` blocks into `AllowEntry` records that remember their source file and position, staleness marking (`mark_stale_entries`, delegating coverage to `allowlist.entry_covers`), line-level TOML surgery, and entry removal (`apply_removals`). |
+| `zeppelin.allow_cleanup` | Classification only, for the `clean` command: decides which entries are invalid, duplicate, subsumed, org-subsumed (when `--org-config` is supplied), or stale, and returns that decision as data. It writes no allow file and prints nothing; the one file it reads is the org allow file (`load_org_entries`), whose entries are read-only candidate subsumers. |
+
+`zeppelin.tui.allowlist_ops` now holds only TUI-display types — `InlineAllowEntry` and `OrgAllowEntry`, projections of a `ScanResult` for allow sources that have no editable on-disk record (inline comments and org-level entries, neither of which the TUI can rewrite). The allow-list management screen's editable, file-backed entries are `AllowEntry` records from `zeppelin.allow_entries`.
+
+### Org-level allow entries
+
+When `--org-config <path>` is provided, Zeppelin also loads `.zeppelin-allow` files from that directory. Org entries and repo entries are combined with **union semantics** — both sets apply independently. A finding matched by either source is marked as allowed. Neither set replaces the other.
+
+Org allow entries with `path` scoping resolve paths relative to the **scanned repo root**, not the org config directory. This means an org allow entry scoped to `path = "src/"` matches findings in `src/` of whatever repo is being scanned, not in `src/` of the central config repo.
+
+When `--org-config` is not provided, org-level allow-list loading is skipped.
+
+**`zeppelin clean --org-config` is a separate, structural use of org entries — not the union matching above.** Scan-time resolution treats an org entry and a repo entry as two independent sources that each suppress findings on their own (union semantics, described above). `clean --org-config` instead asks a narrower, static question: does an org-level entry structurally cover — same `rule_id`, `match` no narrower, scope a superset — a *repo-level* entry, making that repo entry redundant? If so, the repo entry is removed and reported as org-subsumed; the org allow file itself is never read for suppression purposes by `clean` and is never written. See User Manual §10, "Org-level entries", for the read-only guarantee and the conditional-suppression trade-off this introduces.
+
+#### AllowSource.ORG_FILE
+
+The `AllowSource` enum has three values:
+
+| Value | Meaning |
+|---|---|
+| `INLINE` | Finding was matched by an inline comment (`# zeppelin: allow(...)`) |
+| `FILE` | Finding was matched by a repo-level `.zeppelin-allow` entry |
+| `ORG_FILE` | Finding was matched by an org-level `.zeppelin-allow` entry (loaded from `--org-config`) |
+
+When both an org-level and a repo-level entry match the same finding, the source is set to `ORG_FILE`. File-based matching (both `FILE` and `ORG_FILE`) takes precedence over inline comments.
+
+The `allow_source` field appears in JSON output, SARIF output, and the TUI alongside `FILE` and `INLINE`:
+
+```json
+{
+  "allowed": true,
+  "allow_reason": "AWS Account ID suppressed org-wide — not sensitive for this org",
+  "allow_source": "org_file"
+}
+```
+
+### TUI in-memory re-resolution
+
+The interactive TUI (`zeppelin interactive`) performs an additional allow-list resolution step that is **distinct from the `[Allow-list check]` pipeline pass** shown above.
+
+After every successful allow-list write (`a` or `A` in the scan-results screen), the TUI calls `apply_allow_list` against the existing in-memory finding set without re-running any plugins or invalidating the scan cache. This re-resolution step reads `.zeppelin-allow` files fresh from disk, applies the same matching logic the scanner uses, and redraws the table. The `[Allow-list check]` pipeline pass only runs during a full scan (triggered by `r` or a fresh `zeppelin interactive` session).
+
+### Allow-list Principles
+
+- Allow-list config is **separate** from scanner config (`.zeppelin-allow` files vs `.zeppelin.toml`)
+- A repo with all findings allow-listed (with justifications) is still GREEN
+- Allow-list entries should be version-controlled and auditable
+- Optional expiry date on suppressions to force periodic re-review
+
+## Execution Modes
+
+1. **Interactive / local mode**: Full scanning including optional local LLM for enhanced PII detection. LLM results are written to a file in the repository.
+2. **Non-interactive / CI/CD mode**: Rule-based scanning only (no LLM required). If LLM results exist as a file (from a prior local run), those are picked up and included. CI/CD pipelines never depend on a running LLM.
+3. **AI coding agent mode**: Single-file scanning triggered by Claude Code hooks. A prompt gate blocks `@file` references to sensitive files; a pre-read hook prevents sensitive files from being sent to the Claude API. See the User Manual for setup.

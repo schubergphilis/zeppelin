@@ -1,0 +1,45 @@
+name: PR Title
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+
+permissions:
+  pull-requests: read
+
+jobs:
+  validate:
+    # Optional runner override — see the comment in code-ci.yml. Unset falls
+    # back to the GitHub-hosted image.
+    runs-on: ${{ vars.ZEPPELIN_CI_RUNNER || 'ubuntu-24.04' }}
+
+    steps:
+      - name: Check conventional commit format
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          # Conventional Commits 1.0.0: <type>[optional scope][!]: <description>
+          # https://www.conventionalcommits.org/en/v1.0.0/
+          PATTERN='^(feat|fix|docs|refactor|perf|test|chore|ci|build|style|revert)(\([a-z0-9._-]+\))?!?: .+$'
+
+          if ! echo "$PR_TITLE" | grep -qE "$PATTERN"; then
+            echo "::error::PR title does not follow Conventional Commits 1.0.0"
+            echo ""
+            echo "Expected format: <type>[optional scope][!]: <description>"
+            echo "  Types: feat, fix, docs, refactor, perf, test, chore, ci, build, style, revert"
+            echo "  Scope: optional, lowercase, in parentheses — e.g. feat(parser):"
+            echo "  Breaking: append ! before colon — e.g. feat!: or feat(api)!:"
+            echo ""
+            echo "Examples:"
+            echo "  feat: add PII detector for Dutch BSN"
+            echo "  fix(scanner): handle empty files gracefully"
+            echo "  refactor!: redesign plugin interface"
+            echo ""
+            echo "Got: '$PR_TITLE'"
+            exit 1
+          fi
+
+          echo "PR title is valid: '$PR_TITLE'"

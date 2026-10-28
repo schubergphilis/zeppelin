@@ -1,0 +1,377 @@
+# Pipeline: Cache
+
+## Purpose
+
+Avoids redundant plugin execution by caching per-file per-plugin scan results. When a file's content, the plugin's detection logic, and the plugin's configuration have not changed since the last scan, the cached findings are replayed instead of re-running the plugin. This makes incremental scans fast while preserving correctness: cache entries are invalidated whenever the file content hash, the plugin version, or the plugin configuration changes.
+
+## Requirements
+
+### Requirement: cache-key
+
+The system SHALL compute a SHA-256 hash of the file content for cache validation.
+
+The system SHALL compute a SHA-256 hash of the plugin's effective configuration dict (stable JSON encoding, sorted keys) for cache validation.
+
+The system SHALL treat a cache entry as a hit only when the stored file hash, plugin version, and config hash all match the current values.
+
+The system SHALL treat a cache entry as a miss when the file hash differs (file content changed).
+
+The system SHALL treat a cache entry as a miss when the plugin version differs (detection logic changed).
+
+The system SHALL treat a cache entry as a miss when the plugin config hash differs (configuration changed).
+
+The system SHALL treat a cache entry as a miss when no entry exists for the (file, plugin) pair.
+
+The system SHALL treat a legacy cache entry with no stored config hash as a miss.
+
+The system SHALL support multiple plugins per file, each with an independent cache entry.
+
+Each cache entry is keyed by the tuple (file_path, plugin_name) and validated against the file's SHA-256 content hash, the plugin's version string, and a SHA-256 hash of the plugin's effective configuration. A cache hit requires all three to match exactly.
+
+The plugin configuration hash is derived by serializing the user-supplied plugin config layer (the value of `plugin_configs[plugin_name]` after org → repo → CLI merging, before plugin defaults are applied) with sorted keys (stable JSON) and computing its SHA-256 hex digest. This ensures that any change to plugin configuration — whether made in a repo `.zeppelin.toml`, an org-level config, or on the CLI — invalidates affected cache entries automatically.
+
+Cache entries written by older versions of Zeppelin that do not include a `config_hash` field are loaded with an empty-string sentinel (`""`). Since no real config hash will ever be an empty string, these legacy entries are always treated as misses and are transparently rebuilt on the next scan without requiring manual cache deletion.
+
+#### Scenario: exact match is a cache hit
+
+- GIVEN a cache entry for file "app.py" with plugin "regex_pii", hash "abc123", version "0.1.0", and config hash "cfg1"
+- WHEN lookup is called with the same file, plugin, hash, version, and config hash
+- THEN the cached findings are returned
+
+#### Scenario: file content change invalidates entry
+
+- GIVEN a cache entry for file "app.py" with hash "abc123"
+- WHEN lookup is called with hash "def456" (file was modified)
+- THEN the cache returns a miss
+
+#### Scenario: plugin version change invalidates entry
+
+- GIVEN a cache entry for file "app.py" with plugin version "0.1.0"
+- WHEN lookup is called with version "0.2.0" (plugin was updated)
+- THEN the cache returns a miss
+
+#### Scenario: plugin config change invalidates entry
+
+- GIVEN a cache entry for file "app.py" with config hash "cfg1"
+- WHEN the plugin configuration changes and lookup is called with config hash "cfg2"
+- THEN the cache returns a miss
+
+#### Scenario: legacy entry without config hash is a miss
+
+- GIVEN a cache entry loaded from a pre-fix cache file that has no config_hash field
+- WHEN lookup is called with any real config hash
+- THEN the cache returns a miss (the entry is transparently rebuilt on the next scan)
+
+#### Scenario: no entry for file
+
+- GIVEN an empty cache
+- WHEN lookup is called for any file
+- THEN the cache returns a miss
+
+#### Scenario: no entry for plugin
+
+- GIVEN a cache entry for file "app.py" with plugin "regex_pii"
+- WHEN lookup is called for file "app.py" with plugin "infrastructure"
+- THEN the cache returns a miss
+
+#### Scenario: multiple plugins per file
+
+- GIVEN cache entries for file "app.py" with plugins "regex_pii" and "infra"
+- WHEN lookup is called for each plugin independently
+- THEN each returns its own cached findings
+
+### Requirement: empty-findings-cached
+
+The system SHALL store an empty findings list as a valid cache entry.
+
+The system SHALL return an empty list (not None) on a cache hit for a file with no findings.
+
+An empty findings list is a valid cache entry. When a file was scanned and produced no findings, subsequent scans must replay the empty result without re-running the plugin.
+
+#### Scenario: file with no findings is cached
+
+- GIVEN a file was scanned by a plugin and produced zero findings
+- AND the result was stored in the cache
+- WHEN lookup is called with the same hash and version
+- THEN the cache returns an empty list (a hit, not a miss)
+
+### Requirement: store-overwrites
+
+The system SHALL overwrite the previous cache entry when store is called for an existing (file, plugin) pair.
+
+Storing a new entry for an existing (file, plugin) pair replaces the previous entry entirely.
+
+#### Scenario: updated entry replaces old
+
+- GIVEN a cache entry for "app.py"/"regex_pii" with hash "abc123"
+- WHEN a new entry is stored with hash "def456"
+- THEN lookup with hash "def456" returns the new findings
+- AND lookup with hash "abc123" returns a miss
+
+### Requirement: cache-modes
+
+The system SHALL support mode "auto" that loads the cache, uses hits, and writes the updated cache after the scan.
+
+The system SHALL support mode "read-only" that loads the cache and uses hits but never writes the cache file.
+
+The system SHALL support mode "off" that ignores the cache entirely and performs a full scan.
+
+The system SHALL support mode "refresh" that loads the cache, bypasses every lookup (all files are treated as misses and rescanned), stores fresh results, and writes the updated cache after the scan. Loading before bypassing is required so that a single-file refresh preserves the cache entries of files outside the scan scope; rescanned files overwrite their stale entries via store-overwrites, and eviction (full-directory scans only) removes entries for deleted files. This mode is the recovery path for poisoned or stale cache entries — unlike "off", which never writes and therefore can never repair the cache file.
+
+The system SHALL default to "auto" mode when no mode is specified.
+
+Four operational modes control cache behavior. The mode is set per scan invocation. The "refresh" mode is invocation-only (CLI flag); it is not a valid value for the `cache` configuration file setting, which remains limited to "auto", "off", and "read-only" — persisting refresh would permanently defeat the cache.
+
+#### Scenario: auto mode creates cache file
+
+- GIVEN a repository with scannable files and cache mode "auto"
+- WHEN a scan completes
+- THEN a cache file is written to the repository root
+
+#### Scenario: auto mode serves cached results on second scan
+
+- GIVEN a repository that was scanned in "auto" mode
+- AND no files have changed since the first scan
+- WHEN the repository is scanned again in "auto" mode
+- THEN the findings match the first scan (served from cache)
+
+#### Scenario: off mode does not create cache file
+
+- GIVEN a repository with scannable files and cache mode "off"
+- WHEN a scan completes
+- THEN no cache file is written
+
+#### Scenario: read-only mode does not modify cache file
+
+- GIVEN a cache file exists from a previous "auto" scan
+- AND a new file is added to the repository
+- WHEN the repository is scanned in "read-only" mode
+- THEN the cache file content is unchanged from before the scan
+
+#### Scenario: refresh mode rescans everything and overwrites stale entries
+
+- GIVEN a cache file containing a stale (poisoned) empty-findings entry for "app.py" whose hash, plugin version, and config hash all still match
+- AND "app.py" currently contains detectable content
+- WHEN the repository is scanned in "refresh" mode
+- THEN the plugin rescans "app.py" (the stale entry is not served)
+- AND the finding is reported
+- AND the cache file afterwards contains the fresh findings for "app.py"
+
+#### Scenario: refresh mode writes the cache file
+
+- GIVEN a repository with scannable files and cache mode "refresh"
+- WHEN a scan completes
+- THEN the cache file is written
+- AND a subsequent "auto" scan serves results from the refreshed cache
+
+#### Scenario: single-file refresh preserves other entries
+
+- GIVEN a cache populated with entries for "a.py" and "b.py"
+- WHEN a single-file scan targets only "a.py" in "refresh" mode
+- THEN "a.py" is rescanned and its cache entries replaced
+- AND the cache entries for "b.py" are preserved in the written cache file
+
+### Requirement: eviction
+
+The system SHALL remove cache entries for files not present in the current file list.
+
+The system SHALL return the count of evicted entries.
+
+The system SHALL not evict any entries when all cached files still exist.
+
+The system SHALL evict all entries when no cached files still exist.
+
+Cache entries for files that no longer exist in the repository are evicted
+during a full-directory scan. This prevents unbounded cache growth as files are
+deleted.
+
+The system SHALL NOT run eviction whenever the scanned file set was supplied by
+the caller rather than produced by full discovery from the scan root — single-file
+mode, changed-file-set mode, and explicit-target-set mode. This holds even when
+the caller-supplied set happens to cover the whole repository (for example an
+explicit target list that names the scan root itself): the cache file is shared
+with full scans of the same root, and eviction driven by a set that is not
+guaranteed to be the full repository inventory would silently discard entries a
+later full scan still needs. Preserving a stale entry is cheap and self-correcting
+(the entry is keyed on file content hash and plugin version, so it can never be
+served for changed content); discarding a live one costs a full rescan.
+
+#### Scenario: deleted file evicted
+
+- GIVEN cache entries for files "a.py", "b.py", "c.py"
+- AND the current file list contains only "a.py" and "c.py"
+- WHEN eviction runs
+- THEN the entry for "b.py" is removed and the eviction count is 1
+
+#### Scenario: all files still exist
+
+- GIVEN a cache entry for "a.py"
+- AND the current file list contains "a.py"
+- WHEN eviction runs
+- THEN no entries are removed and the eviction count is 0
+
+#### Scenario: all files deleted
+
+- GIVEN cache entries for "a.py" and "b.py"
+- AND the current file list is empty
+- WHEN eviction runs
+- THEN both entries are removed and the eviction count is 2
+
+#### Scenario: single-file scan does not evict other entries
+
+- GIVEN a cache populated with entries for "a.py" and "b.py"
+- WHEN a single-file scan targets only "a.py"
+- THEN the cache entry for "b.py" is preserved
+
+#### Scenario: explicit-target scan does not evict other entries
+
+- GIVEN a cache populated with entries for "a.py" and "b.py"
+- WHEN a scan names the explicit targets "a.py" and "c.py"
+- THEN the cache entry for "b.py" is preserved
+
+#### Scenario: explicit-target scan naming the scan root does not evict
+
+- GIVEN a cache populated with an entry for a file that has since been deleted
+- WHEN a scan names two explicit targets, one of which is the scan root itself
+- THEN the entry for the deleted file is preserved
+
+### Requirement: plugin-opt-out
+
+The system SHALL check each plugin for a `supports_cache` attribute, defaulting to True when absent.
+
+The system SHALL bypass cache lookup and storage for plugins with `supports_cache=False`.
+
+The system SHALL still scan all files with the non-cacheable plugin regardless of cache mode.
+
+Plugins that cannot be cached per-file (e.g., wrapper plugins that invoke an external CLI against the whole repository) can opt out of caching.
+
+#### Scenario: plugin without supports_cache attribute uses cache
+
+- GIVEN a plugin that does not define `supports_cache`
+- WHEN the scanner runs with caching enabled
+- THEN the plugin's results are cached and served from cache on subsequent runs
+
+#### Scenario: plugin with supports_cache=False bypasses cache
+
+- GIVEN a plugin with `supports_cache = False`
+- WHEN the scanner runs with caching enabled
+- THEN the plugin scans all files every time, ignoring cache entries
+
+### Requirement: raw-findings-cached
+
+The system SHALL not persist the `allowed`, `allow_reason`, `trust_level`, `allow_source`, `original_confidence`, or `csv_column_index` fields in the cache.
+
+The system SHALL re-apply allow-list resolution to findings served from cache.
+
+The system SHALL re-apply confidence thresholds and trust level assignment to findings served from cache.
+
+The cache stores raw findings as produced by the plugin, before any post-processing by the core engine (allow-list resolution, trust level assignment, confidence adjustment). Post-processing is always re-applied to cached findings on every scan run.
+
+#### Scenario: allow-list applied to cached findings
+
+- GIVEN a file was scanned and findings were cached
+- AND an allow-list entry is added after the first scan
+- WHEN the file is scanned again (served from cache)
+- THEN the cached finding is marked as allowed by the allow-list
+
+#### Scenario: engine fields reset on deserialization
+
+- GIVEN a Finding with `allowed=True`, `allow_reason="test"`, and `trust_level=CONFIRMED` is stored in the cache
+- WHEN the cache is loaded from disk
+- THEN the deserialized Finding has `allowed=False`, `allow_reason=None`, and `trust_level=None`
+
+### Requirement: json-persistence
+
+The system SHALL persist the cache as a JSON file named `.zeppelin-cache.json`.
+
+The system SHALL include a `version` field at the top level of the JSON structure.
+
+The system SHALL reject cache files with a mismatched version and start fresh.
+
+The system SHALL start with an empty cache when the cache file does not exist.
+
+The system SHALL start with an empty cache when the cache file contains invalid JSON.
+
+The system SHALL skip individual corrupt entries without discarding the entire cache.
+
+The system SHALL not raise exceptions on save failure (log a warning instead).
+
+The cache is persisted as a JSON file with a version field for forward compatibility. The file is written to the repository root.
+
+#### Scenario: roundtrip persistence
+
+- GIVEN a cache with a Finding containing all fields (line_number, commit, metadata)
+- WHEN the cache is saved to disk and loaded back
+- THEN all Finding fields are preserved exactly
+
+#### Scenario: nonexistent file returns empty cache
+
+- GIVEN no cache file exists at the expected path
+- WHEN load is called
+- THEN an empty cache is returned
+
+#### Scenario: corrupt JSON returns empty cache
+
+- GIVEN a cache file containing invalid JSON
+- WHEN load is called
+- THEN an empty cache is returned (no crash)
+
+#### Scenario: version mismatch returns empty cache
+
+- GIVEN a cache file with `"version": 99`
+- WHEN load is called
+- THEN an empty cache is returned
+
+#### Scenario: one corrupt entry does not discard others
+
+- GIVEN a cache file with a valid entry for "good.py" and a corrupt entry for "bad.py"
+- WHEN load is called
+- THEN the entry for "good.py" is loaded successfully
+
+### Requirement: cache-file-excluded
+
+The system SHALL exclude `.zeppelin-cache.json` at the repository root from scanning.
+
+The system SHALL exclude `.zeppelin-cache.json` in any subdirectory from scanning.
+
+The cache file itself must not be scanned. Since it contains serialized finding data (including matched text like email addresses), scanning it would produce false positives.
+
+#### Scenario: cache file at root not scanned
+
+- GIVEN a cache file exists at the repository root containing serialized finding data
+- WHEN a scan runs
+- THEN no findings reference the cache file
+
+#### Scenario: cache file in subdirectory not scanned
+
+- GIVEN a `.zeppelin-cache.json` file exists in a subdirectory
+- WHEN a scan runs
+- THEN no findings reference that cache file
+
+### Requirement: file-hash-computation
+
+The system SHALL compute SHA-256 over the file's raw bytes.
+
+The system SHALL return None when the file cannot be read (permission error, missing file).
+
+The system SHALL produce different hashes for different file contents.
+
+File content hashing uses SHA-256 over the raw bytes, reading in chunks to handle large files efficiently.
+
+#### Scenario: hash of known content
+
+- GIVEN a file containing "hello world"
+- WHEN the hash is computed
+- THEN it equals the SHA-256 hex digest of "hello world"
+
+#### Scenario: missing file returns None
+
+- GIVEN a file path that does not exist
+- WHEN the hash is computed
+- THEN None is returned
+
+#### Scenario: different content produces different hashes
+
+- GIVEN two files with different content
+- WHEN their hashes are computed
+- THEN the hashes are different

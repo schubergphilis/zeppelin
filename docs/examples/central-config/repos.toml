@@ -1,0 +1,17 @@
+# repos.toml — onboarded repository list for central scan management
+#
+# Each [[repos]] entry opts a repository into central scanning.
+# The collection workflow reads this file to determine which repos
+# to fetch artifacts from. Repos not listed here are ignored.
+#
+# Write access to this file is equivalent to controlling what appears
+# on the dashboard. Protect it with CODEOWNERS and branch protection.
+
+[[repos]]
+name = "example-org/repo-a"
+
+[[repos]]
+name = "example-org/repo-b"
+
+[[repos]]
+name = "example-org/repo-c"

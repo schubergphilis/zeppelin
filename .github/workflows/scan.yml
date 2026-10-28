@@ -1,0 +1,322 @@
+name: Zeppelin Scan (reusable)
+
+# Reusable workflow for central scan management.
+# See docs/USERMANUAL.md section 17 and openspec/changes/central-scan-management.
+#
+# Both PR and push: checkout org config repo (if provided) via PAT, apply --org-config.
+#   On fork PRs CONFIG_PAT is empty — continue-on-error handles the fallback gracefully.
+#   Push to main also uploads the `zeppelin-result` artifact.
+#   CONFIG_PAT is needed for the org config checkout, and for the Zeppelin
+#   source checkout only while the repository hosting this workflow is
+#   private. When no CONFIG_PAT is supplied the source checkout falls back to
+#   the caller's default token, which reads any public repository, so a caller
+#   of the public workflow without org config needs no secret at all.
+#
+# Zeppelin source location: the source is checked out from the repository
+# that hosts this workflow file, derived at run time from `job.workflow_ref`
+# (`owner/repo/.github/workflows/scan.yml@ref`; `github.repository` and
+# `github.workflow_ref` describe the caller instead). A private fork of this
+# repository therefore installs its own source with no edits, and a caller
+# can still override it with the `source-repo` input.
+#
+# Scan scope by event:
+#   pull_request           -> DIFF scan (--changed-since <base.sha>): only whole
+#                             files changed on the branch since it diverged from
+#                             the PR base. Fast for the developer loop.
+#                             Exception: the PR that adds the caller workflow
+#                             gets a FULL scan, because a diff scan of the
+#                             commit that introduces Zeppelin sees only that
+#                             workflow file. See the resolve step below.
+#   push/schedule/dispatch -> FULL scan: the authoritative inventory, uploaded
+#                             to the dashboard.
+#
+# What the diff scan CANNOT see: it is blind to unchanged files. A secret already
+# living in a file the PR did not touch is invisible to the PR scan — only the
+# full/scheduled scan catches it. The full scan is the authoritative safety net.
+# Detector/config drift can also make a previously-clean unchanged file newly
+# RED; that surfaces on the next full scan post-merge, not on the PR. This is by
+# design: Zeppelin classifies AI-readiness for the dashboard; it is NOT a
+# release/deploy gate, so a post-merge full-scan AMBER/RED is the intended
+# outcome, not a blocker.
+#
+# Install + scan is delegated to the composite action at
+# .github/actions/scan/action.yml so the detector set (presidio, gitleaks,
+# pinned versions, venv cache) stays identical across deployment shapes.
+#
+# The resolved SCAN_ARGS always passes --hide-low-trust to zeppelin scan. This
+# is a deliberate default-behaviour change for every downstream consumer of this
+# reusable workflow: LOW-trust rows are hidden from the rendered terminal table
+# so the CI surface focuses on TLP-affecting findings. Rationale and trade-offs
+# are documented in
+# openspec/changes/archive/2026-05-28-cli-hide-low-trust-flag/design.md
+# under "Decision: bake --hide-low-trust into the reusable scan.yml workflow".
+# Machine-readable output (--format json|sarif|result-json) is unaffected — the
+# flag is a terminal display filter only. No v1 opt-out is shipped: consumers
+# that need LOW-trust rows back in their rendered output must either invoke
+# `zeppelin scan` directly in their own job step (where the CLI flag remains
+# opt-in) or wait for a future, separately-scoped change that adds a
+# `hide-low-trust` workflow input.
+
+on:
+  workflow_call:
+    inputs:
+      org-config-repo:
+        description: "Org config repo in owner/repo form (e.g. example-org/zeppelin-configs). Omit to scan with local config only."
+        type: string
+        required: false
+        default: ""
+      org-config-path:
+        description: "Path within org-config-repo containing .zeppelin.toml and .zeppelin-allow."
+        type: string
+        required: false
+        default: "zeppelin"
+      python-version:
+        description: "Python version used to install and run Zeppelin."
+        type: string
+        required: false
+        default: "3.13"
+      source-repo:
+        description: "Repository to check out the Zeppelin source from, in owner/repo form. Leave empty (the default) to use the repository hosting this workflow file, which is what every caller wants; set it only to install Zeppelin from a different fork than the one whose workflow you call."
+        type: string
+        required: false
+        default: ""
+      source-ref:
+        description: "Ref to check out for the Zeppelin source. Set this to the same ref used in your `uses:` line (e.g. v1.6.1, main). Defaults to main."
+        type: string
+        required: false
+        default: "main"
+      runs-on:
+        description: "Runner label for the scan job (e.g. a larger GitHub-hosted pool). Omit to use the standard GitHub-hosted image."
+        type: string
+        required: false
+        default: "ubuntu-24.04"
+    secrets:
+      CONFIG_PAT:
+        description: "Fine-grained PAT (contents:read, actions:read) for the org config repo. Also used to check out the Zeppelin source when the repository hosting this workflow is private. Omit it when org-config-repo is unset and the workflow is called from a public Zeppelin repository."
+        required: false
+
+jobs:
+  scan:
+    # Caller-selected runner. This is an explicit input rather than a
+    # `vars.*` lookup on purpose: GitHub does not document whether the `vars`
+    # context inside a called reusable workflow resolves against the caller's
+    # repo or the repo hosting this file, and a workflow consumed by other
+    # orgs must not depend on ambiguous context. Callers that want a custom
+    # pool pass it in (see zeppelin-scan.yml); everyone else gets the
+    # GitHub-hosted default and needs no runner infrastructure at all.
+    #
+    # The `||` guard keeps an explicitly-empty input from producing an invalid
+    # `runs-on: ''`.
+    runs-on: ${{ inputs.runs-on || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repo under scan
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          # PR diff scans need the base commit + merge-base reachable, so fetch
+          # full history on pull_request (a shallow fetch-depth: 1 would make the
+          # merge-base unresolvable and trip the fail-loud exit 255). Push and
+          # other events run a full scan that needs no range, so keep them
+          # shallow (fetch-depth: 1) for speed.
+          #
+          # The values MUST be quoted strings: in GitHub Actions expressions `0`
+          # is falsy, so an unquoted `... && 0 || 1` always yields 1 (the PR
+          # branch is silently dropped, leaving the checkout shallow). '0' is a
+          # truthy string, so `true && '0' || '1'` → '0' and `false && '0' || '1'`
+          # → '1', which is the intended PR=full / push=shallow split.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+
+      # --- Org config fetch ---------------------------------------------------
+      # Skipped when the caller did not provide an org-config-repo. Failure is
+      # non-fatal: a warning is emitted and the scan runs without --org-config.
+      # Fork PRs have no CONFIG_PAT — continue-on-error handles the fallback.
+      - name: Checkout org config
+        id: org-config-checkout
+        if: inputs.org-config-repo != ''
+        continue-on-error: true
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: ${{ inputs.org-config-repo }}
+          token: ${{ secrets.CONFIG_PAT }}
+          path: .zeppelin-org-config
+          persist-credentials: false
+
+      - name: Report org config fetch outcome
+        if: inputs.org-config-repo != ''
+        run: |
+          if [ "${{ steps.org-config-checkout.outcome }}" != "success" ]; then
+            echo "::warning::Org config checkout failed (outcome=${{ steps.org-config-checkout.outcome }}). Scan will proceed with local config only and the result JSON will report org_config_loaded=false."
+          fi
+
+      # Compute the two knobs the composite action consumes:
+      #   scan-args        — always excludes the workflow's own injected subdirs
+      #                      (.zeppelin-source below, .zeppelin-org-config above);
+      #                      appends --org-config iff the org-config checkout ran
+      #                      and succeeded; and always appends --hide-low-trust
+      #                      so the rendered terminal output focuses on
+      #                      TLP-affecting rows (see the file header for the
+      #                      design rationale and consumer-impact note).
+      #                      On a PR it also decides diff vs full scan, since
+      #                      that is what the presence of --changed-since means.
+      #   result-json-path — zeppelin-result.json for push, empty for PR, so a
+      #                      pre-merge full scan never reaches the dashboard. The
+      #                      composite writes it via --summary-json-out, so
+      #                      stdout stays the masked findings table: a full-scan
+      #                      job log shows the same rows a PR run does, minus
+      #                      the LOW-trust ones hidden by --hide-low-trust.
+      - name: Resolve scan invocation
+        id: resolve
+        env:
+          SOURCE_REPO_INPUT: ${{ inputs.source-repo }}
+          JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          # Where to fetch the Zeppelin source from: the explicit input, else
+          # the repository hosting this workflow file. `job.workflow_ref` is
+          # `owner/repo/.github/workflows/scan.yml@ref` for the job's own
+          # (reusable) workflow, unlike github.workflow_ref which names the
+          # caller's entry-point file. Fail loud rather than guess when
+          # neither yields a repository.
+          SOURCE_REPO="$SOURCE_REPO_INPUT"
+          if [ -z "$SOURCE_REPO" ]; then
+            SOURCE_REPO="${JOB_WORKFLOW_REF%%/.github/*}"
+          fi
+          if ! [[ "$SOURCE_REPO" =~ ^[^/@[:space:]]+/[^/@[:space:]]+$ ]]; then
+            echo "::error::Cannot determine the repository hosting the Zeppelin source (job.workflow_ref='${JOB_WORKFLOW_REF}', derived '${SOURCE_REPO}'). Pass the source-repo input in owner/repo form."
+            exit 1
+          fi
+          echo "Zeppelin source repository: $SOURCE_REPO (job.workflow_ref=$JOB_WORKFLOW_REF)"
+          echo "source-repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"
+
+          SCAN_ARGS="--exclude '.zeppelin-source/**' --exclude '.zeppelin-org-config/**'"
+          if [ "${{ steps.org-config-checkout.outcome }}" = "success" ]; then
+            SCAN_ARGS="$SCAN_ARGS --org-config .zeppelin-org-config/${{ inputs.org-config-path }}"
+          fi
+          SCAN_ARGS="$SCAN_ARGS --hide-low-trust"
+          # On PRs, constrain to the changed files. Pass the base COMMIT SHA —
+          # the changed_files helper computes merge-base(base.sha, HEAD) itself
+          # (NOT a pre-resolved merge-base, NOT a branch name: a default
+          # pull_request checkout has no origin/<base> tracking ref, but
+          # base.sha is always a real commit object).
+          #
+          # The PR that onboards Zeppelin is the exception: the caller workflow
+          # is the only file in its diff, so a diff scan reports GREEN for a
+          # repo nobody has scanned and every pre-existing finding lands on the
+          # default branch after merge instead. Detect it by asking whether the
+          # caller's workflow existed at the base.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            # $GITHUB_WORKFLOW_REF names the run's entry-point workflow — the
+            # caller's file — as `owner/repo/path@ref`. $GITHUB_JOB_WORKFLOW_REF
+            # is the one that names this reusable workflow. Strip the exact ref
+            # rather than everything after the last `@`, which a ref containing
+            # `@` would survive.
+            WF_PATH="${GITHUB_WORKFLOW_REF%@$GITHUB_REF}"
+            WF_PATH="${WF_PATH#*/*/}"
+            ONBOARDING=""
+            # Logged on every PR run, not just when detection fires: the notice
+            # below is the only other place the path appears, so without this a
+            # run that resolved the wrong file looks identical to a correct one.
+            echo "Onboarding probe: caller workflow '$WF_PATH' at base $BASE_SHA"
+            # A path that is empty, or still carries an `@` because the strip
+            # did not apply, means resolution failed. Keep diff mode there: an
+            # unresolvable path is not specific to one repo, so treating it as
+            # onboarding would full-scan every PR in every consumer.
+            case "$WF_PATH" in
+              "" | *@*) ;;
+              *)
+                # `git cat-file -e` exits 128 for both an absent path and an
+                # unresolvable commit, so the commit is probed first — an
+                # unreachable base must keep --changed-since and fail loud
+                # (255) rather than widen into a scan nobody asked for. Both
+                # probes are guarded because a run: step gets `bash -e`, where
+                # a bare failing probe would abort this step outright.
+                if git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+                  if ! git cat-file -e "$BASE_SHA:$WF_PATH" 2>/dev/null; then
+                    ONBOARDING=1
+                  fi
+                fi
+                ;;
+            esac
+            if [ -n "$ONBOARDING" ]; then
+              echo "::notice::Zeppelin onboarding detected (no $WF_PATH at the PR base) — running a FULL scan instead of a diff scan so pre-existing findings are visible before merge."
+            else
+              SCAN_ARGS="$SCAN_ARGS --changed-since $BASE_SHA"
+            fi
+          fi
+          echo "scan-args=$SCAN_ARGS" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "result-json-path=" >> "$GITHUB_OUTPUT"
+          else
+            echo "result-json-path=zeppelin-result.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Delegate install + scan to the composite action so the detector set,
+      # pinned tool versions, and venv cache match per-repo CI exactly.
+      #
+      # GitHub Actions rejects expressions in a step `uses:` ref position, so we
+      # check out the Zeppelin source into a subdirectory and reference the
+      # composite action via a local path.
+      #
+      # We cannot auto-detect the Zeppelin ref from within a reusable workflow:
+      # `github.workflow_ref` and `github.workflow_sha` both refer to the
+      # *calling* repo's workflow context, not to this reusable workflow's ref.
+      # Callers must pass `source-ref` matching their `uses:` pin (e.g. v1.6.1).
+      # The default of `main` covers the common `@main` case. The repository,
+      # by contrast, is derived in the resolve step (see the file header).
+      #
+      # Token: CONFIG_PAT when the caller supplies one (required while the
+      # hosting repository is private), otherwise the caller's default token,
+      # which reads any public repository. actions/checkout rejects an empty
+      # `token:`, hence the fallback rather than passing the secret bare.
+      - name: Checkout Zeppelin source
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: ${{ steps.resolve.outputs.source-repo }}
+          ref: ${{ inputs.source-ref }}
+          token: ${{ secrets.CONFIG_PAT || github.token }}
+          path: .zeppelin-source
+          persist-credentials: false
+          # Full history so hatch-vcs can resolve the package version from
+          # the nearest git tag during `pip install`. Without this, the
+          # install fails (no fallback) and the scan run errors out early.
+          fetch-depth: 0
+
+      # The composite action installs from this checkout only when it holds a
+      # reachable tag (its "local path" mode). Without one it silently falls
+      # through to a git+https install that then dies inside pip with an error
+      # that names neither the checkout nor the tag. Fail here instead, before
+      # any install work, with a message that says what to fix.
+      - name: Verify Zeppelin source
+        env:
+          SOURCE_REPO: ${{ steps.resolve.outputs.source-repo }}
+          SOURCE_REF: ${{ inputs.source-ref }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .zeppelin-source/pyproject.toml ]; then
+            echo "::error::Zeppelin source checkout of ${SOURCE_REPO}@${SOURCE_REF} has no pyproject.toml. Check the source-repo and source-ref inputs: they must name the Zeppelin repository and a ref that exists in it."
+            exit 1
+          fi
+          if ! TAG="$(git -C .zeppelin-source describe --tags --abbrev=0 2>/dev/null)"; then
+            echo "::error::Zeppelin source checkout of ${SOURCE_REPO}@${SOURCE_REF} has no reachable release tag. hatch-vcs derives the install version from the nearest vX.Y.Z tag, so the source-ref must have at least one vX.Y.Z tag in its history. Check the source-repo and source-ref inputs; a fork or clone must carry the upstream tags (git push --tags)."
+            exit 1
+          fi
+          echo "Zeppelin source: ${SOURCE_REPO}@${SOURCE_REF} (nearest tag ${TAG})"
+
+      - name: Run Zeppelin scan
+        uses: ./.zeppelin-source/.github/actions/scan
+        with:
+          python-version: ${{ inputs.python-version }}
+          scan-args: ${{ steps.resolve.outputs.scan-args }}
+          result-json-path: ${{ steps.resolve.outputs.result-json-path }}
+
+      # Upload even for RED/AMBER runs — the composite's exit code fails the
+      # job after this step, so `if: always()` preserves the artifact.
+      - name: Upload result artifact
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: zeppelin-result
+          path: zeppelin-result.json
+          if-no-files-found: error
+          retention-days: 90

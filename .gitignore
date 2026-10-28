@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+*.egg
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Zeppelin scan cache
+.zeppelin-cache.json
+
+# Local Claude Code settings (machine-specific paths)
+.claude/settings.local.json

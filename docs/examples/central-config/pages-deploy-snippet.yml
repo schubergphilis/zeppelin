@@ -1,0 +1,28 @@
+# Pages deploy snippet for the collection workflow (central config repo).
+#
+# Drop these steps into the end of the scheduled collection job after
+# `scripts/generate_site.py` has written `site/index.html`. Requires the
+# workflow to declare top-level permissions: `pages: write`, `id-token: write`.
+#
+# All actions SHA-pinned per CLAUDE.md GitHub Actions Security rules.
+# Only GitHub-maintained `actions/*` are used.
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Example environment block on the deploy job:
+# environment:
+#   name: github-pages
+#   url: ${{ steps.deployment.outputs.page_url }}
+
+# Steps to append to the collection job (after generate_site.py runs):
+# - name: Upload Pages artifact
+#   uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+#   with:
+#     path: site
+#
+# - name: Deploy to GitHub Pages
+#   id: deployment
+#   uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac1b0b8aa17 # v4.0.5

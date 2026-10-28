@@ -1,0 +1,110 @@
+# CI: Scan Action
+
+## Purpose
+
+Defines the Zeppelin composite GitHub Action (`.github/actions/scan`) that installs Zeppelin with the full detector set (presidio for NER-based PII detection, gitleaks for secret detection) and runs a scan. It is the single source of truth for tool versions and installation steps across both the single-repo and multi-repo deployment shapes; the reusable workflow (`ci-reusable-workflow`) delegates to it rather than installing tools independently.
+## Requirements
+### Requirement: detector-set
+
+Zeppelin's GitHub Actions integration SHALL install Zeppelin together with presidio (NER-based person-name detection) and gitleaks (secret detection) by default, so that detector coverage is identical across deployment shapes (single-repo composite action and multi-repo reusable workflow).
+
+Each heavy detector SHALL be installable independently via boolean inputs, for use cases that explicitly opt out (e.g., an action run in an environment where the spaCy model host is unreachable and the caller accepts degraded coverage).
+
+When a detector is not installed (`presidio: false` or `gitleaks: false`), the action SHALL pass the corresponding `--disable-plugin` flag (`--disable-plugin presidio_pii` / `--disable-plugin gitleaks`) to the scan. Both plugins fail loud under the strict-init policy when their dependency (spaCy model / gitleaks binary) is absent, so without the explicit disable the scan would abort; passing it also guarantees the opt-out is an intentional, recorded reduction in coverage rather than a silent skip.
+
+#### Scenario: default install enables both detectors
+
+- GIVEN the scan action is invoked with no `presidio` or `gitleaks` input override
+- WHEN it runs
+- THEN Zeppelin is installed with presidio (a hard runtime dependency), the spaCy English model is installed, and the gitleaks binary is fetched
+
+#### Scenario: presidio disabled passes the disable flag
+
+- GIVEN the scan action is invoked with `presidio: false`
+- WHEN it runs
+- THEN the spaCy model is NOT installed, the scan is invoked with `--disable-plugin presidio_pii`, and it proceeds with the remaining plugins without aborting
+
+#### Scenario: gitleaks disabled passes the disable flag
+
+- GIVEN the scan action is invoked with `gitleaks: false`
+- WHEN it runs
+- THEN the gitleaks binary is NOT installed, the scan is invoked with `--disable-plugin gitleaks`, and it proceeds with the remaining plugins without aborting
+
+#### Scenario: gitleaks not installed without disable would abort
+
+- GIVEN gitleaks is enabled (the default) but the gitleaks binary is absent at scan time
+- WHEN the scan runs
+- THEN it fails loud (non-zero exit) rather than silently omitting secret detection
+
+### Requirement: version-pinning
+
+Every installed tool version (Zeppelin, spaCy model, gitleaks) SHALL be controlled by a pinned input with a default matching the Zeppelin release being deployed. Consumers that rely on defaults SHALL NOT experience version drift across runs.
+
+#### Scenario: inputs pin every external version
+
+- GIVEN the scan action definition
+- WHEN inspected
+- THEN inputs `python-version`, `gitleaks-version`, and `spacy-model-version` each declare an explicit default that names a specific version
+
+### Requirement: dependency-caching
+
+Heavy dependencies (presidio + spaCy model, ~500 MB) SHALL be cached as a virtual environment keyed on both the Zeppelin source hash and the exact resolved Python patch version (e.g. `3.13.14`, as reported by the Python setup step — not the requested minor `python-version` input such as `3.13`). A cache miss SHALL occur when Zeppelin or its dependency declaration (`pyproject.toml`) changes, OR when the runner's Python patch version changes. The cache SHALL be saved even when the scan fails (RED/AMBER) so subsequent runs are not penalised by first-run classification.
+
+The Python patch version is part of the key because the cached venv's interpreter is a symlink into the runner's Python tool-cache (`/opt/hostedtoolcache/Python/<patch>/...`). When a runner image bumps the patch release, the old patch directory disappears and the cached venv's `bin/python` symlink dangles; replaying it makes `pip` unrunnable (exit 127, "cannot execute: required file not found"). Keying on the patch forces a clean rebuild instead of restoring a broken venv.
+
+#### Scenario: dependency cache survives a failing scan
+
+- GIVEN the scan action runs for the first time and produces a RED classification
+- WHEN the action exits
+- THEN the dependency cache is saved and subsequent runs against the same Zeppelin version hit the cache
+
+#### Scenario: runner Python patch bump invalidates the cached venv
+
+- GIVEN a venv was cached against Python patch `3.13.13`
+- WHEN a later run executes on a runner image whose Python 3.13 has been bumped to `3.13.14`
+- THEN the cache key differs, the cached venv is not restored, and a fresh venv is built against the current interpreter rather than replaying a venv with a dangling Python symlink
+
+### Requirement: scan-invocation
+
+The scan SHALL be invoked as `zeppelin scan . --non-interactive <scan-args>` where `scan-args` is provided by the caller via an input. The exit code SHALL reflect the TLP level per the `cli-interface/scan-exit-codes` requirement (0 GREEN, 1 AMBER, 2 RED).
+
+#### Scenario: scan exit code propagates as step exit code
+
+- GIVEN a repository that scans RED
+- WHEN the scan action runs
+- THEN the scan step exits with code 2, failing the job
+
+#### Scenario: AMBER scan also fails the job
+
+- GIVEN a repository that scans AMBER
+- WHEN the scan action runs
+- THEN the scan step exits with code 1, failing the job
+- Note: the composite does not distinguish AMBER from RED at the job level — both are non-zero. Callers that want to fail only on RED must wrap the action with their own conditional on exit code.
+
+### Requirement: optional-result-json-emission
+
+When a `result-json-path` input is provided, the scan invocation SHALL write a result-json payload to that path, using `--summary-json-out <path>` per `cli-interface/summary-json-out`. The file SHALL satisfy the result-json format's "no finding-level detail" invariant. The scan exit code SHALL propagate unchanged whether or not result-json is emitted.
+
+The action SHALL NOT redirect the scan's stdout. Because `--summary-json-out` writes the payload to a file, stdout remains the plain-text findings table in every case: a run that emits result-json SHALL log the same masked findings — redacted match plus the ` (len=N)` suffix, per `cli-interface/output-formats` — to the job log as a run with no `result-json-path`.
+
+Masked findings reaching the job log is deliberate, and does not weaken the artifact's summary-only invariant. The two surfaces have different exposure: the job log is ephemeral, scoped to whoever can already read the repository's Actions output, and already carries masked findings on pull-request runs, whereas the result-json file is retained for 90 days and aggregated into a central dashboard across repositories. Only the file is held to "no finding-level detail".
+
+#### Scenario: result-json written to requested path on push
+
+- GIVEN the scan action is invoked with `result-json-path: zeppelin-result.json`
+- WHEN the scan runs and completes (any classification)
+- THEN the file `zeppelin-result.json` exists in the workspace and contains a valid result-json payload
+
+#### Scenario: masked findings reach the job log on a result-json run
+
+- GIVEN the scan action is invoked with `result-json-path: zeppelin-result.json` against a repository with findings
+- WHEN the scan runs
+- THEN the job log contains the plain-text findings table with redacted matches and their ` (len=N)` lengths
+- AND `zeppelin-result.json` contains no finding-level detail — no matched literal, no file path, no line number
+
+#### Scenario: result-json not written when input is empty
+
+- GIVEN the scan action is invoked with no `result-json-path` input
+- WHEN the scan runs
+- THEN no result-json file is created and scan output goes to logs as before
+

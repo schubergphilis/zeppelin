@@ -1,0 +1,45 @@
+name: Bug report
+description: Zeppelin crashed, misbehaved, or produced wrong output
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Missed detections (false negatives) and security problems are not handled here.** Report them privately, see [SECURITY.md](https://github.com/schubergphilis/zeppelin/blob/main/SECURITY.md).
+
+        **Never paste real secrets, real personal data, or real customer names.** Replace them with fake values of the same shape.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The exact command and a minimal, synthetic repository or file that triggers the problem.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or traceback
+      description: Paste the relevant output. Redact anything sensitive first.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Zeppelin version
+      description: Output of `zeppelin --version`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python version and operating system
+      placeholder: Python 3.13.x, Ubuntu 24.04
+    validations:
+      required: true

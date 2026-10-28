@@ -1,0 +1,68 @@
+# Contributing to Zeppelin
+
+Thanks for helping. Zeppelin gates a codebase before it reaches AI tooling, so a missed finding is a data breach waiting to happen. The bar for detection quality and tests is high for that reason.
+
+By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). To report a vulnerability or a missed detection, follow [SECURITY.md](SECURITY.md) and do not open a public issue.
+
+## Setup
+
+You need Python 3.13 or later and [uv](https://docs.astral.sh/uv/) or plain `pip`.
+
+```bash
+git clone https://github.com/schubergphilis/zeppelin.git
+cd zeppelin
+uv sync --extra test --extra tui          # or: pip install -e ".[test,tui]"
+```
+
+Install the two external pieces the default scan needs:
+
+```bash
+# spaCy model for name detection (presidio_pii)
+pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
+
+# gitleaks for secret detection; the version is the gitleaks-version default in
+# .github/actions/scan/action.yml
+brew install gitleaks    # or download the release binary from github.com/gitleaks/gitleaks
+```
+
+With `uv`, run the commands below as `uv run <command>`, or activate `.venv`.
+
+## Running the checks
+
+```bash
+ruff check ./src ./tests
+ruff format --check ./src ./tests
+pytest tests/test_gitleaks_plugin.py       # run the tests for what you touched
+```
+
+Use the ruff version pinned in `.github/workflows/code-ci.yml`. The full test suite is heavy because it loads spaCy and runs gitleaks, and it can exhaust memory on a small machine. Run targeted tests locally and let CI run the full suite on your pull request.
+
+## Pull requests
+
+- Work on a branch named `<type>/<short-description>`, for example `feat/iban-detector` or `fix/config-validation`. Do not commit to `main`.
+- The PR title must follow [Conventional Commits](https://www.conventionalcommits.org/) such as `fix(scanner): handle empty files`. CI rejects other titles.
+- Keep commits focused: one logical change each.
+- New behaviour goes through an OpenSpec change under `openspec/` (proposal, design, tasks, implementation). Bug fixes need no change, but must update the relevant spec in `openspec/specs/` if they alter specified behaviour. Specs use a flat layout: `openspec/specs/<capability>/spec.md`.
+- Update the docs when user-visible behaviour changes: `docs/QUICKSTART.md`, `docs/USERMANUAL.md`, and `docs/design/ARCHITECTURE.md` as relevant.
+- Bump the plugin `version` whenever its detection logic changes: new rules, changed validation, changed confidence. The scan cache keys on it, and stale cached findings would otherwise be replayed.
+- Use synthetic data only in code, tests, fixtures, docs, and specs. Never commit a real secret, real personal data, or a real customer or company name. The repository's placeholders are Exampleco, Fictitious Holdings, Acme, and `example-org/<repo>`.
+- Do not reference issue or PR numbers in docs or specs.
+
+A maintainer reviews and merges. Contributors do not merge their own pull requests.
+
+## Adding a detector
+
+Read [docs/design/ARCHITECTURE.md](docs/design/ARCHITECTURE.md) first. It describes the plugin interface, the finding format, and the TLP classification. Every plugin must implement `config_schema()` so the settings screen can render its options.
+
+Two independent dimensions drive classification, and they must not be mixed up. Confidence says how sure the detector is that the match is what it claims to be. Category and rule ID determine the impact: secrets and payment-card numbers are RED, other findings are AMBER.
+
+A detector is done when it meets the Definition of Done in [CLAUDE.md](CLAUDE.md):
+
+1. Each confidence value has a documented rationale: why this number, not higher or lower.
+2. The tests cover true positives, true negatives, and edge cases that would break a naive regex, for example a number that fails its checksum or a placeholder in an example file.
+3. The tests include real-world file contexts, such as a Terraform plan, a Django settings file, a CSV export, a `.env.example`, or a log file, not just one-line strings.
+4. You can say what the detector catches, what it misses, and why that tradeoff is acceptable.
+
+When in doubt, flag it: a false positive a human can dismiss is better than a false negative nobody sees. Earn trust by using checksums, structure validation, and context to be precise, not by suppressing uncertain findings.
+
+Tests live in `tests/`, named after the module they cover, for example `tests/test_fileutil.py`.

@@ -1,0 +1,465 @@
+# Data Models
+
+## Purpose
+
+Defines the core data structures shared across the scanning pipeline: enumerations for classification (Category, Severity, TrustLevel, TLPLevel, AllowSource), the Finding dataclass that every plugin produces, and the ScanResult that aggregates pipeline output. These models are the contract between plugins, the classification engine, and reporting.
+## Requirements
+### Requirement: enum-definitions
+
+The system SHALL define the following string enumerations with the specified members:
+
+- **Category**: SECRET, PII, INFRASTRUCTURE, CUSTOM
+- **Severity**: CRITICAL, HIGH, MEDIUM, LOW
+- **TrustLevel**: CONFIRMED, REVIEW, LOW, SUPPRESSED
+- **TLPLevel**: GREEN, AMBER, RED
+- **AllowSource**: FILE, ORG_FILE, INLINE
+
+Each enum value SHALL serialize to its lowercase string representation (e.g., `str(Category.SECRET)` produces `"secret"`, `str(AllowSource.ORG_FILE)` produces `"org_file"`, `str(TLPLevel.AMBER)` produces `"amber"`).
+
+#### Scenario: Category has exactly four members
+
+- GIVEN the Category enumeration
+- WHEN all members are listed
+- THEN the members are SECRET, PII, INFRASTRUCTURE, and CUSTOM
+
+#### Scenario: Severity has exactly four members
+
+- GIVEN the Severity enumeration
+- WHEN all members are listed
+- THEN the members are CRITICAL, HIGH, MEDIUM, and LOW
+
+#### Scenario: TrustLevel has exactly four members
+
+- GIVEN the TrustLevel enumeration
+- WHEN all members are listed
+- THEN the members are CONFIRMED, REVIEW, LOW, and SUPPRESSED
+
+#### Scenario: TLPLevel has exactly three members
+
+- GIVEN the TLPLevel enumeration
+- WHEN all members are listed
+- THEN the members are GREEN, AMBER, and RED
+
+#### Scenario: AllowSource has exactly three members
+
+- GIVEN the AllowSource enumeration
+- WHEN all members are listed
+- THEN the members are FILE, ORG_FILE, and INLINE
+
+#### Scenario: enum values serialize to lowercase strings
+
+- GIVEN any enum member (e.g., Category.SECRET, TLPLevel.RED, TLPLevel.AMBER)
+- WHEN converted to a string
+- THEN the result is the lowercase value (e.g., "secret", "red", "amber")
+
+#### Scenario: enum members are usable as dictionary keys and in f-strings
+
+- GIVEN an enum member such as TLPLevel.RED
+- WHEN used in an f-string interpolation
+- THEN it renders as its string value ("red")
+
+### Requirement: finding-id-computation
+
+The system SHALL compute a Finding's ID as the first 16 hex characters of the SHA-256 hash of the string `"{file_path}:{line_number}:{commit}:{match}:{rule_id}"`.
+
+The ID SHALL be a derived property, never set directly by plugins or external code.
+
+The ID SHALL be stable: two Findings with the same identity fields SHALL produce the same ID regardless of differences in non-identity fields (confidence, severity, category, description, metadata, allowed status).
+
+The ID SHALL differ when any single identity field differs (file_path, line_number, commit, match, or rule_id).
+
+#### Scenario: ID is deterministic across confidence changes
+
+- GIVEN two Findings with identical file_path, line_number, commit, match, and rule_id
+- AND they differ only in confidence (e.g., 0.95 vs. 0.80)
+- WHEN their IDs are computed
+- THEN the IDs are equal
+
+#### Scenario: ID is deterministic across severity and category changes
+
+- GIVEN two Findings with identical identity fields
+- AND they differ in severity and category
+- WHEN their IDs are computed
+- THEN the IDs are equal
+
+#### Scenario: ID differs when line_number differs
+
+- GIVEN two Findings identical except line_number (10 vs. 20)
+- WHEN their IDs are computed
+- THEN the IDs differ
+
+#### Scenario: ID differs when commit differs
+
+- GIVEN two Findings identical except commit (None vs. "abc123")
+- WHEN their IDs are computed
+- THEN the IDs differ
+
+#### Scenario: ID differs when rule_id differs
+
+- GIVEN two Findings identical except rule_id ("bsn" vs. "ssn")
+- WHEN their IDs are computed
+- THEN the IDs differ
+
+#### Scenario: ID differs when file_path differs
+
+- GIVEN two Findings identical except file_path ("src/a.py" vs. "src/b.py")
+- WHEN their IDs are computed
+- THEN the IDs differ
+
+#### Scenario: ID differs when match differs
+
+- GIVEN two Findings identical except match ("secret1" vs. "secret2")
+- WHEN their IDs are computed
+- THEN the IDs differ
+
+#### Scenario: ID is exactly 16 hex characters
+
+- GIVEN any valid Finding
+- WHEN the ID is computed
+- THEN it is a string of exactly 16 hexadecimal characters
+
+#### Scenario: ID matches expected SHA-256 prefix
+
+- GIVEN a Finding with known identity field values
+- WHEN the SHA-256 of `"{file_path}:{line_number}:{commit}:{match}:{rule_id}"` is computed externally
+- THEN the Finding's ID equals the first 16 hex characters of that hash
+
+### Requirement: redacted-match-display
+
+The system SHALL provide a method to return a redacted version of the matched text, showing only the first N characters (default 4) with the remainder replaced by asterisks.
+
+When the match length is less than or equal to N, the entire match SHALL be replaced with asterisks (no characters revealed).
+
+When the match is empty, the redacted result SHALL be an empty string.
+
+When N is zero, the entire match SHALL be asterisks.
+
+#### Scenario: standard redaction with default visible chars
+
+- GIVEN a Finding with match "AKIA1234567890EXAMPLE"
+- WHEN redacted_match is called with default visible_chars (4)
+- THEN the result is "AKIA*****************"
+
+#### Scenario: short match fully redacted
+
+- GIVEN a Finding with match "abc"
+- WHEN redacted_match is called with visible_chars=4
+- THEN the result is "***" (all asterisks, same length as input)
+
+#### Scenario: zero visible chars
+
+- GIVEN a Finding with match "abcdef"
+- WHEN redacted_match is called with visible_chars=0
+- THEN the result is "******"
+
+#### Scenario: empty match
+
+- GIVEN a Finding with an empty match string
+- WHEN redacted_match is called
+- THEN the result is an empty string
+
+#### Scenario: match length equals visible chars
+
+- GIVEN a Finding with match "abcd"
+- WHEN redacted_match is called with visible_chars=4
+- THEN the result is "****" (all asterisks because length <= visible_chars)
+
+#### Scenario: match length is one more than visible chars
+
+- GIVEN a Finding with match "abcde"
+- WHEN redacted_match is called with visible_chars=4
+- THEN the result is "abcd*" (first 4 visible, one asterisk)
+
+### Requirement: finding-required-fields
+
+The system SHALL require the following fields at construction (no default value): `rule_id: str`, `category: Category`, `severity: Severity`, `confidence: float`, `file_path: str`.
+
+The system SHALL raise a TypeError if any of these five fields is omitted from the constructor call.
+
+The Finding dataclass has five required (non-defaulted) fields that every plugin must provide when constructing a Finding. All other fields have defaults and are optional at construction time.
+
+#### Scenario: minimal valid Finding
+
+- GIVEN a Finding created with rule_id="bsn", category=Category.PII, severity=Severity.MEDIUM, confidence=0.85, file_path="src/app.py"
+- WHEN the Finding is inspected
+- THEN all required fields are set and all defaulted fields have their default values
+
+#### Scenario: omitting required field raises TypeError
+
+- GIVEN an attempt to create a Finding without file_path
+- WHEN the constructor runs
+- THEN a TypeError is raised
+
+### Requirement: finding-defaults
+
+The system SHALL initialize Finding fields with sensible defaults: metadata as an empty dict, allowed as False, allow_reason as None, allow_source as None, trust_level as None, original_confidence as None, line_number as None, commit as None, csv_column_index as None, match as empty string, context as empty string, description as empty string, and plugin as empty string.
+
+Each Finding instance SHALL have an independent metadata dict (no shared mutable default).
+
+#### Scenario: metadata defaults to empty dict
+
+- GIVEN a Finding created with only required fields
+- WHEN metadata is inspected
+- THEN it is an empty dict
+
+#### Scenario: metadata is not shared between instances
+
+- GIVEN two Findings created with only required fields
+- WHEN a key is added to the first Finding's metadata
+- THEN the second Finding's metadata remains empty
+
+#### Scenario: metadata is preserved when explicitly provided
+
+- GIVEN a Finding created with metadata={"entropy": 4.5, "gitleaks_rule": "aws-key"}
+- WHEN metadata is inspected
+- THEN it contains the provided key-value pairs
+
+#### Scenario: allow-list fields default to not-allowed
+
+- GIVEN a Finding created with only required fields
+- WHEN allowed, allow_reason, and allow_source are inspected
+- THEN allowed is False, allow_reason is None, and allow_source is None
+
+#### Scenario: trust and confidence adjustment fields default to None
+
+- GIVEN a Finding created with only required fields
+- WHEN trust_level and original_confidence are inspected
+- THEN both are None
+
+### Requirement: scan-context
+
+The system SHALL define a `ScanContext` dataclass that is passed to each plugin's `scan()` method.
+
+`ScanContext` SHALL have the following fields:
+
+- `root: Path` -- the absolute path to the repository root
+- `files: list[Path]` -- relative paths to the files to scan, post-exclusion filtering (default: empty list)
+- `scan_history: bool` -- whether to include git history in scanning (default: False)
+
+Internal plugins iterate over `files` and read content themselves. Wrapper plugins typically invoke an external CLI against `root`.
+
+#### Scenario: ScanContext created with defaults
+
+- GIVEN a ScanContext created with only root specified
+- WHEN files and scan_history are inspected
+- THEN files is an empty list and scan_history is False
+
+#### Scenario: ScanContext files are relative paths
+
+- GIVEN a ScanContext with root=/repo and files=[Path("src/app.py")]
+- WHEN a plugin accesses context.root / context.files[0]
+- THEN the result is the absolute path /repo/src/app.py
+
+### Requirement: scan-result-active-findings
+
+The system SHALL provide a computed property that returns only findings where allowed is False. These are the findings that drive TLP classification.
+
+#### Scenario: mix of active and allowed findings
+
+- GIVEN a ScanResult with two findings, one allowed and one not
+- WHEN active_findings is accessed
+- THEN it contains only the non-allowed finding
+
+#### Scenario: all findings are allowed
+
+- GIVEN a ScanResult where every finding has allowed=True
+- WHEN active_findings is accessed
+- THEN it is empty
+
+#### Scenario: no findings at all
+
+- GIVEN a ScanResult with an empty findings list
+- WHEN active_findings is accessed
+- THEN it is empty
+
+### Requirement: scan-result-allowed-findings
+
+The system SHALL provide a computed property that returns only findings where allowed is True.
+
+#### Scenario: mix of active and allowed findings
+
+- GIVEN a ScanResult with two findings, one allowed and one not
+- WHEN allowed_findings is accessed
+- THEN it contains only the allowed finding
+
+#### Scenario: no allowed findings
+
+- GIVEN a ScanResult where no finding has allowed=True
+- WHEN allowed_findings is accessed
+- THEN it is empty
+
+### Requirement: scan-result-constructor
+
+The system SHALL require `tlp_level: TLPLevel` as a mandatory constructor argument for `ScanResult`. It has no default value -- callers must always provide the classification result.
+
+The system SHALL default `findings` and `suppressed` to empty lists.
+
+#### Scenario: ScanResult requires tlp_level
+
+- GIVEN an attempt to create a ScanResult without tlp_level
+- WHEN the constructor runs
+- THEN a TypeError is raised
+
+#### Scenario: ScanResult with only tlp_level
+
+- GIVEN a ScanResult created with only `tlp_level=TLPLevel.GREEN`
+- WHEN findings and suppressed are inspected
+- THEN both are empty lists
+
+### Requirement: scan-result-counts
+
+The system SHALL provide a computed property returning a dictionary with keys "total", "active", "active_by_trust", "allowed", and "suppressed", where:
+- "total" is the count of all findings (both active and allowed)
+- "active" is the count of non-allowed findings
+- "active_by_trust" is a nested object with integer sub-keys "confirmed", "review", and "low" — the count of active findings at each trust level. SUPPRESSED findings are not active and SHALL NOT be counted here. The sub-keys SHALL always be present, even when zero.
+- "allowed" is the count of allowed findings
+- "suppressed" is the count of suppressed findings (separate list)
+
+The invariant `active == active_by_trust["confirmed"] + active_by_trust["review"] + active_by_trust["low"]` SHALL always hold. "active_by_trust" SHALL be ordered immediately after "active" so the parent→child relationship is evident in serialized (insertion-ordered) output.
+
+#### Scenario: mixed counts
+
+- GIVEN a ScanResult with 1 active CONFIRMED finding, 1 allowed finding, and 1 suppressed finding
+- WHEN counts is accessed
+- THEN the result is {"total": 2, "active": 1, "active_by_trust": {"confirmed": 1, "review": 0, "low": 0}, "allowed": 1, "suppressed": 1}
+
+#### Scenario: empty result
+
+- GIVEN a ScanResult with no findings and no suppressed
+- WHEN counts is accessed
+- THEN the result is {"total": 0, "active": 0, "active_by_trust": {"confirmed": 0, "review": 0, "low": 0}, "allowed": 0, "suppressed": 0}
+
+#### Scenario: only suppressed findings
+
+- GIVEN a ScanResult with no findings but 3 suppressed findings
+- WHEN counts is accessed
+- THEN the result is {"total": 0, "active": 0, "active_by_trust": {"confirmed": 0, "review": 0, "low": 0}, "allowed": 0, "suppressed": 3}
+
+#### Scenario: active findings broken down by trust level
+
+- GIVEN a ScanResult with 2 active CONFIRMED findings, 1 active REVIEW finding, and 1 active LOW finding
+- WHEN counts is accessed
+- THEN "active" is 4
+- AND "active_by_trust" is {"confirmed": 2, "review": 1, "low": 1}
+- AND "active" equals the sum of the "active_by_trust" sub-key values
+
+### Requirement: scan-result-timings
+
+The system SHALL provide three optional diagnostic timing fields on `ScanResult`:
+
+- `timings: dict[str, float]` — maps plugin name to the wall-clock seconds that plugin's `scan()` took during the scan. Defaults to an empty dict.
+- `total_seconds: float` — the grand-total wall-clock seconds for the whole scan pipeline (discovery through classification), the denominator that makes the per-plugin `timings` interpretable. Defaults to `0.0`.
+- `phase_timings: dict[str, float]` — maps pipeline phase name to the wall-clock seconds that phase took during the scan. Defaults to an empty dict. Phase names are drawn from the pipeline's stage taxonomy (e.g. `discovery`, `plugins`, `deduplication`, `confidence_adjustment`, `allow_list`, `classification`). Per-plugin `timings` are nested within the `plugins` phase. A phase that did not execute (e.g. `discovery` in single-file mode) has no entry.
+
+All three fields default such that constructing a `ScanResult` without timing data remains valid and backward-compatible. They carry diagnostic measurement only and MUST NOT influence classification, `active_findings`, `allowed_findings`, the overall TLP level, or the process exit code.
+
+#### Scenario: timings populated from a scan
+
+- GIVEN a scan that executed two plugins
+- WHEN the resulting ScanResult.timings is inspected
+- THEN it contains one entry per executed plugin, keyed by plugin name, each value a non-negative float of elapsed seconds
+
+#### Scenario: total_seconds populated from a scan
+
+- GIVEN a completed scan
+- WHEN ScanResult.total_seconds is inspected
+- THEN it is a non-negative float covering the whole pipeline, not merely the sum of per-plugin timings
+
+#### Scenario: phase_timings populated from a scan
+
+- GIVEN a completed multi-file scan
+- WHEN ScanResult.phase_timings is inspected
+- THEN it contains an entry per executed pipeline phase, keyed by phase name, each value a non-negative float of elapsed seconds, and their sum does not exceed total_seconds
+
+#### Scenario: timing fields default to empty
+
+- GIVEN a ScanResult constructed without timing arguments
+- WHEN timings, total_seconds, and phase_timings are accessed
+- THEN timings is an empty dict, total_seconds is 0.0, and phase_timings is an empty dict
+
+#### Scenario: timing does not affect classification
+
+- GIVEN two ScanResults with identical findings but different timings and total_seconds values
+- WHEN their TLP level, active_findings, and allowed_findings are compared
+- THEN they are equal — timing data has no effect on classification or exit code
+
+### Requirement: scan-result-pre-dedup-findings
+
+The system SHALL include on `ScanResult` the field:
+
+- `pre_dedup_findings: list[Finding]` — the findings as produced by the plugins, before cross-plugin deduplication and before confidence filtering.
+
+This field SHALL default to an empty list and SHALL be populated only when the caller explicitly requests it. Every other consumer — the `scan` command, the TUI, the CI surfaces — leaves it empty and carries no second copy of the finding set. The TUI in particular holds a `ScanResult` for the lifetime of a session.
+
+`pre_dedup_findings` is diagnostic only and carries the same contract as `timings`, `plugins_ran`, and `plugins_skipped`: it MUST NOT affect the TLP level, `active_findings`, `allowed_findings`, `counts`, or the process exit code.
+
+#### Scenario: field defaults to empty
+
+- GIVEN a `ScanResult` constructed without `pre_dedup_findings`
+- WHEN the field is inspected
+- THEN it is an empty list
+
+#### Scenario: not populated unless requested
+
+- GIVEN a scan run without requesting pre-deduplication findings
+- WHEN the result is inspected
+- THEN `pre_dedup_findings` is empty
+- AND `findings` is unaffected
+
+#### Scenario: does not affect classification
+
+- GIVEN two `ScanResult` objects identical except one has a non-empty `pre_dedup_findings`
+- WHEN the TLP level, counts, and active findings are compared
+- THEN they are identical
+
+### Requirement: scan-result-plugin-run-metadata
+
+`ScanResult` SHALL carry three diagnostic plugin-run metadata fields, all defaulting to empty lists:
+
+- `plugins_ran: list[str]` — the names of the plugins that executed, in execution order.
+- `plugins_skipped: list[PluginSkip]` — plugins that were configured off or could not be resolved.
+- `plugin_errors: list[PluginError]` — plugins that raised a non-fatal exception during the scan and were skipped over while the scan continued.
+
+The system SHALL define `PluginSkip` as a frozen dataclass with fields `name: str` and `reason: str`, where `reason` is one of the machine-readable codes `"cli_flag"` (removed via `--disable-plugin`), `"config"` (absent from `plugins_enabled` in configuration), or `"unknown"` (a plugin expected to register but missing from the registry — either named in the enabled set without a match, or a module that failed to import, in which case `name` is the module's filename).
+
+The system SHALL define `PluginError` as a frozen dataclass with fields `name: str` (the plugin that raised) and `message: str` (the exception rendered as text).
+
+Plugin-run metadata SHALL be diagnostic only: it MUST NOT affect the TLP level, `active_findings`, `allowed_findings`, or the process exit code (the same contract as `timings`).
+
+An entry in `plugin_errors` is distinct from an entry in `plugins_skipped`. A plugin that raised appears in `plugins_ran` because it was invoked, whereas a skipped plugin was never started. A raised plugin contributes no findings for that run — including any cache hits already resolved for it, which are discarded along with its fresh results — so `plugins_ran` alone overstates what was scanned. A consumer that needs to know whether a scan's findings are complete SHALL consult both fields.
+
+#### Scenario: defaults are empty
+
+- GIVEN a `ScanResult` constructed with only `tlp_level`
+- WHEN `plugins_ran`, `plugins_skipped`, and `plugin_errors` are inspected
+- THEN all three are empty lists
+
+#### Scenario: PluginSkip is immutable
+
+- GIVEN a `PluginSkip` instance
+- WHEN an attempt is made to modify a field
+- THEN the modification is rejected (frozen dataclass)
+
+#### Scenario: PluginError is immutable
+
+- GIVEN a `PluginError` instance
+- WHEN an attempt is made to modify a field
+- THEN the modification is rejected (frozen dataclass)
+
+#### Scenario: metadata does not affect classification
+
+- GIVEN two `ScanResult` objects identical except one has a non-empty `plugins_skipped`
+- WHEN `tlp_level`, `active_findings`, and `allowed_findings` are compared
+- THEN they are identical
+
+#### Scenario: plugin errors do not affect classification
+
+- GIVEN two `ScanResult` objects identical except one has a non-empty `plugin_errors`
+- WHEN `tlp_level`, `active_findings`, and `allowed_findings` are compared
+- THEN they are identical
+
+#### Scenario: unknown reason covers a failed-import module, not only a typo'd name
+
+- GIVEN a `PluginSkip` with `reason="unknown"` where `name` is a plugin module's filename
+- WHEN the reason is interpreted
+- THEN it denotes "expected to register but did not" — a typo'd config name and a failed module import both use this same reason

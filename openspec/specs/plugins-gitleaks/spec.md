@@ -1,0 +1,454 @@
+# Plugins: Gitleaks
+
+## Purpose
+
+Wraps the Gitleaks CLI tool to detect secrets in a repository. Converts Gitleaks JSON output into Zeppelin Finding objects with per-finding confidence scores derived from rule specificity and entropy. Suppresses placeholder values (e.g., REDACTED, CHANGEME) to reduce false positives from template files. Gracefully skips when the gitleaks binary is not installed.
+## Requirements
+### Requirement: cli-invocation
+
+The system SHALL locate the gitleaks binary via `shutil.which` using the configured binary path (default: "gitleaks").
+
+The system SHALL raise `PluginInitError` (plugin name "gitleaks") with installation guidance when the binary is not found in PATH — the detector cannot start. Under the fatal-plugin-error policy a configured, default-enabled detector that cannot run MUST fail the scan loudly rather than return an empty result that a clean verdict would hide. Operators who do not want secret scanning MUST disable the plugin explicitly (`--disable-plugin gitleaks` or configuration).
+
+The system SHALL invoke `gitleaks detect` with `--source`, `--report-format json`, and `--report-path` pointing to a temporary file.
+
+The system SHALL append `--no-git` when `context.scan_history` is False.
+
+The system SHALL append any user-configured `extra_args` to the command.
+
+The system SHALL treat exit code 0 (no findings) and exit code 1 (findings found) as normal completion. A missing report file after an exit-0 SHALL yield an empty findings list — some gitleaks versions write no report when there are zero findings, a genuine "ran and found nothing". A missing report file after an exit-1 SHALL raise `PluginExecutionError`: gitleaks reported leaks but produced no report, so the detected secrets would be silently lost — the fail-loud policy applies.
+
+The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the exit status is anything other than 0 or 1 — positive codes (gitleaks itself errored) and negative statuses (the process was killed by a signal, e.g. OOM-killed on a large repo) alike. In both cases the scan did not complete.
+
+The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess times out (300-second timeout).
+
+The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess raises an unexpected error (e.g., the binary is present but not executable).
+
+The system SHALL query the gitleaks version via `gitleaks version` and log it before scanning. Failure to obtain the version string SHALL NOT be fatal (the version is informational only).
+
+Invokes the gitleaks binary via subprocess. A detector that cannot start (binary absent) raises `PluginInitError`; one that started but could not complete (error exit, timeout, unexpected subprocess error) raises `PluginExecutionError`. Both are `FatalPluginError`, which the scanner re-raises and the CLI/TUI translate into a non-zero exit with a one-line message. Only exit 0 and exit 1 are completions.
+
+#### Scenario: binary not installed raises
+
+- GIVEN gitleaks is not found in PATH
+- WHEN scan() is called
+- THEN `PluginInitError` is raised with plugin name "gitleaks" and a message that includes installation guidance and the `--disable-plugin gitleaks` opt-out
+
+#### Scenario: normal scan with findings (exit code 1)
+
+- GIVEN gitleaks is installed and the repository contains secrets
+- WHEN scan() is called
+- THEN gitleaks detect is invoked and findings from the JSON report are returned
+
+#### Scenario: clean scan (exit code 0)
+
+- GIVEN gitleaks is installed and the repository contains no secrets
+- WHEN scan() is called
+- THEN an empty list is returned
+
+#### Scenario: missing report after exit 0 returns empty
+
+- GIVEN gitleaks exits 0 (no findings) and writes no report file
+- WHEN scan() is called
+- THEN an empty list is returned (a genuine clean result, not a failure)
+
+#### Scenario: missing report after exit 1 raises
+
+- GIVEN gitleaks exits 1 (findings present) but writes no report file
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised with plugin name "gitleaks"
+- AND the scan is NOT reported as clean (the detected findings would otherwise be silently lost)
+
+#### Scenario: error exit code raises
+
+- GIVEN gitleaks exits with code 126 (permission error) or any exit status other than 0 or 1
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised with plugin name "gitleaks" and the exit code in the message
+
+#### Scenario: signal-killed process raises
+
+- GIVEN the gitleaks process is killed by a signal (e.g. SIGKILL from the OOM killer), yielding a negative exit status such as -9
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised with plugin name "gitleaks"
+- AND the scan is NOT reported as clean
+
+#### Scenario: timeout raises
+
+- GIVEN gitleaks does not complete within 300 seconds
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised with plugin name "gitleaks" and a timeout message
+
+#### Scenario: unexpected subprocess error raises
+
+- GIVEN the subprocess raises an OSError (e.g., binary not executable)
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised with plugin name "gitleaks"
+
+#### Scenario: --no-git flag when history disabled
+
+- GIVEN context.scan_history is False
+- WHEN gitleaks detect is invoked
+- THEN the command includes --no-git
+
+#### Scenario: --no-git flag absent when history enabled
+
+- GIVEN context.scan_history is True
+- WHEN gitleaks detect is invoked
+- THEN the command does not include --no-git
+
+#### Scenario: extra_args passed to command
+
+- GIVEN extra_args is configured as ["--config", "custom.toml"]
+- WHEN gitleaks detect is invoked
+- THEN the command includes "--config" and "custom.toml"
+
+### Requirement: report-parsing
+
+The system SHALL parse the JSON report file written by gitleaks.
+
+The system SHALL return an empty list when the report file does not exist.
+
+The system SHALL return an empty list when the report file is empty.
+
+The system SHALL return an empty list when the report contains "null" (gitleaks writes "null" for zero findings).
+
+The system SHALL return an empty list when the report contains an empty JSON array.
+
+The system SHALL map the gitleaks RuleID field to Finding.rule_id.
+
+The system SHALL set Finding.category to SECRET and Finding.severity to CRITICAL for all findings.
+
+The system SHALL map the gitleaks File field to Finding.file_path.
+
+The system SHALL convert absolute file paths to paths relative to the scan root.
+
+The system SHALL preserve relative file paths unchanged.
+
+The system SHALL map the gitleaks StartLine field to Finding.line_number.
+
+The system SHALL prefer the gitleaks Secret field for Finding.match; fall back to the Match field when Secret is empty.
+
+The system SHALL set Finding.commit to the gitleaks Commit field, or None when the Commit field is empty.
+
+The system SHALL store gitleaks_rule, entropy, and fingerprint in Finding.metadata.
+
+The system SHALL set Finding.plugin to "gitleaks".
+
+The system SHALL skip malformed report items (returning None) without crashing, and continue processing remaining items.
+
+Parses the JSON report written by gitleaks detect and converts each entry into a Zeppelin Finding object.
+
+#### Scenario: valid report with one finding
+
+- GIVEN a JSON report containing one finding with RuleID "aws-access-key-id"
+- WHEN the report is parsed
+- THEN one Finding is returned with rule_id "aws-access-key-id", category SECRET, severity CRITICAL
+
+#### Scenario: Secret field preferred over Match
+
+- GIVEN a finding with Secret "actual_secret_value" and Match "api_key = actual_secret_value"
+- WHEN the finding is converted
+- THEN Finding.match is "actual_secret_value"
+
+#### Scenario: fallback to Match when Secret is empty
+
+- GIVEN a finding with Secret "" and Match "fallback-match"
+- WHEN the finding is converted
+- THEN Finding.match is "fallback-match"
+
+#### Scenario: absolute path made relative
+
+- GIVEN a finding with File "/tmp/repo/src/app.py" and root "/tmp/repo"
+- WHEN the finding is converted
+- THEN Finding.file_path is "src/app.py"
+
+#### Scenario: empty commit becomes None
+
+- GIVEN a finding with Commit ""
+- WHEN the finding is converted
+- THEN Finding.commit is None
+
+#### Scenario: non-empty commit preserved
+
+- GIVEN a finding with Commit "abc123def456"
+- WHEN the finding is converted
+- THEN Finding.commit is "abc123def456"
+
+#### Scenario: malformed item skipped
+
+- GIVEN a report containing [null, {valid finding}]
+- WHEN the report is parsed
+- THEN one Finding is returned (the valid one) and the malformed item is skipped
+
+#### Scenario: null report
+
+- GIVEN a report file containing "null"
+- WHEN the report is parsed
+- THEN an empty list is returned
+
+#### Scenario: empty report file
+
+- GIVEN an empty report file
+- WHEN the report is parsed
+- THEN an empty list is returned
+
+### Requirement: confidence-computation
+
+The system SHALL assign base confidence 0.90 for high-specificity rules: aws-access-key-id, aws-secret-access-key, github-pat, github-fine-grained-pat, github-oauth, gitlab-pat, gitlab-pipeline-trigger-token, gcp-service-account, gcp-api-key, private-key, rsa-private-key, stripe-secret-key, stripe-publishable-key, slack-bot-token, slack-webhook-url, twilio-api-key, sendgrid-api-key, npm-access-token, pypi-upload-token, azure-storage-key.
+
+The system SHALL assign base confidence 0.70 for generic/low-specificity rules: generic-api-key, generic-password, credentials-in-url, password-in-url.
+
+The system SHALL assign base confidence 0.80 for all other (unknown) rules.
+
+The system SHALL add +0.05 to confidence when entropy >= 4.5.
+
+The system SHALL subtract -0.15 from confidence when entropy < 3.5.
+
+The system SHALL apply no entropy adjustment when entropy is in [3.5, 4.5).
+
+The system SHALL clamp the final confidence to [min_confidence, 0.99] where min_confidence defaults to 0.1.
+
+Computes per-finding confidence from two signals: gitleaks rule specificity (tier) and Shannon entropy of the matched value. Final confidence is clamped to [min_confidence, 0.99].
+
+#### Scenario: high-specificity rule with high entropy
+
+- GIVEN rule_id "aws-access-key-id" and entropy 4.8
+- WHEN confidence is computed
+- THEN confidence is 0.95 (0.90 + 0.05)
+
+#### Scenario: high-specificity rule with low entropy
+
+- GIVEN rule_id "aws-access-key-id" and entropy 2.5
+- WHEN confidence is computed
+- THEN confidence is 0.75 (0.90 - 0.15)
+
+#### Scenario: generic rule with high entropy
+
+- GIVEN rule_id "generic-api-key" and entropy 4.8
+- WHEN confidence is computed
+- THEN confidence is 0.75 (0.70 + 0.05)
+
+#### Scenario: generic rule with low entropy
+
+- GIVEN rule_id "generic-api-key" and entropy 2.5
+- WHEN confidence is computed
+- THEN confidence is 0.55 (0.70 - 0.15)
+
+#### Scenario: unknown rule with medium entropy
+
+- GIVEN rule_id "some-custom-rule" and entropy 3.8
+- WHEN confidence is computed
+- THEN confidence is 0.80 (no adjustment)
+
+#### Scenario: confidence clamped to 0.99 ceiling
+
+- GIVEN rule_id "aws-access-key-id" and entropy 10.0
+- WHEN confidence is computed
+- THEN confidence is 0.95, which is <= 0.99
+
+#### Scenario: confidence clamped to min_confidence floor
+
+- GIVEN rule_id "generic-api-key" and entropy 0.0 (computed: 0.70 - 0.15 = 0.55)
+- WHEN confidence is computed with default min_confidence 0.1
+- THEN confidence is 0.55 (above floor, no clamping needed)
+
+#### Boundary: entropy thresholds
+
+- Entropy 3.5: no penalty (>= 3.5), base confidence unchanged
+- Entropy 3.49: penalty applies (-0.15)
+- Entropy 4.5: bonus applies (+0.05)
+- Entropy 4.49: no bonus (< 4.5), base confidence unchanged
+
+### Requirement: placeholder-suppression
+
+The system SHALL maintain a default blocklist of placeholder values: REDACTED, CHANGEME, PLACEHOLDER, REPLACE_ME, YOUR_PASSWORD_HERE, TODO, FIXME, EXAMPLE, DUMMY, FAKE, TEST, SAMPLE.
+
+The system SHALL strip surrounding quote characters (single quotes, double quotes) and whitespace/tab characters from the matched value before comparison.
+
+The system SHALL compare the stripped value against the blocklist case-insensitively.
+
+The system SHALL drop findings whose stripped matched value appears in the blocklist before they enter the findings pipeline.
+
+The system SHALL preserve findings whose matched value does not appear in the blocklist.
+
+The system SHALL allow a user-configured suppress_placeholder_values list that fully replaces the default blocklist.
+
+The system SHALL disable suppression entirely when suppress_placeholder_values is set to an empty list.
+
+The system SHALL apply case-insensitive matching to user-configured custom entries.
+
+The system SHALL log the count of suppressed findings at INFO level and individual suppressions at DEBUG level.
+
+Suppresses findings whose matched value is a known placeholder. Comparison is case-insensitive after stripping surrounding quote characters and whitespace. The suppression list is configurable and replaces (not extends) the built-in defaults when set.
+
+#### Scenario: REDACTED suppressed (double-quoted)
+
+- GIVEN a finding with match value '"REDACTED"'
+- WHEN placeholder suppression runs
+- THEN the finding is dropped
+
+#### Scenario: REDACTED suppressed (single-quoted)
+
+- GIVEN a finding with match value "'REDACTED'"
+- WHEN placeholder suppression runs
+- THEN the finding is dropped
+
+#### Scenario: REDACTED suppressed (unquoted)
+
+- GIVEN a finding with match value "REDACTED"
+- WHEN placeholder suppression runs
+- THEN the finding is dropped
+
+#### Scenario: case-insensitive match
+
+- GIVEN a finding with match value "redacted" or "Changeme"
+- WHEN placeholder suppression runs
+- THEN the finding is dropped
+
+#### Scenario: quoted with inner whitespace
+
+- GIVEN a finding with match value '"  REDACTED  "'
+- WHEN placeholder suppression runs
+- THEN the finding is dropped (whitespace and quotes stripped)
+
+#### Scenario: real secret not suppressed
+
+- GIVEN a finding with match value '"xK9#mP2$vL5@nQ8"'
+- WHEN placeholder suppression runs
+- THEN the finding passes through
+
+#### Scenario: custom list replaces defaults
+
+- GIVEN suppress_placeholder_values configured as ["CUSTOM_PLACEHOLDER"]
+- WHEN a finding with match "CUSTOM_PLACEHOLDER" is checked
+- THEN it is suppressed
+- AND a finding with match "REDACTED" is NOT suppressed (not in custom list)
+
+#### Scenario: empty list disables suppression
+
+- GIVEN suppress_placeholder_values configured as []
+- WHEN a finding with match "REDACTED" is checked
+- THEN it passes through (suppression disabled)
+
+#### Scenario: only placeholder findings dropped from mixed report
+
+- GIVEN a report with two findings: '"REDACTED"' (placeholder) and "ghp_1234..." (real)
+- WHEN placeholder suppression runs
+- THEN only the real finding survives
+
+#### Known gap: no pattern-based suppression
+
+The gitleaks plugin uses exact blocklist matching only. It does not detect structural placeholder patterns (repeating characters like "****", angle bracket wrappers like "<your-key>", or template syntax like "{{ api_key }}"). These patterns are handled by the secrets-regex plugin's three-layer placeholder system but are not applied here. A value like "<YOUR_API_KEY>" would not be suppressed unless the exact string (after stripping quotes) appears in the blocklist.
+
+### Requirement: excluded-path-filtering
+
+The system SHALL filter findings to only include files present in context.files.
+
+The system SHALL treat an empty context.files as "nothing is in scope" and return no findings — it SHALL NOT interpret an empty file set as "no restrictions, keep all findings."
+
+The system SHALL compare Finding.file_path against the string representation of paths in context.files.
+
+The system SHALL log the count of filtered findings at DEBUG level.
+
+Findings for files not in the scan context's file list are dropped. Because gitleaks always runs `gitleaks detect --source <root>` over the entire working tree — ignoring excludes and context.files — this filter is the only mechanism that re-applies the scan scope. context.files is the authoritative in-scope set (relative paths, post-exclusion filtering); when it is empty there are genuinely no in-scope files. This matters for diff scans (`--changed-since`): a PR that only deletes a file yields 0 changed files, and treating that empty set as "keep all" would surface whole-tree findings (including fixture secrets under `.zeppelin-source/` in CI) as a false RED.
+
+#### Scenario: finding in excluded path filtered
+
+- GIVEN context.files contains ["src/app.py"] and gitleaks reports findings in both "src/app.py" and "vendor/lib.py"
+- WHEN excluded-path filtering runs
+- THEN only the "src/app.py" finding is returned
+
+#### Scenario: empty files list yields no findings
+
+- GIVEN context.files is empty (nothing is in scope)
+- WHEN gitleaks reports findings in multiple files across the working tree
+- THEN an empty list is returned (empty scope means keep nothing, not keep all)
+
+#### Scenario: all findings in excluded paths
+
+- GIVEN context.files contains ["unrelated.py"] and gitleaks reports a finding in "secret.py"
+- WHEN excluded-path filtering runs
+- THEN an empty list is returned
+
+### Requirement: no-per-file-cache
+
+The system SHALL set supports_cache to False.
+
+The system SHALL always run a full repository scan regardless of cache state.
+
+The plugin declares supports_cache=False because gitleaks scans the entire repository in a single invocation rather than individual files.
+
+#### Scenario: cache attribute
+
+- GIVEN a GitleaksPlugin instance
+- WHEN supports_cache is checked
+- THEN it is False
+
+### Requirement: plugin-configuration
+
+The system SHALL accept a "binary" option (str, default "gitleaks") for the path to the gitleaks binary.
+
+The system SHALL accept a "min_confidence" option (float, default 0.1, range 0.0-1.0) as the confidence floor.
+
+The system SHALL accept the legacy "confidence" key as an alias for "min_confidence" (backward compatibility).
+
+The system SHALL prefer "min_confidence" over "confidence" when both are present.
+
+The system SHALL accept an "extra_args" option (list[str], default []) for additional CLI arguments.
+
+The system SHALL accept a "suppress_placeholder_values" option (list[str]) that replaces the default blocklist when set.
+
+The system SHALL log a warning and retain defaults when suppress_placeholder_values is not a list.
+
+The system SHALL expose all configurable options via config_schema() as ConfigOption objects.
+
+The plugin is configurable via `[plugins.gitleaks]` in `.zeppelin.toml`. Configuration options are declared via config_schema() for dynamic TUI rendering.
+
+#### Scenario: default configuration
+
+- GIVEN an empty config dict
+- WHEN configure() is called
+- THEN binary is "gitleaks", min_confidence is 0.1, extra_args is [], and suppress list contains defaults
+
+#### Scenario: custom binary path
+
+- GIVEN config {"binary": "/opt/gitleaks/gitleaks"}
+- WHEN configure() is called
+- THEN binary is "/opt/gitleaks/gitleaks"
+
+#### Scenario: custom min_confidence
+
+- GIVEN config {"min_confidence": 0.5}
+- WHEN configure() is called
+- THEN min_confidence is 0.5
+
+#### Scenario: legacy confidence key
+
+- GIVEN config {"confidence": 0.6}
+- WHEN configure() is called
+- THEN min_confidence is 0.6
+
+#### Scenario: extra_args
+
+- GIVEN config {"extra_args": ["--config", "custom.toml"]}
+- WHEN configure() is called
+- THEN extra_args is ["--config", "custom.toml"]
+
+#### Scenario: custom suppress list
+
+- GIVEN config {"suppress_placeholder_values": ["MY_SENTINEL"]}
+- WHEN configure() is called
+- THEN suppress list contains only "MY_SENTINEL" (defaults replaced)
+
+#### Scenario: empty suppress list
+
+- GIVEN config {"suppress_placeholder_values": []}
+- WHEN configure() is called
+- THEN suppress list is empty (suppression disabled)
+
+#### Scenario: non-list suppress value rejected
+
+- GIVEN config {"suppress_placeholder_values": "not-a-list"}
+- WHEN configure() is called
+- THEN a warning is logged and the default suppress list is retained
+

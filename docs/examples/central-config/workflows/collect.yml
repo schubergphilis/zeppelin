@@ -1,0 +1,101 @@
+# collect.yml -- scheduled artifact collection + dashboard build
+#
+# Copy this into the central config repo at
+# .github/workflows/collect.yml. It fetches the latest zeppelin-result
+# artifact from every repo listed in repos.toml, writes results/*.json,
+# regenerates the dashboard, and deploys it to GitHub Pages (private).
+#
+# Prerequisites in the central config repo:
+# - zeppelin/repos.toml (onboarded repos)
+# - zeppelin/.zeppelin.toml, zeppelin/.zeppelin-allow (org config)
+# - scripts/collect.py and scripts/generate_site.py
+# - Org-level Actions secret ZEPPELIN_CONFIG_PAT: fine-grained PAT with
+#     contents:read + actions:read, all-repositories visibility (org-wide)
+# - GitHub Pages configured with "Deploy from GitHub Actions" and
+#     visibility set to Private (org members only) -- the dashboard
+#     exposes repo names + finding counts and must not be public.
+
+name: Collect Zeppelin Results
+
+on:
+  schedule:
+    # 06:00 UTC daily -- see design.md Decision 10.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write    # commit results/ back to the repo
+  pages: write       # deploy dashboard to Pages
+  id-token: write    # required by actions/deploy-pages
+
+concurrency:
+  group: zeppelin-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact_id }}
+    steps:
+      - name: Checkout central config repo
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+      - name: Install Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Install Zeppelin (central-scan extra pulls in Jinja2)
+        # collect.py uses stdlib only; Jinja2 is needed by generate_site.py.
+        # Pin the Zeppelin version deployed org-wide. Zeppelin is not on
+        # PyPI; install it from a release tag of the public repository (no
+        # token needed) and bump the tag deliberately.
+        run: pip install "zeppelin-scanner[central-scan] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
+
+      - name: Fetch artifacts from onboarded repos
+        env:
+          GITHUB_TOKEN: ${{ secrets.ZEPPELIN_CONFIG_PAT }}
+          # Pin the approved reusable workflow path. Must match exactly the
+          # `uses:` line in each caller workflow. Update when you promote a
+          # new major version of Zeppelin's scan workflow.
+          ZEPPELIN_ALLOWED_WORKFLOW_REF: schubergphilis/zeppelin/.github/workflows/scan.yml
+        run: |
+          python scripts/collect.py \
+            --repos-file zeppelin/repos.toml \
+            --results-dir results
+
+      - name: Generate dashboard
+        run: |
+          python scripts/generate_site.py \
+            --results-dir results \
+            --out site/index.html
+
+      - name: Commit updated results
+        run: |
+          git config user.name  "zeppelin-collect[bot]"
+          git config user.email "zeppelin-collect@users.noreply.github.com"
+          git add results/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(results): refresh from scheduled collection"
+            git push
+          else
+            echo "No result changes to commit."
+          fi
+
+      - name: Upload Pages artifact
+        id: upload
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: site
+
+  deploy:
+    needs: collect
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac1b0b8aa17 # v4.0.5

@@ -1,0 +1,47 @@
+name: Zeppelin Scan (dogfood) # zeppelin: allow(person-name, reason="tool name, not a person")
+
+# Caller for the reusable scan workflow in this same repo — dogfoods
+# Zeppelin against its own codebase with the repo's local config only.
+# It passes no org config and no secrets, so a fork or clone of this repo
+# dogfoods out of the box without any secret or central config repo.
+#
+# Push, schedule, and dispatch runs still upload the `zeppelin-result`
+# artifact. That is the reusable workflow's normal non-PR behaviour, and
+# keeping it here means this dogfood doubles as a live example of it.
+#
+# Uses a local `./` reference (not `schubergphilis/zeppelin/...@<tag>`) so a PR
+# that modifies scan.yml or detection code is scanned by its own
+# version, not by whatever main currently ships. scan.yml installs
+# Zeppelin from the repository hosting it (derived from job.workflow_ref),
+# and the `source-ref` below pins that install to the same ref as the
+# workflow file, so a PR that introduces a new flag, plugin, or detection
+# rule is dogfooded against its own Python source — not against the version
+# currently on main. External consumers should pin to a published tag — see
+# docs/USERMANUAL.md §12.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays 06:17 UTC
+  workflow_dispatch:
+
+jobs:
+  scan:
+    uses: ./.github/workflows/scan.yml
+    with:
+      # Dogfood the PR head, not main. On pull_request events this is the
+      # head COMMIT SHA, not the branch name: a fork's branch does not exist
+      # in this repository, but GitHub serves every PR head commit from the
+      # base repository, so the SHA checks out for same-repo and fork PRs
+      # alike (and the base repository carries the release tags hatch-vcs
+      # needs). `github.ref_name` is the branch (or tag) name on push,
+      # schedule, and workflow_dispatch. Together they cover every trigger
+      # this workflow listens to.
+      source-ref: ${{ github.event.pull_request.head.sha || github.ref_name }}
+      # Runner override, resolved here in the caller's context where `vars`
+      # is unambiguous. Set the ZEPPELIN_CI_RUNNER repository variable to use
+      # a custom pool; unset falls back to the GitHub-hosted image, so a
+      # clone of this repo in another org dogfoods without any runner setup.
+      runs-on: ${{ vars.ZEPPELIN_CI_RUNNER || 'ubuntu-24.04' }}

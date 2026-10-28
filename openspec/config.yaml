@@ -1,0 +1,16 @@
+schema: spec-driven
+
+context: |
+  Python 3.13+ CLI tool and library for scanning repos to detect sensitive data
+  (secrets, PII, infrastructure details) and classifying via Traffic Light Protocol.
+  Stack: Python, Click (CLI), Textual (TUI), pytest, ruff, pyproject.toml.
+  Plugin-based scanner architecture — detectors are plugins implementing ScannerPlugin protocol.
+  See CLAUDE.md for full conventions, detection model, and quality bar.
+
+rules:
+  proposal:
+    - Address detection quality and false positive/negative tradeoffs
+    - Identify which plugins or scanner components are affected
+  tasks:
+    - Reference the specific agent role (engine/plugins/quality/pii-expert) for each task
+    - Include a "verify" step that runs detection against ../sample-datasets/synthetic-sensitive-data/

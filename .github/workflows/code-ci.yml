@@ -1,0 +1,93 @@
+name: Code CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "main"
+  workflow_dispatch:
+
+# Runner selection is deliberately indirect. Set the repository (or org)
+# Actions variable ZEPPELIN_CI_RUNNER to a runner label — e.g. a larger
+# GitHub-hosted pool — and every job below picks it up. Leave it unset and
+# the jobs fall back to the standard GitHub-hosted image, so a fork or a
+# clone in another org runs green with no edits to these files.
+#
+# Prefer setting it at the REPOSITORY level, not the organization level: an
+# org-wide variable would also apply to forks of this repo inside the same
+# org, which may not have access to the runner group and would queue forever.
+
+jobs:
+  linting-formatting:
+    runs-on: ${{ vars.ZEPPELIN_CI_RUNNER || 'ubuntu-24.04' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+      - name: Install Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Install ruff
+        run: pip install ruff==0.15.8
+
+      - name: Check linting
+        run: ruff check ./src ./tests
+
+      - name: Check formatting
+        run: ruff format --check ./src ./tests
+
+  testing:
+    runs-on: ${{ vars.ZEPPELIN_CI_RUNNER || 'ubuntu-24.04' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          # Full history so hatch-vcs can resolve the package version from
+          # the nearest git tag. Without this, installs emit the fallback
+          # version (0.0.0).
+          fetch-depth: 0
+
+      - name: Install Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -e ".[test,tui]"
+
+      - name: Cache spaCy model
+        id: cache-spacy
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
+        with:
+          path: ${{ runner.temp }}/spacy-wheels
+          key: spacy-en_core_web_lg-3.8.0
+
+      - name: Download spaCy model
+        if: steps.cache-spacy.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/spacy-wheels"
+          pip download \
+            "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" \
+            --no-deps -d "${{ runner.temp }}/spacy-wheels"
+
+      - name: Install spaCy model
+        run: pip install --no-deps --find-links "${{ runner.temp }}/spacy-wheels" en_core_web_lg==3.8.0
+
+      - name: Install gitleaks
+        # gitleaks is a default-enabled detector and now fails the scan loudly
+        # when absent, so the test suite needs the real binary. Version is read
+        # from the composite scan action to stay in sync (single source of truth).
+        run: |
+          GITLEAKS_VERSION=$(grep -A2 'gitleaks-version:' .github/actions/scan/action.yml | grep 'default:' | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$GITLEAKS_VERSION" ]; then echo "could not determine gitleaks version" >&2; exit 1; fi
+          echo "Installing gitleaks ${GITLEAKS_VERSION}"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar xz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Run tests
+        run: pytest

@@ -1,0 +1,44 @@
+# org .zeppelin.toml — org-wide scanner config
+#
+# This file lives at zeppelin/.zeppelin.toml in the central config repo.
+# It is loaded by Zeppelin via --org-config when scanning onboarded repos.
+#
+# Merge hierarchy: built-in defaults → this file → repo .zeppelin.toml → CLI flags
+#
+# Scalars: later layer overrides entirely.
+# exclude_paths: additive — repo paths are appended to org paths.
+# plugins_enabled: later layer replaces entirely.
+# Nested sections (thresholds, context_adjustment): field-level merge.
+# plugin_configs: one-level merge per plugin (repo keys override org keys).
+
+# Org-wide plugins — repos can narrow this list but not add unlisted plugins
+[plugins]
+enabled = [
+    "regex_pii",
+    "gitleaks",
+    "infrastructure",
+    "secrets_regex",
+    "structured_pii",
+    "presidio_pii",
+]
+
+# Org-wide confidence thresholds
+# Repos may tighten (raise) these but lowering them is permitted — this is configurable
+[thresholds]
+high   = 0.85
+medium = 0.60
+low    = 0.40
+
+# Org-wide plugin settings — repos can override per-plugin keys
+[plugins.gitleaks]
+# Org-standard placeholder values that gitleaks should not flag
+suppress_placeholder_values = [
+    "REDACTED",
+    "CHANGEME",
+    "PLACEHOLDER",
+    "REPLACE_ME",
+    "YOUR_API_KEY",
+    "YOUR_TOKEN",
+    "TODO",
+    "EXAMPLE",
+]

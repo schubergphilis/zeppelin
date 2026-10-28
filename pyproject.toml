@@ -1,0 +1,71 @@
+[build-system]
+# Pinned with upper bounds to prevent an upstream compromise from running
+# arbitrary Python during wheel builds — hatch-vcs executes at build time
+# to resolve the version from the git tag.
+requires = ["hatchling>=1.29,<2", "hatch-vcs>=0.5,<0.6"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zeppelin-scanner"
+dynamic = ["version"]
+description = "Scan code repositories for sensitive data and classify AI-readiness using Traffic Light Protocol"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = [
+    "click>=8.1",
+    "email-validator>=2.0",
+    "phonenumbers>=8.13",
+    "presidio-analyzer==2.2.362",
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+# PyYAML is only reached transitively via presidio; declared here because
+# test_scan_workflow_resolve.py parses a workflow file rather than a copy of it.
+test = ["pytest>=9.0", "PyYAML>=6.0"]
+tui = ["textual>=8.2,<9", "tomli-w>=1.0"]
+central-scan = ["Jinja2>=3.1"]
+# Meta-extra: installs all user-facing optional features. Excludes `test`
+# (dev-only). When adding a new extra, append it here too.
+all = ["zeppelin-scanner[tui,central-scan]"]
+
+[project.scripts]
+zeppelin = "zeppelin.cli:_cli_entry"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = [
+    "real_gitleaks: test must see the genuine gitleaks fail-loud / raising behaviour (not neutralised by the no-binary autouse fixture)",
+]
+
+[tool.hatch.version]
+# No fallback_version: if git history is unavailable (e.g. a shallow
+# CI checkout without fetch-depth: 0), fail loudly rather than ship
+# 0.0.0 into wheels, caches, and scan result JSON.
+source = "vcs"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zeppelin"]
+
+[tool.ruff]
+target-version = "py313"
+src = ["src", "tests"]
+line-length = 99
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors (PEP 8)
+    "W",     # pycodestyle warnings (PEP 8)
+    "F",     # Pyflakes
+    "I",     # isort (import sorting)
+    "UP",    # pyupgrade (modern Python syntax)
+    "B",     # flake8-bugbear (common bugs)
+    "SIM",   # flake8-simplify (simplifiable code)
+    "RUF",   # Ruff-specific rules
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

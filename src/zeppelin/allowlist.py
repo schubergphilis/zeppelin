@@ -1,0 +1,332 @@
+"""Allow-list resolution for Zeppelin.
+
+Implements two of the three allow-list mechanisms at scan time:
+1. Per-directory .zeppelin-allow files (TOML format)
+2. Inline comments (# zeppelin: allow(...))
+
+The third mechanism — the ``zeppelin baseline`` command — writes bulk entries
+to the root .zeppelin-allow file, which this module then reads on subsequent
+scans. No separate file format is involved.
+
+When an org config directory is supplied, its top-level ``.zeppelin-allow``
+file is loaded as an additional, independent source. Org and repo entries
+are UNIONed — both apply, neither replaces the other. Org matches take
+precedence over repo matches so the org-level provenance survives.
+
+``entry_covers`` is the single authority for which findings an allow entry
+applies to, and ``entry_validity_error`` for whether an entry is structurally
+usable at all. Resolution here is defined by both, and every other consumer
+(allow-file cleanup, the TUI's allow-list screen) must call them rather than
+re-deriving the rules.
+"""
+
+import logging
+import re
+import tomllib
+from pathlib import Path
+
+from zeppelin.models import AllowSource, Finding
+
+logger = logging.getLogger(__name__)
+
+# Matches inline allow comments across common comment styles:
+#   # zeppelin: allow(rule_id, reason="...")
+#   // zeppelin: allow(rule_id, reason="...")
+#   <!-- zeppelin: allow(rule_id, reason="...") -->
+_INLINE_PATTERN = re.compile(
+    r"""(?://|#|<!--)\s*zeppelin:\s*allow\(\s*"""
+    r"""(?P<rule_id>[a-zA-Z0-9_-]+)"""
+    r"""(?:\s*,\s*reason\s*=\s*"(?P<reason>[^"]*)")?\s*\)"""
+)
+
+# Reported like a parse error: `[allow]` for `[[allow]]` is valid TOML with the
+# wrong shape, and a file whose entries never load must be named, not silently
+# treated as empty.
+ALLOW_NOT_AN_ARRAY = "'allow' is not an array of tables — write [[allow]], not [allow]"
+
+
+def apply_allow_list(
+    findings: list[Finding],
+    root: Path,
+    org_config_dir: Path | None = None,
+) -> tuple[list[Finding], list[tuple[Path, str]]]:
+    """Apply allow-list rules to mark findings as allowed.
+
+    Modifies findings in place (sets allowed/allow_reason/allow_source).
+
+    Allow files are reloaded from disk on every call — there is no in-memory
+    caching of allow entries. The function is also used by the TUI to
+    re-resolve the allow-list against the current in-memory finding set
+    after a write to ``.zeppelin-allow`` (no plugin re-execution required).
+    Already-allowed findings are skipped, so re-calling additively is safe.
+
+    When ``org_config_dir`` is provided, its top-level ``.zeppelin-allow``
+    file is also loaded. Org entries with ``path`` scoping resolve relative
+    to the scanned repo root (``root``), not the org config directory. If
+    both an org and a repo entry match, the org entry wins — ``allow_source``
+    is set to ``AllowSource.ORG_FILE`` with the org entry's reason.
+
+    Returns (findings, parse_errors) where parse_errors is a list of
+    (file_path, error_message) for .zeppelin-allow files that failed to parse
+    (from either source).
+    """
+    repo_entries, errors = _load_allow_files(root)
+
+    org_entries: list[dict] = []
+    if org_config_dir is not None:
+        org_entries, org_errors = _load_org_allow_file(org_config_dir)
+        errors.extend(org_errors)
+
+    for finding in findings:
+        if finding.allowed:
+            continue
+
+        # Org matches take precedence over repo matches — check org first.
+        if org_entries:
+            reason = _match_org_entry(finding, org_entries)
+            if reason is not None:
+                finding.allowed = True
+                finding.allow_reason = reason
+                finding.allow_source = AllowSource.ORG_FILE
+                continue
+
+        # Check repo-level .zeppelin-allow files
+        reason = _match_allow_entry(finding, repo_entries)
+        if reason is not None:
+            finding.allowed = True
+            finding.allow_reason = reason
+            finding.allow_source = AllowSource.FILE
+            continue
+
+        # Check inline comments
+        reason = _check_inline_comment(finding, root)
+        if reason is not None:
+            finding.allowed = True
+            finding.allow_reason = reason
+            finding.allow_source = AllowSource.INLINE
+
+    return findings, errors
+
+
+def entry_covers(entry: dict, finding: Finding, allow_dir: Path | None = None) -> bool:
+    """Return whether an allow entry covers a finding.
+
+    This is the single authority for "which findings does this entry apply
+    to?" — scan-time resolution, allow-file cleanup and the TUI all decide
+    coverage here instead of re-deriving it.
+
+    An entry covers a finding when the rule ids are equal, the entry's
+    ``match`` is a wildcard (absent or empty) or equals the finding's matched
+    value, the entry's ``path`` scope holds, and the finding lies within the
+    entry's allow-file directory.
+
+    ``allow_dir`` is the directory holding the entry's ``.zeppelin-allow``
+    file, relative to the scan root. ``None`` — or the scan root itself,
+    ``Path(".")`` — imposes no directory constraint, which is what org-level
+    entries and root-level allow files need. It is an explicit parameter so
+    coverage stays evaluable for an entry that is not being resolved during a
+    scan.
+
+    Coverage is a property of the entry and the finding alone: when several
+    entries cover one finding they all cover it, and only the first in
+    resolution order supplies the reported reason.
+    """
+    if entry.get("rule_id", "") != finding.rule_id:
+        return False
+
+    match = entry.get("match", "")
+    if match and match != finding.match:
+        return False
+
+    entry_path = entry.get("path", "")
+    if entry_path:
+        if entry_path.endswith("/"):
+            # Directory scope: the finding must live under this directory.
+            if not finding.file_path.startswith(entry_path):
+                return False
+        elif finding.file_path != entry_path:
+            # File scope: the finding must be in this exact file.
+            return False
+
+    # The allow file's own directory bounds the entry; the scan root bounds nothing.
+    if allow_dir is None or str(allow_dir) == ".":
+        return True
+    try:
+        Path(finding.file_path).parent.relative_to(allow_dir)
+    except ValueError:
+        return False
+    return True
+
+
+def _load_allow_files(root: Path) -> tuple[dict[Path, list[dict]], list[tuple[Path, str]]]:
+    """Load all .zeppelin-allow files under root.
+
+    Returns (entries, errors) where entries maps directory (relative to root)
+    to its allow entries, and errors is a list of (file_path, error_message)
+    for files that failed to parse.
+    """
+    entries: dict[Path, list[dict]] = {}
+    errors: list[tuple[Path, str]] = []
+    for allow_file in sorted(root.rglob(".zeppelin-allow")):
+        try:
+            with open(allow_file, "rb") as f:
+                data = tomllib.load(f)
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+            logger.warning("Failed to parse %s, skipping", allow_file)
+            errors.append((allow_file, str(exc)))
+            continue
+
+        if "allow" not in data:
+            continue
+        if not isinstance(data["allow"], list):
+            logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
+            errors.append((allow_file, ALLOW_NOT_AN_ARRAY))
+            continue
+        entries[allow_file.parent.relative_to(root)] = _validate_entries(data["allow"], allow_file)
+    return entries, errors
+
+
+def _load_org_allow_file(
+    org_config_dir: Path,
+) -> tuple[list[dict], list[tuple[Path, str]]]:
+    """Load the org-level .zeppelin-allow file.
+
+    Only the top-level .zeppelin-allow in the org config directory is used —
+    the org layer is a single, flat allow-list. Nested allow files inside the
+    org directory are ignored.
+    """
+    allow_file = org_config_dir / ".zeppelin-allow"
+    if not allow_file.is_file():
+        return [], []
+
+    try:
+        with open(allow_file, "rb") as f:
+            data = tomllib.load(f)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        logger.warning("Failed to parse %s, skipping", allow_file)
+        return [], [(allow_file, str(exc))]
+
+    raw = data.get("allow", [])
+    if not isinstance(raw, list):
+        logger.warning("%s: %s, skipping", allow_file, ALLOW_NOT_AN_ARRAY)
+        return [], [(allow_file, ALLOW_NOT_AN_ARRAY)]
+    return _validate_entries(raw, allow_file), []
+
+
+def _match_allow_entry(finding: Finding, entries: dict[Path, list[dict]]) -> str | None:
+    """Check if a finding matches any .zeppelin-allow entry.
+
+    A .zeppelin-allow file applies to findings in its directory and all
+    subdirectories; ``entry_covers`` enforces that scope from the allow
+    file's directory, which is the key of *entries*. The first covering
+    entry in iteration order supplies the reason.
+    """
+    for allow_dir, allow_list in entries.items():
+        for entry in allow_list:
+            reason = _entry_matches(entry, finding, allow_dir)
+            if reason is not None:
+                return reason
+
+    return None
+
+
+def _match_org_entry(finding: Finding, entries: list[dict]) -> str | None:
+    """Check if a finding matches any org-level allow entry.
+
+    Org entries always apply across the whole scanned repo — there is no
+    directory-of-allow-file scoping (the allow file lives outside the repo),
+    hence no ``allow_dir``. Path scoping on individual entries resolves
+    relative to the repo root.
+    """
+    for entry in entries:
+        reason = _entry_matches(entry, finding)
+        if reason is not None:
+            return reason
+    return None
+
+
+def entry_validity_error(entry: object) -> str | None:
+    """Return why an allow entry is structurally invalid, or ``None`` when it is valid.
+
+    This is the single authority for entry validity: resolution drops the
+    entries it rejects, and allow-file cleanup removes the same ones. A second
+    copy of the rule would let cleanup keep an entry the scanner ignores —
+    reported under the wrong reason, and surviving every run in which stale
+    removal is refused.
+
+    *entry* is whatever TOML put in the ``allow`` array, so it is typed as
+    ``object``: a hand-written allow file can hold anything, and this
+    predicate runs on the scan path where raising would abort the scan.
+
+    The returned text names the defect and reads as the object of "has ...".
+    """
+    if not isinstance(entry, dict):
+        return "a value that is not a table"
+    if not entry.get("reason", ""):
+        return "no reason (mandatory)"
+    if not entry.get("match", "") and not entry.get("path", ""):
+        return "neither match nor path (one is required)"
+    return None
+
+
+def _validate_entries(entries: list, source: Path) -> list[dict]:
+    """Filter out structurally invalid allow entries, warning once per broken entry.
+
+    *source* is named in every warning: an allow file is one of several in a
+    repository, and "which file do I fix?" is the whole point of the message.
+    """
+    valid = []
+    for entry in entries:
+        problem = entry_validity_error(entry)
+        if problem is not None:
+            logger.warning(
+                "%s: allow entry for %r has %s, skipping",
+                source,
+                entry.get("rule_id", "") if isinstance(entry, dict) else entry,
+                problem,
+            )
+            continue
+        valid.append(entry)
+    return valid
+
+
+def _entry_matches(entry: dict, finding: Finding, allow_dir: Path | None = None) -> str | None:
+    """Return the entry's reason when it covers the finding, else ``None``.
+
+    Only called with entries that have already passed ``_validate_entries``,
+    so the reason is non-empty.
+    """
+    if not entry_covers(entry, finding, allow_dir):
+        return None
+    return entry.get("reason", "")
+
+
+def _check_inline_comment(finding: Finding, root: Path) -> str | None:
+    """Check if the finding's source line has an inline allow comment."""
+    if finding.line_number is None:
+        return None
+
+    file_path = root / finding.file_path
+    if not file_path.is_file():
+        return None
+
+    try:
+        lines = file_path.read_text(errors="replace").splitlines()
+        if finding.line_number < 1 or finding.line_number > len(lines):
+            return None
+
+        line = lines[finding.line_number - 1]
+        m = _INLINE_PATTERN.search(line)
+        if m and m.group("rule_id") == finding.rule_id:
+            return m.group("reason") or "inline allow (no reason given)"
+
+        # Also check the line immediately above (e.g. HCL/Terraform block comment style)
+        if finding.line_number >= 2:
+            line_above = lines[finding.line_number - 2]
+            m = _INLINE_PATTERN.search(line_above)
+            if m and m.group("rule_id") == finding.rule_id:
+                return m.group("reason") or "inline allow (no reason given)"
+    except Exception:
+        logger.warning("Failed to read %s for inline allow check", file_path)
+
+    return None

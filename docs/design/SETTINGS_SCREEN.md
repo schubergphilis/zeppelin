@@ -1,0 +1,499 @@
+# Settings Screen Design
+
+**Status: Implemented** — All phases (A, B, C) are complete. See `src/zeppelin/tui/settings.py` for the implementation.
+
+## Problem
+
+The TUI main menu had a "Settings" placeholder. To make it functional, the TUI needed to render configuration options for both global settings and per-plugin settings. The critical gap: plugins declared no metadata about their configurable options. They accepted an opaque `dict[str, Any]` and parsed it internally with `config.get("key", default)`. This meant the TUI had no way to discover what options a plugin supports, what types they are, what their defaults are, or how to validate input -- without hardcoding knowledge of every plugin.
+
+## Goal
+
+A settings screen that is fully dynamic for plugin configuration. When a plugin author adds a new configurable option, they update the plugin's schema method. The TUI picks it up automatically. No TUI code changes required.
+
+---
+
+## 1. Plugin Config Schema Protocol
+
+### 1.1 Schema method
+
+Add an optional `config_schema` class method to the plugin protocol. Like `supports_cache`, it is checked via `getattr` -- not added to the `ScannerPlugin` Protocol definition itself. This keeps backward compatibility: existing plugins that do not implement it simply have no configurable options in the TUI (the user can still hand-edit TOML).
+
+```python
+@classmethod
+def config_schema(cls) -> list[ConfigOption]:
+    """Declare configurable options with types, defaults, and descriptions.
+
+    Optional. Plugins that do not implement this method are shown in the
+    settings screen with enable/disable only -- no per-plugin options.
+    """
+    ...
+```
+
+Why a classmethod: the schema is static metadata about the plugin class. It does not depend on instance state. The TUI can call it without instantiating the plugin (which matters for `presidio_pii`, where instantiation triggers model loading).
+
+### 1.2 ConfigOption dataclass
+
+```python
+from dataclasses import dataclass, field
+from typing import Any
+
+@dataclass(frozen=True, slots=True)
+class ConfigOption:
+    """Metadata for a single configurable plugin option."""
+
+    key: str                              # TOML key name (e.g., "max_file_size")
+    type: str                             # One of: "str", "int", "float", "bool",
+                                          #         "list[str]", "detectors"
+    default: Any                          # Default value when not configured
+    description: str                      # One-line human-readable description
+    min: float | int | None = None        # Minimum (inclusive) for int/float
+    max: float | int | None = None        # Maximum (inclusive) for int/float
+    choices: list[str] | None = None      # Valid values for str fields (enum-like)
+    section: str = ""                     # Grouping label (empty = ungrouped)
+```
+
+Location: `src/zeppelin/plugins/base.py`, alongside `ScannerPlugin` and `PluginRegistry`.
+
+### 1.3 Field types
+
+| `type` value  | Python type         | TUI widget                    | Example                                    |
+|---------------|---------------------|-------------------------------|--------------------------------------------|
+| `"str"`       | `str`               | Text input                    | gitleaks `binary`                          |
+| `"int"`       | `int`               | Text input with int validation| `max_file_size`                            |
+| `"float"`     | `float`             | Text input with float + range | `min_confidence` (0.0-1.0)                 |
+| `"bool"`      | `bool`              | Toggle (checkbox)             | `flag_common_defaults`                     |
+| `"list[str]"` | `list[str]`         | Multi-line or tag editor      | `extra_args`, `internal_domains`           |
+| `"detectors"` | `list[str]`         | Checkbox list from plugin     | `enabled_detectors`                        |
+
+The `"detectors"` type is special: the available choices are not static -- they come from the plugin's own detector list. The schema entry uses `choices` to enumerate all available detector IDs. When the plugin builds its schema, it reads its own detector list:
+
+```python
+@classmethod
+def config_schema(cls) -> list[ConfigOption]:
+    return [
+        ConfigOption(
+            key="enabled_detectors",
+            type="detectors",
+            default=None,  # None means "all enabled"
+            description="Detectors to enable (None = all)",
+            choices=["private-ip", "cidr-range", "public-ip", ...],
+        ),
+        ...
+    ]
+```
+
+The `None` default for detectors means "all enabled" -- the TUI displays all checkboxes as checked when the value is `None` (unconfigured). This matches the existing plugin behavior where `self._enabled_detectors is None` means "run all detectors".
+
+### 1.4 Example: infrastructure plugin schema
+
+```python
+@classmethod
+def config_schema(cls) -> list[ConfigOption]:
+    return [
+        ConfigOption(
+            key="enabled_detectors",
+            type="detectors",
+            default=None,
+            description="Which detectors to run (all if unset)",
+            choices=[
+                "private-ip", "cidr-range", "public-ip", "public-cidr",
+                "aws-arn", "aws-account-id", "cloud-resource-id",
+                "internal-hostname", "env-url", "internal-domain",
+            ],
+        ),
+        ConfigOption(
+            key="max_file_size",
+            type="int",
+            default=16_000_000,
+            description="Skip files larger than this (bytes)",
+            min=0,
+        ),
+        ConfigOption(
+            key="internal_domains",
+            type="list[str]",
+            default=[],
+            description="Glob patterns for internal domains (e.g., *.corp.acme.com)",
+        ),
+        ConfigOption(
+            key="flag_common_defaults",
+            type="bool",
+            default=False,
+            description="Flag common default IPs (192.168.1.1, 10.0.0.1, etc.)",
+        ),
+        ConfigOption(
+            key="flag_well_known_dns",
+            type="bool",
+            default=False,
+            description="Flag well-known public DNS resolvers (8.8.8.8, 1.1.1.1)",
+        ),
+    ]
+```
+
+### 1.5 Example: gitleaks plugin schema
+
+```python
+@classmethod
+def config_schema(cls) -> list[ConfigOption]:
+    return [
+        ConfigOption(
+            key="binary",
+            type="str",
+            default="gitleaks",
+            description="Path to gitleaks binary",
+        ),
+        ConfigOption(
+            key="min_confidence",
+            type="float",
+            default=0.1,
+            description="Minimum confidence threshold for gitleaks findings",
+            min=0.0,
+            max=1.0,
+        ),
+        ConfigOption(
+            key="extra_args",
+            type="list[str]",
+            default=[],
+            description="Additional CLI arguments passed to gitleaks",
+        ),
+        ConfigOption(
+            key="suppress_placeholder_values",
+            type="list[str]",
+            default=[
+                "REDACTED", "CHANGEME", "PLACEHOLDER", "REPLACE_ME",
+                "YOUR_PASSWORD_HERE", "TODO", "FIXME", "EXAMPLE",
+                "DUMMY", "FAKE", "TEST", "SAMPLE",
+            ],
+            description="Placeholder values to suppress (replaces defaults when set)",
+        ),
+    ]
+```
+
+### 1.6 Schema retrieval helper
+
+Add a method to `PluginRegistry`:
+
+```python
+def get_schema(self, name: str) -> list[ConfigOption]:
+    """Get config schema for a plugin. Returns [] if plugin has no schema."""
+    entry = self._plugins.get(name)
+    if entry is None:
+        return []
+    plugin_cls = entry[0]
+    schema_fn = getattr(plugin_cls, "config_schema", None)
+    if schema_fn is None:
+        return []
+    return schema_fn()
+
+def is_default_enabled(self, name: str) -> bool:
+    """Check if a plugin is default-enabled."""
+    entry = self._plugins.get(name)
+    return entry[1] if entry else False
+```
+
+---
+
+## 2. Settings Screen Structure
+
+### 2.1 Layout
+
+The settings screen uses a two-panel layout. The left panel is a navigation tree. The right panel shows the settings for the selected section. This is a standard pattern for settings UIs and maps well to a TUI.
+
+```
+╭─ Settings ────────────────────────────────────────────────────────────────╮
+│                                                                           │
+│  ┌─ Sections ──────┐  ┌─ Global Settings ───────────────────────────────┐ │
+│  │                  │  │                                                 │ │
+│  │  > Global        │  │  Confidence Thresholds                         │ │
+│  │    Plugins       │  │    High:   0.80     ▸ edit                     │ │
+│  │    ├ regex_pii   │  │    Medium: 0.60     ▸ edit                     │ │
+│  │    ├ gitleaks    │  │    Low:    0.40     ▸ edit                     │ │
+│  │    ├ infra...    │  │                                                 │ │
+│  │    ├ presidio    │  │  Scanning                                      │ │
+│  │    ├ secrets_r.. │  │    Cache mode:   auto  [auto|off|read-only]    │ │
+│  │    ├ struct...   │  │    Scan history: off                           │ │
+│  │    └ credential  │  │    Use default excludes: on                    │ │
+│  │                  │  │                                                 │ │
+│  │                  │  │  Exclude Paths                                  │ │
+│  │                  │  │    (none configured)                            │ │
+│  │                  │  │    + Add path                                   │ │
+│  │                  │  │                                                 │ │
+│  └──────────────────┘  └─────────────────────────────────────────────────┘ │
+│                                                                           │
+│  Tab Section  ↑↓ Navigate  Enter Edit  s Save  Esc Back  q Quit          │
+╰───────────────────────────────────────────────────────────────────────────╯
+```
+
+When a plugin is selected in the left panel:
+
+```
+╭─ Settings ────────────────────────────────────────────────────────────────╮
+│                                                                           │
+│  ┌─ Sections ──────┐  ┌─ infrastructure (v0.2.0) ──────────────────────┐ │
+│  │                  │  │                                                 │ │
+│  │    Global        │  │  Enabled: [x]                                  │ │
+│  │  > Plugins       │  │                                                 │ │
+│  │    ├ regex_pii   │  │  Detectors                                     │ │
+│  │    ├ gitleaks    │  │    [x] private-ip                              │ │
+│  │  > ├ infra...    │  │    [x] cidr-range                              │ │
+│  │    ├ presidio    │  │    [x] public-ip                               │ │
+│  │    ├ secrets_r.. │  │    [x] public-cidr                             │ │
+│  │    ├ struct...   │  │    [x] aws-arn                                 │ │
+│  │    └ credential  │  │    [x] aws-account-id                          │ │
+│  │                  │  │    [x] cloud-resource-id                       │ │
+│  │                  │  │    [x] internal-hostname                       │ │
+│  │                  │  │    [x] env-url                                 │ │
+│  │                  │  │    [x] internal-domain                         │ │
+│  │                  │  │                                                 │ │
+│  │                  │  │  max_file_size: 16000000     ▸ edit             │ │
+│  │                  │  │  internal_domains: []        ▸ edit             │ │
+│  │                  │  │  flag_common_defaults: off                      │ │
+│  │                  │  │  flag_well_known_dns: off                       │ │
+│  │                  │  │                                                 │ │
+│  └──────────────────┘  └─────────────────────────────────────────────────┘ │
+│                                                                           │
+│  Tab Section  ↑↓ Navigate  Space Toggle  Enter Edit  s Save  Esc Back    │
+╰───────────────────────────────────────────────────────────────────────────╯
+```
+
+### 2.2 Navigation sections
+
+| Section | Content |
+|---------|---------|
+| **Global** | Confidence thresholds, cache mode, scan_history, use_default_excludes, exclude_paths |
+| **Plugins** | Collapsible parent node. Selecting it shows the plugin list with enable/disable toggles. Selecting a child plugin shows that plugin's settings. |
+
+The Plugins section in the left nav lists all registered plugins (from `registry.available`). Each plugin name is a clickable/selectable item. The plugin list is built dynamically from the registry at screen initialization.
+
+### 2.3 Plugin settings panel
+
+When a plugin is selected in the left nav, the right panel shows:
+
+1. **Plugin header**: name, version, categories (from the plugin class attributes).
+2. **Enable/disable toggle**: a checkbox. Reflects whether the plugin is in the active `plugins_enabled` list (or None = defaults). Toggling this updates the in-memory config.
+3. **Plugin options**: rendered dynamically from `config_schema()`. If the plugin has no schema method, show "No configurable options" below the toggle.
+4. **Description**: each option's description is shown as a dim label below or beside the value.
+
+### 2.4 Plugins without schema
+
+Plugins that do not implement `config_schema()` (including third-party or early-stage plugins) show only the enable/disable toggle. A note says: "This plugin has no configurable options (or edit .zeppelin.toml directly)."
+
+This is the backward-compatible path. Existing plugins work without changes. Adding `config_schema()` is incremental.
+
+### 2.5 Default vs configured value styling
+
+Values are styled to communicate whether they come from the defaults or from explicit configuration in `.zeppelin.toml`:
+
+- **Default values** (not explicitly set in TOML): displayed in dimmed/grey text with a "(default)" label beside the value.
+- **Configured values** (explicitly set in TOML, different from the default): displayed in normal/bright text with no label.
+
+This reinforces the mental model that `.zeppelin.toml` only contains overrides. The user can see at a glance which settings they have actively chosen vs which are running on defaults.
+
+When a user changes a value back to its default, it reverts to the dimmed style and the "(default)" label reappears immediately. On save, the key is removed from the TOML file -- it is not written as a redundant explicit entry. This keeps the config file minimal and consistent with section 4.5 ("only non-default values are written").
+
+---
+
+## 3. Editing Flows per Field Type
+
+### 3.1 Boolean fields
+
+**Widget**: inline toggle.
+**Interaction**: press Space or Enter to toggle between on/off. The value flips immediately in the display. No modal needed.
+
+### 3.2 String fields
+
+**Widget**: inline text, press Enter to edit.
+**Interaction**: pressing Enter on a string field opens an inline input (replaces the static display with an `Input` widget, pre-populated with the current value). Press Enter to confirm, Escape to cancel. Validation: for `choices`-constrained fields, reject values not in the choices list and show an error.
+
+### 3.3 Integer and float fields
+
+**Widget**: same as string -- inline text input.
+**Interaction**: press Enter to edit. Input is validated on confirm:
+- Must parse as int (for `"int"`) or float (for `"float"`).
+- Must be within `[min, max]` if bounds are set.
+- On invalid input, show a red error message below the field and keep the input open.
+
+### 3.4 `list[str]` fields
+
+**Widget**: displays the list as comma-separated values (or "(empty)" if empty). Short lists show inline; long lists truncate with a count.
+**Interaction**: press Enter to open a list editor modal. The modal shows:
+- Each item on its own line in a selectable list.
+- `a` to add a new item (opens an input at the bottom).
+- `d` to delete the highlighted item.
+- `e` to edit the highlighted item inline.
+- Enter to confirm the list, Escape to cancel.
+
+This keeps simple cases simple (a short list of placeholder values) while handling long lists (internal domains for a large org).
+
+### 3.5 `detectors` fields
+
+**Widget**: checkbox list.
+**Interaction**: rendered as a vertical list of all available detectors (from `choices` in the schema). Each has a checkbox. Space toggles the highlighted detector. The value `None` (all enabled) shows all checkboxes checked. When the user unchecks any detector, the value becomes an explicit list of the remaining checked IDs.
+
+A header line shows: "All (N)" or "M of N enabled". Press `a` to select all, `n` to select none.
+
+### 3.6 Cache mode (global)
+
+This is a special case: a string field with `choices=["auto", "off", "read-only"]`. Rendered as a cycle selector: press Space or Enter to cycle through the three options. No modal needed.
+
+---
+
+## 4. Persistence
+
+### 4.1 Strategy: explicit save with `s`
+
+Changes are accumulated in memory. Pressing `s` writes them to `.zeppelin.toml`. This is the right tradeoff for several reasons:
+
+- **Discoverability**: the user can explore settings without fear of accidental changes. Escape discards.
+- **Atomicity**: the TOML file is written once, not after every keystroke.
+- **Feedback**: on save, display a notification ("Saved to .zeppelin.toml") and on discard (Escape from settings with unsaved changes), prompt "Discard unsaved changes? y/n".
+
+### 4.2 Dirty tracking
+
+The settings screen tracks whether any value has changed from the on-disk state. Visual indicator: the save keybinding shows as `s Save*` (with asterisk) when there are unsaved changes. Changed values are highlighted in the right panel (bold or a color accent).
+
+### 4.3 TOML writing
+
+Do NOT attempt to preserve comments or formatting from the existing file. Rationale:
+
+- Python's `tomllib` is read-only. Writing requires a third-party library.
+- `tomli-w` writes clean TOML but does not preserve comments. This is acceptable: for a settings screen, the user is explicitly choosing to manage config via the TUI. They accept that the TUI owns the file format.
+
+Use `tomli-w` for writing. It produces clean, readable TOML. Add it as a dependency in the `[tui]` extras group (alongside Textual).
+
+Writing strategy:
+
+1. Read the current `.zeppelin.toml` (if it exists) with `tomllib`.
+2. Merge the in-memory config changes into the parsed dict.
+3. Write the full dict back with `tomli-w`.
+
+This means a round-trip through the TOML parser. Comments in the original file are lost. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
+
+### 4.4 File creation
+
+If `.zeppelin.toml` does not exist, the save action creates it at the project root (the `scan_path` passed to the TUI). Only changed-from-default values are written. A fresh save for a project that only disables one plugin produces:
+
+```toml
+[plugins]
+enabled = ["regex_pii", "gitleaks", "infrastructure", "secrets_regex", "structured_pii", "credential_files"]
+```
+
+### 4.5 What gets written
+
+Only non-default values. The settings screen knows the default for every field (from `ConfigOption.default` for plugin options, from the `ZeppelinConfig`/`ThresholdConfig`/`ContextAdjustmentConfig` dataclass defaults for global options). When a value equals its default, it is omitted from the TOML output. This keeps the config file minimal.
+
+When a value is changed back to its default, it is removed from the TOML output on next save (not left as an explicit redundant entry).
+
+---
+
+## 5. In-memory Config Model
+
+The settings screen operates on the `ZeppelinConfig` instance that was loaded at startup (passed through the `App` to the screen). Changes update this instance in memory. On save, the instance is serialized to TOML.
+
+This means if the user edits settings and then re-scans (without restarting), the new settings take effect immediately. The config instance is shared across screens.
+
+For plugin enable/disable specifically: the `plugins_enabled` field on `ZeppelinConfig` is `None` (meaning "use defaults") or an explicit list. The settings screen resolves this:
+
+- On load: if `plugins_enabled is None`, show all default-enabled plugins as checked and non-default plugins as unchecked.
+- On toggle: switch to an explicit list. If the user toggles a plugin, `plugins_enabled` becomes the explicit list of enabled plugin names.
+- Special case: if the explicit list exactly matches the default-enabled set, revert to `None` (keep the TOML minimal).
+
+---
+
+## 6. Context Adjustment Settings
+
+The `ContextAdjustmentConfig` has 17 fields. Only the 3 high-level boolean toggles are exposed in the TUI Global section:
+
+- `structured_lowering_enabled`
+- `test_context_enabled`
+- `file_type_adjustment_enabled`
+
+The 14 numeric calibration values (`boost_same_line`, `boost_adjacent`, `boost_nearby`, `boost_cap`, `structured_lowering_factor`, `env_boost_secret`, `env_boost_other`, `csv_boost_pii`, `csv_lowering_factor`, `json_yaml_boost_secret`, `json_yaml_boost_other`, `ini_boost_secret`, `ini_boost_other`, `credential_file_boost_secret`, `credential_file_boost_other`) are not exposed in the TUI. They are editable only by hand-editing `.zeppelin.toml`.
+
+Rationale: these are expert-level calibration knobs where the defaults are carefully tuned. Anyone adjusting them is comfortable editing TOML directly. Exposing them in the TUI would clutter the settings screen for no practical benefit.
+
+---
+
+## 7. Key Bindings
+
+The settings screen is fully navigable with a small set of standard keys. No shortcuts need to be memorized.
+
+### Primary navigation (all you need)
+
+| Key | Action |
+|-----|--------|
+| Arrow keys (Up/Down) | Navigate items in the left nav or right panel |
+| Tab | Move focus between left nav and right panel |
+| Enter | Select a section, open an editor for a field |
+| Space | Toggle a boolean, checkbox, or cycle selector |
+| Escape | Cancel an edit, close a modal, or go back (prompts if unsaved) |
+| `s` | Save to `.zeppelin.toml` |
+
+These six keys cover the entire workflow: browse, edit, save, leave.
+
+### Contextual accelerators
+
+These shortcuts are shown as hints in the footer bar only when they apply to the current context. They are never required -- the primary keys above always work.
+
+| Key | Shown when | Action |
+|-----|------------|--------|
+| `a` | Detectors checkbox list or list editor modal | Select all |
+| `n` | Detectors checkbox list or list editor modal | Select none |
+| `d` | List editor modal | Delete highlighted item |
+| `e` | List editor modal | Edit highlighted item inline |
+
+### Dynamic footer bar
+
+The footer bar at the bottom of the settings screen updates to show only the key bindings relevant to the current context. Examples:
+
+- **Navigating the left nav**: `Arrow Navigate  Enter Select  s Save  Esc Back`
+- **Editing a plugin's detector list**: `Arrow Navigate  Space Toggle  a All  n None  s Save  Esc Back`
+- **Inside a list editor modal**: `Arrow Navigate  a Add  d Delete  e Edit  Enter Confirm  Esc Cancel`
+
+This keeps the screen self-documenting without overwhelming the user with a full key reference.
+
+---
+
+## 8. Implementation Plan
+
+All phases are complete.
+
+### Phase A: Schema infrastructure ✓
+
+1. `ConfigOption` dataclass in `src/zeppelin/plugins/base.py` with `get_schema()` and `is_default_enabled()` on `PluginRegistry`.
+2. `config_schema()` classmethod on all 8 plugins.
+3. 19 schema validation tests (`TestConfigSchema`).
+
+### Phase B: Settings screen ✓
+
+1. `SettingsScreen` in `src/zeppelin/tui/settings.py` with two-panel layout.
+2. Global settings with descriptions, plugin list, per-plugin settings from schema.
+3. Save/discard flow with `tomli-w`. Wired into main menu.
+
+### Phase C: Polish ✓
+
+1. Dirty tracking with `s Save*` indicator and unsaved-changes prompt.
+2. Validation error display for out-of-range values.
+3. Dynamic footer bar with contextual key hints.
+4. 61 tests total: schema validation, TOML round-trip, helper functions, full UI flow.
+
+---
+
+## 9. Dependencies
+
+| Dependency | Purpose | Install group |
+|------------|---------|---------------|
+| `tomli-w` | TOML writing (save config) | `[tui]` extras |
+
+No other new dependencies. Textual is already in the `[tui]` extras.
+
+---
+
+## 10. Resolved Decisions
+
+1. **`config_schema()` grouped/sectioned options**: The `section` field remains on `ConfigOption` as `str = ""` but the TUI does not render grouping. Current plugins have 3-5 options each — grouping adds no value. If a plugin ever grows complex enough to need it, rendering support can be added without breaking changes.
+
+2. **`.zeppelin-allow` settings**: Not in scope. Allow-list management has its own dedicated screen. The settings screen covers `.zeppelin.toml` only.
+
+3. **`plugins.enabled` list vs per-plugin toggles**: The TUI resolves `plugins.enabled` into per-plugin checkboxes. When saved, it writes back an explicit `plugins.enabled` list if it differs from defaults. If the explicit list matches the default-enabled set exactly, it reverts to `None` (omitted from TOML).
+
+4. **Legacy config key aliasing (e.g., gitleaks `confidence` vs `min_confidence`)**: The schema declares the canonical key (`min_confidence`). The `configure()` method continues to accept both. The TUI always writes the canonical key. Legacy keys in existing TOML files are read correctly but replaced with the canonical key on next save.

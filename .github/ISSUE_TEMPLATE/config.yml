@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability or a missed detection
+    url: https://github.com/schubergphilis/zeppelin/blob/main/SECURITY.md
+    about: Security issues and missed detections (false negatives) must be reported privately. Do not open a public issue. Follow SECURITY.md.

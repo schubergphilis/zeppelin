@@ -1,0 +1,62 @@
+name: False positive report
+description: Zeppelin flagged something that is not sensitive
+labels: ["false-positive", "detection"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Do not paste real data
+
+        **Never paste real secrets, real personal data, or real customer names into this issue.** Anything you post is public. Rebuild the sample with fake values that have the same structure.
+
+        **Zeppelin missed something it should have caught?** That is a security issue. Do not report it here. Follow [SECURITY.md](https://github.com/schubergphilis/zeppelin/blob/main/SECURITY.md) and report it privately.
+  - type: textarea
+    id: flagged
+    attributes:
+      label: What was flagged
+      description: The finding as Zeppelin reported it, with the match value masked or replaced by a fake one.
+    validations:
+      required: true
+  - type: input
+    id: rule-id
+    attributes:
+      label: Rule ID and category
+      description: For example `secret-generic-api-key` / SECRET, or `iban` / PII.
+    validations:
+      required: true
+  - type: input
+    id: file-context
+    attributes:
+      label: File type and context
+      description: Where it appears, for example a lock file, a Terraform plan, a test fixture, a CSV export, or a comment.
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Synthetic minimal sample
+      description: The smallest fake file content that still triggers the finding. Fake values only.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: Why is this not sensitive, and what should Zeppelin do instead? A lower confidence, a different rule, or no finding?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Zeppelin version
+      description: Output of `zeppelin --version`.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: The sample contains no real secrets, personal data, or customer names.
+          required: true

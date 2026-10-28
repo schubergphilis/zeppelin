@@ -1,0 +1,33 @@
+# org .zeppelin-allow — org-wide allow entries
+#
+# This file lives at zeppelin/.zeppelin-allow in the central config repo.
+# It is loaded by Zeppelin via --org-config and combined with the repo-level
+# .zeppelin-allow using union semantics — both sets apply independently.
+#
+# A finding matched by either this file or the repo-level file is suppressed.
+# The allow_source in output is "org_file" when this file matched.
+#
+# Path scoping resolves relative to the SCANNED REPO root, not this directory.
+# An entry with path = "src/" suppresses findings in src/ of whatever repo
+# is being scanned, not in src/ of this config repo.
+#
+# This file is a privileged asset. Changes require security team review.
+# Every entry here suppresses a finding across ALL onboarded repos.
+
+# Example: org's own AWS account ID — not sensitive to expose internally
+[[allow]]
+rule_id = "aws-account-id"
+match = "123456789012"
+reason = "Our own AWS account ID — internal infrastructure reference, not a secret"
+
+# Example: shared internal IP range used across all repos
+[[allow]]
+rule_id = "private-ip"
+match = "10.0.0.0/8"
+reason = "Org-wide RFC 1918 summary range — documented in network architecture, not sensitive"
+
+# Example: known placeholder value used in documentation and examples org-wide
+[[allow]]
+rule_id = "email"
+match = "noreply@example.com"
+reason = "RFC 2606 reserved example domain — used in org documentation templates"

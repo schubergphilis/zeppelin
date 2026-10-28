@@ -1,0 +1,58 @@
+"""Shared base class for non-modal Zeppelin TUI screens."""
+
+from typing import ClassVar
+
+from textual.binding import Binding, BindingType
+from textual.screen import Screen
+
+
+class ZeppelinScreen(Screen):
+    """Common chrome for every non-modal Zeppelin screen.
+
+    Provides the screen-level bindings that the proposal makes universal
+    on the TUI: ``escape`` to go back, ``q`` to quit, and ``?`` / ``F1``
+    to open Textual's built-in help panel. Subclasses keep responsibility
+    for mounting :class:`textual.widgets.Footer` themselves -- the
+    explicit ``yield Footer()`` is preserved so that the chrome layout
+    remains visible in each screen's ``compose`` rather than hidden in a
+    base-class hook.
+
+    ``ModalScreen`` subclasses deliberately do NOT inherit from this
+    class: pulling up a help panel on top of an open modal is bad UX.
+    """
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        # priority=True so Esc/q always reach the screen-level action even
+        # when a child widget has focus — including hidden DataTables left
+        # over from emptied lists (e.g. AllowListManagementScreen after
+        # deleting the last entry, where the table is hidden but otherwise
+        # claims keystrokes).
+        Binding("escape", "go_back", "Back", priority=True),
+        Binding("q", "quit_app", "Quit", priority=True),
+        # Textual splits comma-separated keys into separate bindings, so
+        # both ``?`` and ``F1`` appear in the footer and the help panel.
+        Binding("question_mark,f1", "show_help_panel", "Help"),
+    ]
+
+    def action_go_back(self) -> None:
+        """Pop the current screen unless it is the root of the stack."""
+        if len(self.app.screen_stack) > 1:
+            self.app.pop_screen()
+
+    def action_quit_app(self) -> None:
+        """Exit the application."""
+        self.app.exit()
+
+    def action_show_help_panel(self) -> None:
+        """Toggle Textual's right-docked help panel.
+
+        ``App.action_show_help_panel`` is idempotent: pressing ``?`` while
+        the panel is already mounted is a no-op. The panel is mounted as
+        a child of the active screen, so detect it via ``self.query``
+        and call ``action_hide_help_panel`` instead so the same key
+        opens and closes the surface.
+        """
+        if self.query("HelpPanel"):
+            self.app.action_hide_help_panel()
+        else:
+            self.app.action_show_help_panel()

@@ -1,0 +1,155 @@
+name: Release Drafter
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  # Queue runs rather than cancel in-flight ones: the job mutates a draft
+  # release (reads then edits/creates), and a cancel mid-run could leave no
+  # draft at all. Queued runs are safe — each one sees current state and rebuilds.
+  group: release-drafter
+  cancel-in-progress: false
+
+jobs:
+  draft-release:
+    # Optional runner override — see the comment in code-ci.yml. Unset falls
+    # back to the GitHub-hosted image.
+    runs-on: ${{ vars.ZEPPELIN_CI_RUNNER || 'ubuntu-24.04' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # --- Resolve last tag ---
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          if [ -z "$LAST_TAG" ]; then
+            echo "No previous tag found — using full history"
+            LOG_RANGE="HEAD"
+          else
+            echo "Last tag: $LAST_TAG"
+            LOG_RANGE="${LAST_TAG}..HEAD"
+          fi
+
+          # --- Collect commits (subject only, one per line) ---
+          COMMITS=$(git log --pretty=format:"%s" --reverse "$LOG_RANGE" 2>/dev/null || true)
+
+          if [ -z "$COMMITS" ]; then
+            echo "No new commits since $LAST_TAG — skipping"
+            exit 0
+          fi
+
+          # --- Classify commits and determine version bump ---
+          BREAKING="" FEATURES="" FIXES="" DOCS="" REFACTORS="" PERF="" MAINTENANCE="" OTHER=""
+          BUMP="none"  # none | patch | minor | major
+          SCOPE='(\([a-z0-9._-]+\))?'
+
+          while IFS= read -r msg; do
+            [[ "$msg" =~ ^Merge\  ]] && continue
+
+            # Breaking change (! before colon) — overrides type bucket
+            if [[ "$msg" =~ ^[a-z]+${SCOPE}!: ]]; then
+              BREAKING+="- ${msg}"$'\n'
+              BUMP="major"
+              continue
+            fi
+
+            if   [[ "$msg" =~ ^feat${SCOPE}: ]];     then FEATURES+="- ${msg}"$'\n';    [ "$BUMP" != "major" ] && BUMP="minor"
+            elif [[ "$msg" =~ ^fix${SCOPE}: ]];      then FIXES+="- ${msg}"$'\n';       [ "$BUMP" = "none" ] && BUMP="patch"
+            elif [[ "$msg" =~ ^docs${SCOPE}: ]];     then DOCS+="- ${msg}"$'\n';        [ "$BUMP" = "none" ] && BUMP="patch"
+            elif [[ "$msg" =~ ^refactor${SCOPE}: ]]; then REFACTORS+="- ${msg}"$'\n';   [ "$BUMP" = "none" ] && BUMP="patch"
+            elif [[ "$msg" =~ ^perf${SCOPE}: ]];     then PERF+="- ${msg}"$'\n';        [ "$BUMP" = "none" ] && BUMP="patch"
+            elif [[ "$msg" =~ ^(chore|ci|test|build|style|revert)${SCOPE}: ]]; then
+                                                          MAINTENANCE+="- ${msg}"$'\n'; [ "$BUMP" = "none" ] && BUMP="patch"
+            else OTHER+="- ${msg}"$'\n'
+            fi
+          done <<< "$COMMITS"
+
+          if [ "$BUMP" = "none" ]; then
+            echo "No version-relevant commits found — skipping"
+            exit 0
+          fi
+
+          # --- Compute next version ---
+          if [ -n "$LAST_TAG" ]; then
+            CURRENT="${LAST_TAG#v}"
+          else
+            CURRENT="0.0.0"
+          fi
+
+          # Strip SemVer pre-release (-foo) and build-metadata (+foo) suffixes
+          # before splitting, so tags like v1.2.0-rc.1 don't break arithmetic.
+          CURRENT_CORE="${CURRENT%%-*}"
+          CURRENT_CORE="${CURRENT_CORE%%+*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_CORE"
+
+          case "$BUMP" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+          esac
+
+          NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          NEXT_TAG="v${NEXT_VERSION}"
+          echo "Next version: $NEXT_VERSION ($BUMP bump)"
+
+          # --- Build changelog body ---
+          BODY="## What's Changed"$'\n'
+          SECTIONS=(
+            "BREAKING:Breaking Changes"
+            "FEATURES:Features"
+            "FIXES:Bug Fixes"
+            "DOCS:Documentation"
+            "REFACTORS:Refactoring"
+            "PERF:Performance"
+            "MAINTENANCE:Maintenance"
+            "OTHER:Other"
+          )
+          for entry in "${SECTIONS[@]}"; do
+            var="${entry%%:*}"
+            label="${entry#*:}"
+            content="${!var}"
+            [ -z "$content" ] && continue
+            BODY+=$'\n'"### ${label}"$'\n'"${content}"
+          done
+
+          if [ -n "$LAST_TAG" ]; then
+            BODY+=$'\n'"**Full Changelog**: https://github.com/${{ github.repository }}/compare/${LAST_TAG}...${NEXT_TAG}"
+          fi
+
+          # --- Create or update draft release ---
+          # Edit-in-place if a draft exists; create otherwise. This avoids
+          # the delete-then-create window where a failed create would leave
+          # no draft at all.
+          EXISTING_DRAFT=$(gh release list --limit 30 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName' | head -1 || true)
+
+          if [ -n "$EXISTING_DRAFT" ]; then
+            echo "Updating existing draft: $EXISTING_DRAFT -> $NEXT_TAG"
+            gh release edit "$EXISTING_DRAFT" \
+              --tag "$NEXT_TAG" \
+              --title "$NEXT_TAG" \
+              --notes "$BODY" \
+              --target main
+          else
+            echo "Creating new draft: $NEXT_TAG"
+            gh release create "$NEXT_TAG" \
+              --draft \
+              --title "$NEXT_TAG" \
+              --notes "$BODY" \
+              --target main
+          fi
+
+          echo "Draft release ready: $NEXT_TAG"

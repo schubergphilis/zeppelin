@@ -1,0 +1,261 @@
+## ADDED Requirements
+
+### Requirement: footer-is-source-of-truth
+
+The TUI SHALL render keybindings on the screens listed in the scenario below using Textual's built-in `Footer` widget, fed automatically from the screen's `BINDINGS` list.
+
+The TUI SHALL NOT render hand-typed keybinding strings as `Static` widgets on those screens. Modal screens (subclasses of `ModalScreen`) are exempt — their in-dialog hint strings are part of the dialog frame. `FindingInspectorScreen` is currently exempt and tracked as a follow-up; see Decision 2 in `design.md`.
+
+A binding intended for users to discover SHALL set `show=True` (or omit the `show` argument, which defaults to True). A binding that is a vim alias of another visible binding (e.g. `j` for `down`, `k` for `up`) MAY set `show=False`.
+
+A binding that is visible in the footer SHALL have a `description` value that accurately describes the action it performs. The Scan Review screen (`ResultsScreen`) SHALL use Textual's `check_action` hook to keep the `m` and `M` descriptions in sync with the cursor row's mask state and the global mask state respectively. Other toggle-style bindings on other screens MAY use static descriptions; the Allow-list Management screen's `m`/`M` labels are intentionally static and tracked as a follow-up.
+
+#### Scenario: every non-modal screen in scope renders a Footer
+
+- **GIVEN** the TUI is on `MainMenuScreen`, `ResultsScreen`, `ScanningScreen`, `AllowListManagementScreen`, `SettingsScreen`, or `ComingSoonScreen`
+- **WHEN** the screen is composed
+- **THEN** the screen contains exactly one `Footer` widget
+- **AND** the screen does not contain a `Static` widget acting as a hand-typed keybinding bar
+
+#### Scenario: footer reflects active bindings
+
+- **GIVEN** a screen with `BINDINGS` containing entries with `show=True`
+- **WHEN** the footer is rendered
+- **THEN** every binding with `show=True` appears in the footer with its `key` and `description`
+- **AND** bindings with `show=False` do not appear
+
+#### Scenario: drift between code and footer is impossible
+
+- **WHEN** a developer adds a new binding with `show=True` and a `description` to a screen's `BINDINGS`
+- **THEN** the binding appears in the footer without any change to the screen's `compose` method or any hand-typed string
+
+#### Scenario: toggle-style bindings show what the next press will do
+
+- **GIVEN** the Scan Review screen has the `M` (toggle all masks) binding
+- **AND** all rows in `_unmasked_rows` are currently revealed
+- **WHEN** the footer is rendered
+- **THEN** the description for the `M` binding indicates the next press will mask all rows (not "Toggle All Masks")
+
+- **GIVEN** the same screen with no rows revealed
+- **WHEN** the footer is rendered
+- **THEN** the description for the `M` binding indicates the next press will reveal all rows
+
+#### Scenario: modal dialogs are unaffected
+
+- **GIVEN** a modal screen (`AllowListDialog`, `EditReasonDialog`, `DeleteConfirmDialog`, `ListEditorModal`, `ConfirmDiscardModal`)
+- **WHEN** the modal is shown
+- **THEN** its in-dialog hint string remains as it was before this change
+- **AND** the modal does not render a `Footer`
+
+### Requirement: in-app-help
+
+Every non-modal screen SHALL provide a help binding that opens an in-app help surface listing all keybindings on the active screen.
+
+The help binding SHALL be triggered by either `?` (question mark) or `F1`.
+
+The help surface SHALL display each binding's `key` and `description` exactly as the binding is defined, sourced from the screen's `BINDINGS` and any inherited bindings.
+
+The help surface SHALL be dismissible via the same key that opens it (`?` or `F1`). `escape` is reserved for the screen's existing back-navigation behaviour and is not a help-dismissal key.
+
+Modal screens SHALL NOT bind the help key. The help binding is meaningful only on the underlying non-modal screen.
+
+#### Scenario: help binding present on every non-modal screen
+
+- **GIVEN** any non-modal screen
+- **WHEN** the user presses `?` or `F1`
+- **THEN** an in-app help surface is displayed showing the screen's keybindings
+
+#### Scenario: help is dismissible
+
+- **GIVEN** the help surface is open
+- **WHEN** the user presses `?` (or `F1`)
+- **THEN** the help surface is dismissed and the user returns to the underlying screen
+
+#### Scenario: help reflects all active bindings
+
+- **GIVEN** a screen with N bindings that have `show=True`
+- **WHEN** the help surface is opened
+- **THEN** all N bindings appear in the help surface with their key and description
+- **AND** vim-alias bindings (`show=False`) do not appear
+
+#### Scenario: modal does not bind help key
+
+- **GIVEN** a modal screen is open
+- **WHEN** the user presses `?`
+- **THEN** the help surface does NOT open
+- **AND** the `?` keystroke is either consumed by the modal's own input handler (e.g., a text field) or is a no-op
+
+### Requirement: common-screen-bindings
+
+Every non-modal screen SHALL provide a consistent set of common keybindings:
+
+- `escape` — go back (pop the screen). On the root screen (`MainMenuScreen`) this binding is a no-op and MAY be hidden from the footer.
+- `q` — quit the application.
+- `?` and `F1` — open the in-app help surface (see `in-app-help` requirement).
+
+These common bindings SHALL be sourced from a shared base class (`ZeppelinScreen`) so that adding a new non-modal screen does not require re-declaring them.
+
+A screen MAY override `action_go_back` or `action_quit_app` to add screen-specific behavior such as a dirty-state confirmation dialog (e.g., `SettingsScreen`).
+
+#### Scenario: every non-modal screen has the common bindings
+
+- **GIVEN** any non-modal screen
+- **WHEN** the screen's `BINDINGS` are inspected (including inherited bindings)
+- **THEN** bindings for `escape`, `q`, `?`, and `F1` are present
+
+#### Scenario: q quits from any non-modal screen
+
+- **GIVEN** the user is on any non-modal screen
+- **WHEN** the user presses `q`
+- **THEN** the application exits (subject to dirty-state confirmation on `SettingsScreen`)
+
+#### Scenario: escape is a no-op on the root screen
+
+- **GIVEN** the user is on `MainMenuScreen` (the root of the screen stack)
+- **WHEN** the user presses `escape`
+- **THEN** no screen is popped and the user remains on the menu
+
+#### Scenario: SettingsScreen overrides preserve dirty-state behavior
+
+- **GIVEN** the user is on `SettingsScreen` with unsaved changes
+- **WHEN** the user presses `escape` or `q`
+- **THEN** the existing dirty-state confirmation dialog is shown
+
+### Requirement: scan-review-mask-state-indicator
+
+The Scan Review status bar SHALL display a mask-state indicator reflecting whether the visible rows are masked, revealed, or a mix.
+
+The indicator SHALL be one of `[masked]` (no rows revealed), `[revealed]` (all rows revealed), or `[mixed]` (some rows revealed and some masked).
+
+The indicator SHALL update immediately when the user toggles masking on any row (`m`) or on all rows (`M`).
+
+When the active findings list is empty, the indicator SHALL be omitted from the status bar.
+
+#### Scenario: indicator shows masked when no rows are revealed
+
+- **GIVEN** the Scan Review screen with at least one finding
+- **AND** no rows in `_unmasked_rows`
+- **WHEN** the status bar is rendered
+- **THEN** the status bar contains the text `[masked]`
+
+#### Scenario: indicator shows revealed when all rows are revealed
+
+- **GIVEN** the Scan Review screen with N findings
+- **AND** all N row indices in `_unmasked_rows`
+- **WHEN** the status bar is rendered
+- **THEN** the status bar contains the text `[revealed]`
+
+#### Scenario: indicator shows mixed when some rows are revealed
+
+- **GIVEN** the Scan Review screen with at least two findings
+- **AND** at least one but not all row indices in `_unmasked_rows`
+- **WHEN** the status bar is rendered
+- **THEN** the status bar contains the text `[mixed]`
+
+#### Scenario: indicator updates after M
+
+- **GIVEN** the Scan Review screen in the masked state
+- **WHEN** the user presses `M`
+- **THEN** the status bar indicator changes to `[revealed]`
+- **AND** the footer description for `M` reflects the next press will mask all rows
+
+#### Scenario: indicator omitted when no findings
+
+- **GIVEN** the Scan Review screen with no active findings
+- **WHEN** the status bar is rendered
+- **THEN** the status bar does NOT contain a mask-state indicator
+
+### Requirement: scan-review-selection-count
+
+The Scan Review status bar SHALL display a selection count when `_selected_rows` is non-empty.
+
+The count SHALL appear in the format `(N selected)` next to the existing summary content.
+
+When `_selected_rows` is empty, the count SHALL be omitted.
+
+The count SHALL update immediately when the user adds or removes a row from the selection (`space`).
+
+#### Scenario: selection count appears when rows are selected
+
+- **GIVEN** the Scan Review screen
+- **AND** three rows in `_selected_rows`
+- **WHEN** the status bar is rendered
+- **THEN** the status bar contains the text `(3 selected)`
+
+#### Scenario: selection count omitted when nothing is selected
+
+- **GIVEN** the Scan Review screen with empty `_selected_rows`
+- **WHEN** the status bar is rendered
+- **THEN** the status bar does NOT contain a selection count
+
+#### Scenario: selection count updates on space
+
+- **GIVEN** the Scan Review screen with no rows selected
+- **WHEN** the user presses `space` on the cursor row
+- **THEN** the status bar shows `(1 selected)`
+- **AND** pressing `space` again on the same row removes it and the count returns to absent
+
+### Requirement: rescan-state-preservation
+
+When the user triggers a rescan (`r`) on the Scan Review screen or the Allow-list Management screen, the resulting fresh screen SHALL restore the prior view state where it can be carried across without ambiguity.
+
+The following state SHALL be preserved across rescan:
+
+- **Cursor row index** — restored if the new finding count is at least the prior cursor position; otherwise the cursor lands on the last row.
+- **Mask state (`_unmasked_rows`)** — restored. Indices that exceed the new finding count are dropped.
+- **Path-truncation flag (`_truncate_paths`)** — restored.
+
+The following state SHALL NOT be preserved across rescan:
+
+- **Selection (`_selected_rows`)** — cleared. Row indices identify findings only by position in the sorted list, and the sort can shift across a rescan.
+
+#### Scenario: cursor preserved across rescan
+
+- **GIVEN** the Scan Review screen with cursor on row 5
+- **WHEN** the user presses `r` and the rescan completes with at least 6 findings
+- **THEN** the new Scan Review screen restores the cursor to row 5
+
+#### Scenario: mask state preserved across rescan
+
+- **GIVEN** the Scan Review screen with rows 0, 2, 5 in `_unmasked_rows`
+- **WHEN** the user presses `r` and the rescan completes with at least 6 findings
+- **THEN** the new Scan Review screen has rows 0, 2, 5 in `_unmasked_rows`
+
+#### Scenario: stale mask indices dropped
+
+- **GIVEN** the Scan Review screen with rows 0, 2, 5 in `_unmasked_rows` and 6 findings
+- **WHEN** the user presses `r` and the rescan completes with only 3 findings
+- **THEN** the new Scan Review screen has rows 0, 2 in `_unmasked_rows` (row 5 is dropped because it no longer exists)
+
+#### Scenario: path truncation flag preserved
+
+- **GIVEN** the Scan Review screen with `_truncate_paths` toggled off
+- **WHEN** the user presses `r` and the rescan completes
+- **THEN** the new Scan Review screen has `_truncate_paths` set to False
+
+#### Scenario: selection cleared across rescan
+
+- **GIVEN** the Scan Review screen with rows 1, 3 in `_selected_rows`
+- **WHEN** the user presses `r` and the rescan completes
+- **THEN** the new Scan Review screen has empty `_selected_rows`
+- **AND** the status bar does NOT show a selection count
+
+#### Scenario: allow-list management state preserved
+
+- **GIVEN** the Allow-list Management screen with cursor on entry row 3 and one row revealed
+- **WHEN** the user presses `r` and the rescan completes
+- **THEN** the new Allow-list Management screen restores cursor row and revealed-entry state where the entries still exist
+
+### Requirement: textual-version-floor
+
+The project SHALL pin Textual to a version that exposes `Footer`, `HelpPanel`, `BindingsTable`, `Binding.Group`, and `check_action` returning a `Binding` for live description updates.
+
+The minimum supported Textual version SHALL be `8.2`.
+
+The maximum supported Textual major version SHALL be `<9` until a deliberate upgrade gate is run.
+
+#### Scenario: install fails on too-old Textual
+
+- **GIVEN** a fresh environment with `textual==1.0` installed
+- **WHEN** Zeppelin's TUI extra is installed
+- **THEN** pip rejects the install due to the version constraint
