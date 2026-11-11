@@ -170,7 +170,7 @@ and `--format result-json` / `--summary-json-out` report `scan_mode: "partial"` 
 | `--cache-readonly` | Read from the cache but do not update it |
 | `--refresh-cache` | Force a full rescan and rewrite the cache — use this to repair poisoned or stale entries |
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
-| `-v` / `--verbose` | Enable debug logging |
+| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value in its masked form, never in full |
 
 > **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
 
@@ -593,6 +593,30 @@ File-type context adjustments also record their reason in `metadata`:
 }
 ```
 
+`metadata` never contains the matched value or anything it was taken from. Each plugin declares which of its metadata keys may be printed; the value of any other key is shown as `"[redacted]"`. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
+
+For a connection string this means the password finding names the system it belongs to, and the host finding points at its origin without the credentials:
+
+```json
+{
+  "rule_id": "connection-string",
+  "match_redacted": "post**********************************************************************",
+  "match_length": 74,
+  "metadata": { "scheme": "postgres", "hostname": "db-01.corp.exampleco.internal", "host_class": "internal" }
+}
+```
+
+```json
+{
+  "rule_id": "connection-string-host",
+  "match_redacted": "db-0*************************",
+  "match_length": 29,
+  "metadata": { "scheme": "postgres", "host_class": "internal", "source_url": "postgres://db-0*************************:5432" }
+}
+```
+
+`source_url` is `scheme://host:port` only — no user name, password, path or query — and because the host is that finding's own match, it is masked there too. The same holds for `source_connection_string` on `odbc-connection-string-host` (`Server=<host>`).
+
 Pass `--show-suppressed` to also include a `"suppressed"` array.
 
 #### Aggregation fields
@@ -710,6 +734,8 @@ Severity mapping:
 Allow-listed findings appear in SARIF with `level: "none"` and a `suppressions` array containing the justification — so reviewers can see what was acknowledged and why.
 
 The TLP level is stored in `runs[0].properties.tlpLevel`.
+
+SARIF carries no match and no metadata. The finding description in `message.text` and `shortDescription.text` is scrubbed the same way as in JSON output.
 
 ---
 
@@ -2642,7 +2668,8 @@ Press `Enter` on any finding to open the full-screen finding inspector. It shows
 
 - 5+ lines of source context with the matching line highlighted
 - Full (unmasked) match value
-- All metadata: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin
+- All details: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin, description
+- Plugin metadata, in the same form as in JSON output: values the plugin has not declared printable are shown as `[redacted]`, and the match and URL credentials are masked inside the others. The inspector shows the match once, in full, in its own section — not a second time through metadata
 - Allow-list status and reason (if accepted)
 
 Press `a` from the inspector to open the allow-list dialog for that finding. Press `Esc` to return to the results table.

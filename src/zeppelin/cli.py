@@ -51,6 +51,7 @@ from zeppelin.models import (
     format_skipped_plugins,
 )
 from zeppelin.plugins.base import discover_plugins, registry
+from zeppelin.redaction import public_description, public_metadata
 from zeppelin.result_json import build_result_json, write_result_json
 from zeppelin.scanner import (
     FatalPluginError,
@@ -1024,6 +1025,9 @@ def _output_sarif(result: ScanResult) -> None:
     so reviewers can see what was acknowledged and why.
     Suppressed (below-threshold) findings are omitted — they are noise, not
     reviewed findings.
+
+    The description is the only plugin-authored text SARIF carries; it goes
+    through ``public_description`` like every other report surface.
     """
     try:
         from importlib.metadata import version as pkg_version
@@ -1040,7 +1044,8 @@ def _output_sarif(result: ScanResult) -> None:
                 "id": f.rule_id,
                 "name": f.rule_id,
                 "shortDescription": {
-                    "text": f.description or f"{f.category.value.upper()} detection: {f.rule_id}"
+                    "text": public_description(f)
+                    or f"{f.category.value.upper()} detection: {f.rule_id}"
                 },
                 "properties": {"tags": [f.category.value]},
             }
@@ -1057,7 +1062,7 @@ def _output_sarif(result: ScanResult) -> None:
         entry: dict = {
             "ruleId": f.rule_id,
             "level": "none" if f.allowed else _SEVERITY_TO_SARIF_LEVEL.get(f.severity, "warning"),
-            "message": {"text": f.description or f.rule_id},
+            "message": {"text": public_description(f) or f.rule_id},
             "locations": [location],
         }
         entry["properties"] = {
@@ -1902,7 +1907,13 @@ def _toml_str(s: str) -> str:
 
 
 def _finding_to_dict(finding: Finding) -> dict:
-    """Serialize a Finding to a JSON-safe dict."""
+    """Serialize a Finding to a JSON-safe dict.
+
+    The raw match never appears: ``match_redacted`` carries the masked form,
+    and the two free-form fields a plugin fills in — ``description`` and
+    ``metadata`` — are emitted as their report projection, not verbatim (see
+    ``zeppelin.redaction``).
+    """
     d: dict = {
         "id": finding.id,
         "rule_id": finding.rule_id,
@@ -1915,11 +1926,11 @@ def _finding_to_dict(finding: Finding) -> dict:
         "commit": finding.commit,
         "match_redacted": finding.redacted_match(),
         "match_length": len(finding.match),
-        "description": finding.description,
+        "description": public_description(finding),
         "plugin": finding.plugin,
         "allowed": finding.allowed,
         "allow_reason": finding.allow_reason,
-        "metadata": finding.metadata,
+        "metadata": public_metadata(finding),
     }
     if finding.allow_source is not None:
         d["allow_source"] = finding.allow_source.value

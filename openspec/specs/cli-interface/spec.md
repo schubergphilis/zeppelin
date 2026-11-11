@@ -179,6 +179,67 @@ The `result-json` format is exempt because it carries no finding-level detail, a
 - WHEN the user runs `zeppelin scan --format result-json --non-interactive`
 - THEN no matched literal, no file path, and no line number appears anywhere in the output — only aggregate counts and classification
 
+### Requirement: no-unmasked-finding-data-in-output
+
+No output of the `scan` command SHALL carry a finding's raw match, or plugin-supplied finding data that has not passed the report projection (`shared-data-models` / `finding-report-projection`). This holds for every format and every flag combination, for stdout, for stderr, and for the file written by `--summary-json-out`:
+
+- `--format json` SHALL emit each finding's `description` and `metadata` as their report projection. No key of a finding's `metadata` SHALL be dropped; only values change (a withheld value is the string `[redacted]`).
+- `--format sarif` SHALL emit the description projection in `results[].message.text` and `tool.driver.rules[].shortDescription.text`.
+- The terminal table and the plain text output print neither `description` nor `metadata`; they SHALL continue to print only the redacted match.
+- `--format result-json` and `--summary-json-out` carry no finding-level detail (see `output-formats`).
+- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form, and a record received from an external tool SHALL be logged by rule and location, never as a whole.
+
+The interactive finding inspector of the TUI SHALL use the same projection for the description and the metadata. It shows the full match by design (it is the review surface, on the operator's own terminal); it SHALL NOT show a second copy of it, or another finding's credential, through metadata.
+
+Out of scope for this requirement, each with its own contract: the scan cache file, which stores raw matches so that they can be replayed (`pipeline-cache`); `.zeppelin-allow` entries, which identify a finding by its match (`pipeline-allow-list`); and the text of an exception raised by a plugin, which is free-form and reaches the log and the crash report as written (`crash-handler`).
+
+#### Scenario: credentialed URL does not reach JSON output
+
+- GIVEN a file containing "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"
+- WHEN the user runs `zeppelin scan --format json`
+- THEN "Zq8SyntheticPw3x" does not occur anywhere in stdout or stderr
+- AND the `connection-string` finding's metadata still contains `scheme`, `hostname` and `host_class`
+
+#### Scenario: no format prints the credential
+
+- GIVEN a repository with credentialed connection URLs (passwords containing `@`, `:`, `/` and percent-encoding, a password in the query string, URLs inside JSON and YAML values), an ODBC connection string, a `.pgpass` file and a Docker `config.json`
+- WHEN the user runs `zeppelin scan` with each of `--format json` (flat, `--group-by rule`, `--group-by category`, `--show-suppressed`), `--format sarif`, `--format result-json`, the plain output and the rich output, each with `--summary-json-out`
+- THEN none of the passwords, nor any fragment of one on either side of a reserved character, occurs in stdout, in stderr, or in the summary file
+
+#### Scenario: plugin that copies the match into metadata
+
+- GIVEN a plugin that stores the raw match under an undeclared metadata key, under a declared key, and in the description
+- WHEN the user runs `zeppelin scan --format json`
+- THEN the undeclared key's value is "[redacted]"
+- AND the declared key's value and the description show the redacted match
+- AND the raw match does not occur anywhere in the output
+
+#### Scenario: plugin that stores a different secret than its match
+
+- GIVEN a plugin whose finding has the host as its match and stores the full credentialed URL in metadata
+- WHEN the user runs `zeppelin scan --format json` or `--format sarif`
+- THEN the URL's password does not occur anywhere in the output
+
+#### Scenario: verbose logging does not print matched text
+
+- GIVEN a file in which a person name is detected and reported as "Klau*********"
+- WHEN the user runs `zeppelin scan --verbose`
+- THEN the DEBUG lines on stderr name the candidate as "Klau*********"
+- AND the full name does not occur anywhere on stderr
+
+#### Scenario: external tool record that cannot be converted
+
+- GIVEN a gitleaks report item that cannot be converted to a finding
+- WHEN the item is skipped
+- THEN the warning names the item's rule, file and line
+- AND neither the item's secret nor its matched line occurs in the log
+
+#### Scenario: findings replayed from a cache written by an older version
+
+- GIVEN a cached `connection-string-host` finding whose metadata still holds the full credentialed URL under `source_url`
+- WHEN the finding is rendered with `--format json`
+- THEN the URL's userinfo is replaced by `***` and the password does not occur in the output
+
 ### Requirement: json-active-by-trust
 
 When `--format json` is used, the top-level `counts` block SHALL include a nested object `active_by_trust` with integer sub-keys `confirmed`, `review`, and `low`, counting active (non-allowed, non-suppressed) findings by trust level. The `active` value SHALL remain the rollup total of all active findings, and the invariant `active == active_by_trust.confirmed + active_by_trust.review + active_by_trust.low` SHALL hold. `active_by_trust` SHALL be emitted immediately after `active` within the `counts` block. The three sub-keys SHALL always be present, even when their value is zero.

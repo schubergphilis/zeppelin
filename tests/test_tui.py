@@ -2250,6 +2250,67 @@ class TestFindingInspectorAllowListRefresh:
 
 
 # ---------------------------------------------------------------------------
+# FindingInspectorScreen — metadata and description use the report projection
+# ---------------------------------------------------------------------------
+
+
+class TestFindingInspectorMetadataProjection:
+    """SPEC shared-data-models/finding-report-projection — TUI inspector.
+
+    The inspector shows the match in full on purpose. Metadata and description
+    are a different matter: they must not be a second, unintended copy of the
+    match, nor carry another finding's credential.
+    """
+
+    def test_inspector_metadata_withholds_and_scrubs(self, tmp_path):
+        async def _test():
+            from textual.app import App
+            from textual.widgets import Static
+
+            from zeppelin.tui.dialogs import FindingInspectorScreen
+
+            password = "Zq8InspectorSynthPw3x"
+            host = "db-01.corp.exampleco.internal"
+            (tmp_path / "app.cfg").write_text("mode = batch\n")
+            # As replayed from a cache written before the fix: the raw URL is
+            # still under source_url. Plus a key no plugin declares.
+            f = _finding(
+                rule_id="connection-string-host",
+                category=Category.INFRASTRUCTURE,
+                file_path="app.cfg",
+                match=host,
+                plugin="secrets_regex",
+                description=f"Host taken from postgres://svc_app:{password}@{host}:5432/app",
+                metadata={
+                    "scheme": "postgres",
+                    "host_class": "internal",
+                    "source_url": f"postgres://svc_app:{password}@{host}:5432/app",
+                    "undeclared_copy": password,
+                },
+            )
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(FindingInspectorScreen(f, tmp_path, 0))
+
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                rendered = "\n".join(str(w.render()) for w in app.screen.query(Static))
+                assert "InspectorSynth" not in rendered
+                assert "svc_app" not in rendered
+
+                metadata = str(app.screen.query_one("#inspector-metadata", Static).render())
+                assert "scheme: postgres" in metadata
+                assert "host_class: internal" in metadata
+                # Shown literally — not swallowed as a Textual style tag.
+                assert "undeclared_copy: [redacted]" in metadata
+                assert "source_url: postgres://***@" in metadata
+
+        _run(_test())
+
+
+# ---------------------------------------------------------------------------
 # Phase 5 Step 2 — AllowListDialog
 # ---------------------------------------------------------------------------
 

@@ -117,6 +117,32 @@ The `"detectors"` type is special: `choices` lists all available detector IDs fr
 
 Plugins that do not implement `config_schema()` show only an enable/disable toggle in the settings screen. All plugins should implement it.
 
+### Public Metadata Keys
+
+`Finding.metadata` is free-form: a plugin may store anything there, and the pipeline reads flags from it. Reports are a different matter. A match is masked in every report, so a metadata value derived from the match — the URL a host was parsed from, the line a keyword was found on — printed next to it would undo the masking. Nothing in `metadata` is therefore printed unless the plugin that produced the finding says it may be:
+
+```python
+class MyPlugin:
+    name = "my_plugin"
+    ...
+    # Values of these keys are printed in reports. Everything else the plugin
+    # stores in Finding.metadata is shown as "[redacted]".
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset({"entropy", "host_class"})
+```
+
+`public_metadata_keys` is an optional class attribute, read with `getattr` like `supports_cache`. Without it the plugin declares nothing, and every value it stores is withheld from JSON output and from the TUI inspector.
+
+**Rule for plugin authors:** declare a key only when its value can never be, or contain, a credential or personal data taken from the scanned content. A flag, a score, a classification, a rule name or a host name qualifies. The raw match, the text around it, and any string the match was parsed from do not — store the non-secret part you actually need (`scheme://host:port`, not the URL) or do not store it.
+
+The declaration is the first of two layers, both implemented in `src/zeppelin/redaction.py` and applied by every renderer through `public_metadata(finding)` and `public_description(finding)`:
+
+1. **Default-deny by key.** An undeclared key keeps its name and gets the value `"[redacted]"`. Keys the pipeline writes during context adjustment (`confidence_boost`, `file_type_context`, `test_context`, ...) are declared by the pipeline and are public for findings of every plugin.
+2. **Scrub of what is let through.** In the value of a declared key, and in the finding's `description`, every occurrence of the finding's own raw match is replaced by the redacted match, and in every URL the userinfo and the query string are replaced by `***`. This catches the two mistakes a declaration does not: copying the match under a declared key, and keeping a credentialed URL.
+
+The scrub is a safety net, not a secret detector: a declared key holding a credential that is neither the finding's own match nor in a URL credential position is printed. That is why the declared sets are small, listed in the `shared-plugin-system` spec, and pinned by a test — widening one is a reviewable change.
+
+Host names are deliberately on the public side of the line: `hostname`, `host` and `registry` on a SECRET finding tell the reader which system the credential belongs to. On the sibling INFRASTRUCTURE finding the same host is the match, and is masked there — including inside that finding's own metadata.
+
 ### Fatal Plugin Error Contract
 
 Three exception classes form the fatal-error family, all defined in `zeppelin.plugins.base` and re-exported from `zeppelin.scanner` for backward compatibility:
@@ -174,12 +200,13 @@ class Finding:
     # Content
     match: str                       # The matched text (redacted in reports)
     context: str                     # Surrounding context for human review
-    description: str                 # Human-readable explanation
+    description: str                 # Human-readable explanation (scrubbed in reports)
 
     # Source
     plugin: str                      # Which plugin produced this finding
 
     # Plugin-specific data (wrapper plugins preserve source tool details here)
+    # Printed only for keys the plugin declares public — see "Public Metadata Keys".
     metadata: dict[str, Any]         # e.g., gitleaks entropy, presidio entity type
 
     # Allow-list resolution (populated by core engine, not plugins)
@@ -312,6 +339,8 @@ Connection strings (URI format and ODBC/ADO.NET key-value format) produce two in
 
 1. **SECRET finding** — the embedded password (e.g., `rule_id: connection-string`, category SECRET, severity CRITICAL).
 2. **INFRASTRUCTURE finding** — the host, when the host is classified as private (RFC 1918), internal (known organizational suffix), or public (routable). Private/internal hosts emit at 0.85–0.90 confidence; public hosts emit at 0.70 (REVIEW). Localhost, documentation IP ranges, and well-known DNS resolvers do not produce an INFRASTRUCTURE finding.
+
+Neither finding stores the connection string in `metadata`. The INFRASTRUCTURE finding keeps a credential-free pointer to its origin — `source_url` is `scheme://host[:port]`, rebuilt from the parsed components (no userinfo, path or query), and `source_connection_string` is `Server=<host>` — and the SECRET finding keeps `scheme`, `hostname` and `host_class`.
 
 Both findings are emitted at the same line number and can be allow-listed independently. This is intentional: a password might be a placeholder (`${DB_PASSWORD}`) while the host is still a real internal address worth flagging — or vice versa. In gitleaks, this pattern is architecturally impossible because gitleaks operates on the whole match and produces a single finding.
 
@@ -540,6 +569,12 @@ With `--group-by category`:
 Each bucket is a dict keyed by uppercase category name in canonical order: `SECRET` → `PII` → `INFRASTRUCTURE` → `CUSTOM`. Only populated categories appear within each bucket. Active, allowed, and suppressed findings are strictly separated.
 
 `--group-by` has no effect outside `--format json` — a warning is written to stderr and the scan proceeds normally.
+
+#### Finding objects: what is never printed
+
+A finding object carries `match_redacted` and `match_length`, never the match. Its `description` and `metadata` are the report projection described under [Public Metadata Keys](#public-metadata-keys), not the raw fields: a metadata key the producing plugin has not declared public has the value `"[redacted]"`, and declared values and the description have the finding's own match and any URL credentials masked. The same projection feeds SARIF (`message.text`, `shortDescription.text`) and the TUI inspector. Logs follow the same rule at every level: a plugin logs a candidate in its masked form, and a record from an external tool by rule and location only.
+
+Three artefacts are outside this guarantee, by design: the scan cache (it stores raw matches to replay them — see [Scan Cache](#scan-cache)), `.zeppelin-allow` entries (they identify a finding by its match), and the text of an exception raised by a plugin, which reaches the log and the crash report as written.
 
 ### Result JSON Schema
 

@@ -347,6 +347,13 @@ class CredentialFilesPlugin:
     name = "credential_files"
     version = "0.1.0"
     categories: ClassVar[list[Category]] = [Category.SECRET, Category.INFRASTRUCTURE]
+    # Values printed in reports (see zeppelin.redaction). ``host``, ``registry``
+    # and ``registry_key`` are the host field / registry key as written in the
+    # file — infrastructure context, not the password. ``format`` and
+    # ``host_class`` are fixed vocabularies.
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
+        {"format", "host", "host_class", "registry", "registry_key"}
+    )
 
     def __init__(self) -> None:
         self._max_file_size = _DEFAULT_MAX_FILE_SIZE

@@ -303,6 +303,43 @@ The system SHALL support an optional supports_cache attribute on plugin classes 
 - WHEN getattr(plugin, "supports_cache", True) is evaluated
 - THEN the result is False
 
+### Requirement: plugin-public-metadata-keys
+
+The system SHALL support an optional `public_metadata_keys` attribute on plugin classes (not part of the protocol): the set of `Finding.metadata` keys whose values the plugin allows reports to print. When absent, it SHALL be treated as empty, so that every value the plugin stores in `metadata` is withheld from every output (see `shared-data-models` / `finding-report-projection`).
+
+The registry SHALL expose the declared set for a plugin by name without instantiating the plugin, and SHALL return an empty set for an unregistered name.
+
+A plugin SHALL declare a key public only when its value can never be, or contain, a credential or personal data taken from the scanned content — a flag, a score, a classification, a host name. The raw match, the text around it, and any string the match was parsed from SHALL NOT be stored under a declared key.
+
+The declarations of the built-in plugins are:
+
+| Plugin | Public metadata keys |
+|---|---|
+| `credential_files` | `format`, `host`, `host_class`, `registry`, `registry_key` |
+| `gitleaks` | `entropy`, `fingerprint`, `gitleaks_rule` |
+| `presidio_pii` | `co_occurrence_applied`, `entity_type`, `hint_fired_count`, `hint_penalty_applied`, `presidio_score`, `recognizer` |
+| `secrets_regex` | `alg`, `claim_count`, `has_exp`, `has_iss`, `has_sub`, `host_class`, `hostname`, `scheme`, `source_connection_string`, `source_url`, `typ` |
+| `structured_pii` | `co_occurrence_applied`, `pii_dataset` |
+| `infrastructure`, `regex_pii`, `test_plugin` | none (they store nothing in `metadata`) |
+
+#### Scenario: plugin without the attribute declares nothing
+
+- GIVEN a registered plugin class without a public_metadata_keys attribute
+- WHEN the registry is asked for its public metadata keys
+- THEN the result is an empty set
+
+#### Scenario: declared keys are returned without instantiating
+
+- GIVEN a registered plugin class with public_metadata_keys = {"note", "score"}
+- WHEN the registry is asked for its public metadata keys
+- THEN the result is {"note", "score"} and the plugin class was not instantiated
+
+#### Scenario: unknown plugin declares nothing
+
+- GIVEN no plugin registered under the name "nonexistent"
+- WHEN the registry is asked for the public metadata keys of "nonexistent"
+- THEN the result is an empty set
+
 ### Requirement: global-registry
 
 The system SHALL provide a single global registry instance that plugins register with on import. This global registry is the same instance used by auto-discovery and the scanning pipeline.

@@ -515,6 +515,38 @@ class TestConvert:
         plugin = GitleaksPlugin()
         assert plugin._convert(None, tmp_path) is None
 
+    # SPEC plugins-gitleaks/report-parsing: malformed item is logged without its secret
+    def test_malformed_item_is_logged_without_secret_or_matched_line(self, tmp_path, caplog):
+        """The skip warning names rule and location, never the item itself.
+
+        A gitleaks item carries the secret ("Secret") and the whole matched
+        line ("Match"); logging it with %r printed both to stderr at WARNING
+        level — on by default, no ``-v`` needed.
+        """
+        plugin = GitleaksPlugin()
+        item = {
+            "RuleID": "generic-api-key",
+            "File": "src/settings.py",
+            "StartLine": 12,
+            "Secret": "Zq8GitleaksSynthPw3x",
+            "Match": "api_key = 'Zq8GitleaksSynthPw3x'",
+            # A string where a number is expected: makes conversion fail.
+            "Entropy": "not-a-number",
+        }
+        with caplog.at_level("WARNING", logger="zeppelin.plugins.gitleaks"):
+            assert plugin._convert(item, tmp_path) is None
+
+        assert "GitleaksSynth" not in caplog.text
+        assert "api_key" not in caplog.text
+        assert "rule=generic-api-key file=src/settings.py line=12" in caplog.text
+
+    def test_non_dict_item_is_logged_without_its_content(self, tmp_path, caplog):
+        plugin = GitleaksPlugin()
+        with caplog.at_level("WARNING", logger="zeppelin.plugins.gitleaks"):
+            assert plugin._convert("api_key = 'Zq8GitleaksSynthPw3x'", tmp_path) is None
+        assert "GitleaksSynth" not in caplog.text
+        assert "rule=? file=? line=?" in caplog.text
+
 
 class TestParseReport:
     # SPEC plugins-gitleaks/report-parsing: empty report file

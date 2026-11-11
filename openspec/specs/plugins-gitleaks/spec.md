@@ -136,6 +136,8 @@ The system SHALL set Finding.plugin to "gitleaks".
 
 The system SHALL skip malformed report items (returning None) without crashing, and continue processing remaining items.
 
+When a report item is skipped, the system SHALL log its rule, file and line only. The item itself SHALL NOT be logged: it holds the secret and the full matched line.
+
 Parses the JSON report written by gitleaks detect and converts each entry into a Zeppelin Finding object.
 
 #### Scenario: valid report with one finding
@@ -179,6 +181,13 @@ Parses the JSON report written by gitleaks detect and converts each entry into a
 - GIVEN a report containing [null, {valid finding}]
 - WHEN the report is parsed
 - THEN one Finding is returned (the valid one) and the malformed item is skipped
+
+#### Scenario: skipped item is logged without its secret
+
+- GIVEN a report item with RuleID "generic-api-key", File "src/settings.py", StartLine 12, a Secret, and an Entropy value that is not a number
+- WHEN the item is converted
+- THEN the item is skipped with a warning naming "rule=generic-api-key file=src/settings.py line=12"
+- AND neither the Secret nor the Match text occurs in the log
 
 #### Scenario: null report
 

@@ -1711,9 +1711,10 @@ class TestPluginInterface:
         assert SecretsRegexPlugin.name == "secrets_regex"
 
     def test_version(self):
-        # 0.1.7 bumped detection logic unchanged; only the ReDoS fix to
-        # _PAT_HARDCODED_SECRET's prefix group landed in this bump.
-        assert SecretsRegexPlugin.version == "0.1.7"
+        # 0.1.8: connection-string metadata no longer stores the matched URL /
+        # connection string, so cached findings carrying the raw value must
+        # not be replayed. Detection (rules, confidence) is unchanged.
+        assert SecretsRegexPlugin.version == "0.1.8"
 
     def test_categories_contains_secret(self):
         assert Category.SECRET in SecretsRegexPlugin.categories
@@ -2231,3 +2232,187 @@ class TestHardcodedSecretRedosRegression:
         assert any(f.rule_id == "hardcoded-secret" for f in findings), (
             f"Fix must not reduce detection for: {text!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Metadata never stores credential material
+# ---------------------------------------------------------------------------
+
+_HOST = "db-01.corp.exampleco.internal"
+
+
+def _metadata_text(findings: list) -> str:
+    """Every metadata key and value of every finding, as one lowercase string.
+
+    Lowercase because urlparse lowercases what it takes for the host — a
+    password fragment mistaken for a host arrives in metadata lowercased.
+    """
+    return repr([f.metadata for f in findings]).lower()
+
+
+class TestConnectionStringMetadataCarriesNoCredential:
+    """Metadata is printed in reports; the match is masked there.
+
+    SPEC: plugins-secrets-regex/connection-string-metadata
+
+    These assert on ``Finding.metadata`` itself, not on rendered output: the
+    plugin must not hold the credential there at all, so that neither the scan
+    cache nor any future renderer can pick it up from this field.
+    """
+
+    @pytest.mark.parametrize(
+        ("url", "needles"),
+        [
+            (f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app", ["PlainSynth"]),
+            # Empty user: the userinfo is the password alone.
+            (f"redis://:Zq8RedisSynthPw3x@{_HOST}:6379/0", ["RedisSynth"]),
+            # Unencoded "@" in the password: a first-"@" split leaves the tail.
+            (
+                f"mysql://svc_app:Zq8AtHeadSynth@AtTailSynth7x@{_HOST}:3306/app",
+                ["AtHead", "AtTail"],
+            ),
+            (
+                f"mongodb://svc_app:Zq8ColonHeadSynth:ColonTailSynth7x@{_HOST}:27017/app",
+                ["ColonHead", "ColonTail"],
+            ),
+            (
+                f"mysql://svc_app:Zq8PctHeadSynth%40PctTailSynth7x@{_HOST}/app",
+                ["PctHead", "PctTail"],
+            ),
+            # jdbc: wrapper.
+            (f"jdbc:postgresql://svc_app:Zq8JdbcSynthPw3x@{_HOST}:5432/app", ["JdbcSynth"]),
+            # Password in the query string, none in the userinfo: there is no
+            # SECRET finding from this detector, only the host finding — whose
+            # metadata used to carry the whole URL.
+            (
+                f"postgresql://svc_ro@{_HOST}:5432/app?password=Zq8QuerySynthPw3x&sslmode=require",
+                ["QuerySynth"],
+            ),
+            # The user name is not copied either: for token-as-user URLs it is
+            # the credential.
+            (f"sftp://Zq8UserTokenSynth7x:x-oauth-basic@{_HOST}/drop", ["UserTokenSynth"]),
+        ],
+    )
+    def test_uri_metadata_has_no_credential(self, url, needles):
+        findings = _scan_text(f"DATABASE_URL={url}\n", enabled_detectors=["connection-string"])
+        hosts = [f for f in findings if f.rule_id == "connection-string-host"]
+        assert hosts, "expected the host finding whose metadata carried the URL"
+
+        text = _metadata_text(findings)
+        for needle in needles:
+            assert needle.lower() not in text
+        assert "svc_app" not in text
+
+    def test_source_url_is_scheme_host_port_only(self):
+        findings = _scan_text(
+            f"DATABASE_URL=postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app?sslmode=require\n",
+            enabled_detectors=["connection-string"],
+        )
+        (host,) = [f for f in findings if f.rule_id == "connection-string-host"]
+        assert host.metadata == {
+            "scheme": "postgres",
+            "host_class": "internal",
+            "source_url": f"postgres://{_HOST}:5432",
+        }
+
+    def test_source_url_without_port(self):
+        findings = _scan_text(
+            f"URL=redis://:Zq8RedisSynthPw3x@{_HOST}/0\n", enabled_detectors=["connection-string"]
+        )
+        (host,) = [f for f in findings if f.rule_id == "connection-string-host"]
+        assert host.metadata["source_url"] == f"redis://{_HOST}"
+
+    def test_source_url_with_invalid_port_does_not_raise(self):
+        # urlparse raises ValueError from .port for a non-numeric port; the
+        # host finding must survive that.
+        findings = _scan_text(
+            f"URL=postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:port/app\n",
+            enabled_detectors=["connection-string"],
+        )
+        (host,) = [f for f in findings if f.rule_id == "connection-string-host"]
+        assert host.metadata["source_url"] == f"postgres://{_HOST}"
+
+    def test_source_url_brackets_ipv6_host(self):
+        findings = _scan_text(
+            "URL=postgres://svc_app:Zq8PlainSynthPw3x@[fd00:10::5]:5432/app\n",
+            enabled_detectors=["connection-string"],
+        )
+        (host,) = [f for f in findings if f.rule_id == "connection-string-host"]
+        assert host.metadata["source_url"] == "postgres://[fd00:10::5]:5432"
+
+    def test_secret_finding_keeps_host_context(self):
+        """Scheme, host and host class stay — they are context, not credentials."""
+        findings = _scan_text(
+            f"DATABASE_URL=postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app\n",
+            enabled_detectors=["connection-string"],
+        )
+        (secret,) = [f for f in findings if f.rule_id == "connection-string"]
+        assert secret.metadata == {
+            "scheme": "postgres",
+            "hostname": _HOST,
+            "host_class": "internal",
+        }
+
+    def test_ambiguous_authority_does_not_store_a_password_fragment_as_host(self):
+        """Password with an unencoded "@" *and* "/".
+
+        urlparse ends the authority at the first "/", so the text between the
+        password's "@" and "/" is taken for the host. Detection is unchanged
+        (the SECRET finding is still emitted), but that "host" is a piece of
+        the password and must not be stored where reports print it.
+        """
+        url = f"mongodb://svc_app:Zq8BothHeadSynth@BothMidSynth/BothTailSynth7x@{_HOST}:27017/app"
+        findings = _scan_text(f"MONGO_URL={url}\n", enabled_detectors=["connection-string"])
+
+        secrets = [f for f in findings if f.rule_id == "connection-string"]
+        assert len(secrets) == 1
+        assert "hostname" not in secrets[0].metadata
+        assert secrets[0].metadata["scheme"] == "mongodb"
+
+        text = _metadata_text(findings)
+        for needle in ("bothhead", "bothmid", "bothtail"):
+            assert needle not in text
+
+    def test_at_sign_in_path_alone_drops_only_the_unreliable_fields(self):
+        """The same rule applied to a harmless URL: nothing is misreported."""
+        findings = _scan_text(
+            f"URL=sftp://deploy:Zq8PlainSynthPw3x@{_HOST}/home/svc@exampleco/drop\n",
+            enabled_detectors=["connection-string"],
+        )
+        assert _rule_ids(findings).count("connection-string") == 1
+        assert _rule_ids(findings).count("connection-string-host") == 1
+        for f in findings:
+            assert "hostname" not in f.metadata
+            assert "source_url" not in f.metadata
+            assert f.metadata["scheme"] == "sftp"
+
+
+class TestOdbcMetadataCarriesNoCredential:
+    """SPEC: plugins-secrets-regex/connection-string-metadata"""
+
+    @pytest.mark.parametrize(
+        "conn",
+        [
+            f"Server={_HOST},1433;Database=app;User Id=svc_app;Password=Zq8OdbcSynthPw3x;",
+            f"Data Source={_HOST};Initial Catalog=app;UID=svc_app;PWD=Zq8OdbcSynthPw3x;",
+            # A second credential-bearing key next to the password.
+            f"Server={_HOST};Database=app;Password=Zq8OdbcSynthPw3x;AccountKey=Zq8AccountKeySynth7x;",
+        ],
+    )
+    def test_odbc_metadata_has_no_credential(self, conn):
+        findings = _scan_text(f'CONN = "{conn}"\n', enabled_detectors=["odbc-connection-string"])
+        hosts = [f for f in findings if f.rule_id == "odbc-connection-string-host"]
+        assert hosts, "expected the host finding whose metadata carried the connection string"
+
+        text = _metadata_text(findings)
+        for needle in ("odbcsynth", "accountkeysynth", "svc_app"):
+            assert needle not in text
+
+    def test_source_connection_string_is_the_server_part_only(self):
+        conn = f"Server={_HOST},1433;Database=app;User Id=svc_app;Password=Zq8OdbcSynthPw3x;"
+        findings = _scan_text(f'CONN = "{conn}"\n', enabled_detectors=["odbc-connection-string"])
+        (host,) = [f for f in findings if f.rule_id == "odbc-connection-string-host"]
+        assert host.metadata == {
+            "host_class": "internal",
+            "source_connection_string": f"Server={_HOST}",
+        }

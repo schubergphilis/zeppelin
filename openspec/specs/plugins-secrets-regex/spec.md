@@ -151,6 +151,56 @@ Detects ODBC and ADO.NET connection strings in key-value format (Server=...;Pass
 #### Known tradeoff: regex-based matching of key-value format
 
 The ODBC regex requires both a server key and a password key to match. Connection strings that use non-standard key names or unusual formatting may be missed.
+### Requirement: connection-string-metadata
+
+Finding metadata is printed in reports, where the match is masked. The connection-string detectors (URI and ODBC/ADO.NET) SHALL therefore never store the matched connection string, its user name, its password, its path or its query string in `Finding.metadata`.
+
+For a URI connection string:
+
+- The SECRET finding's metadata SHALL contain `scheme`, `host_class`, and `hostname` (the parsed host).
+- The INFRASTRUCTURE finding's metadata SHALL contain `scheme`, `host_class`, and `source_url`. `source_url` SHALL be `scheme://host` or `scheme://host:port`, rebuilt from the parsed scheme, host and port. An IPv6 host SHALL be bracketed. A port that is not a number SHALL be omitted.
+- When the URI contains an `@` after its authority, the split between userinfo and host is ambiguous: a password with an unencoded `@` and `/` makes the parser take a fragment of the password for the host. In that case `hostname` and `source_url` SHALL be omitted. Detection (which findings are emitted, their match and confidence) is unchanged.
+
+For an ODBC/ADO.NET connection string:
+
+- The SECRET finding's metadata SHALL contain `hostname` and `host_class`.
+- The INFRASTRUCTURE finding's metadata SHALL contain `host_class` and `source_connection_string`. `source_connection_string` SHALL be `Server=<host>`: the server part only, because keys other than `Password` / `Pwd` (`AccountKey`, `SharedAccessKey`, ...) can carry credentials too.
+
+#### Scenario: source_url carries no credentials, path or query
+
+- GIVEN text containing "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app?sslmode=require"
+- WHEN the connection-string detector runs
+- THEN the INFRASTRUCTURE finding's metadata is {"scheme": "postgres", "host_class": "internal", "source_url": "postgres://db-01.corp.exampleco.internal:5432"}
+
+#### Scenario: password in the query string is not stored
+
+- GIVEN text containing "postgresql://svc_ro@db-01.corp.exampleco.internal:5432/app?password=Zq8SyntheticPw3x"
+- WHEN the connection-string detector runs
+- THEN no metadata value of any finding contains "Zq8SyntheticPw3x"
+
+#### Scenario: user name is not stored
+
+- GIVEN text containing "sftp://Zq8UserTokenSynth7x:x-oauth-basic@db-01.corp.exampleco.internal/drop"
+- WHEN the connection-string detector runs
+- THEN no metadata value of any finding contains "Zq8UserTokenSynth7x"
+
+#### Scenario: ambiguous authority omits the host
+
+- GIVEN text containing "mongodb://svc_app:Zq8Head@Mid/Tail@db-01.corp.exampleco.internal:27017/app"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding is produced whose metadata has no `hostname` key
+- AND no metadata value of any finding contains "mid" in any letter case
+
+#### Scenario: ODBC source carries the server only
+
+- GIVEN text containing "Server=db-01.corp.exampleco.internal,1433;Database=app;User Id=svc_app;Password=Zq8SyntheticPw3x;"
+- WHEN the ODBC detector runs
+- THEN the INFRASTRUCTURE finding's metadata is {"host_class": "internal", "source_connection_string": "Server=db-01.corp.exampleco.internal"}
+
+#### Known tradeoff: an `@` in a path drops host context
+
+A URL such as "sftp://deploy:pw@files.exampleco.internal/home/svc@exampleco/drop" has an unambiguous host, but is indistinguishable from the ambiguous case without re-parsing. Its findings lose `hostname` and `source_url`; the findings themselves, and the host as the INFRASTRUCTURE finding's (masked) match, are unaffected.
+
 ### Requirement: hardcoded-secret-detection
 
 The system SHALL detect a HIGH keyword with a value having entropy >= 4.0 at confidence 0.80.

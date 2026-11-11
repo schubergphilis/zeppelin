@@ -107,6 +107,14 @@ class ScannerPlugin(Protocol):
             settings screen. Checked via ``getattr`` on the class.
             Plugins without it show only an enable/disable toggle.
             All plugins should implement this — see CLAUDE.md.
+        public_metadata_keys: frozenset[str]
+            The ``Finding.metadata`` keys this plugin allows reports to print.
+            Defaults to empty if absent: every value the plugin stores in
+            ``metadata`` is then replaced by ``[redacted]`` in every output.
+            List a key only when its value can never be, or contain, a
+            credential or personal data taken from the scanned content — a
+            flag, a score, a classification, a host name. Never the raw match
+            or the text around it. See ``zeppelin.redaction``.
     """
 
     name: str  # Unique plugin identifier (e.g., "regex_pii", "gitleaks")
@@ -238,6 +246,18 @@ class PluginRegistry:
         if schema_fn is None:
             return []
         return schema_fn()
+
+    def public_metadata_keys(self, name: str) -> frozenset[str]:
+        """Metadata keys a plugin declares safe to print in reports.
+
+        Returns an empty set for an unregistered plugin and for a plugin that
+        declares nothing, so the default is that no plugin-supplied metadata
+        value reaches an output. See ``zeppelin.redaction.public_metadata``.
+        """
+        entry = self._plugins.get(name)
+        if entry is None:
+            return frozenset()
+        return frozenset(getattr(entry[0], "public_metadata_keys", ()))
 
     def is_default_enabled(self, name: str) -> bool:
         """Check if a plugin is default-enabled."""

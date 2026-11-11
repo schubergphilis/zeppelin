@@ -159,6 +159,12 @@ class GitleaksPlugin:
     version = "0.2.1"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
+    # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
+    # the entropy number, and gitleaks' own fingerprint (path, rule and line —
+    # it does not contain the secret).
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
+        {"entropy", "fingerprint", "gitleaks_rule"}
+    )
 
     def __init__(self) -> None:
         self._binary: str = "gitleaks"
@@ -457,5 +463,13 @@ class GitleaksPlugin:
                 },
             )
         except Exception:
-            logger.warning("Failed to convert gitleaks finding: %r", item)
+            # Never log the item itself: it holds the secret ("Secret") and the
+            # full matched line ("Match"). Rule and location are enough to find it.
+            described = item if isinstance(item, dict) else {}
+            logger.warning(
+                "Failed to convert gitleaks finding: rule=%s file=%s line=%s",
+                described.get("RuleID", "?"),
+                described.get("File", "?"),
+                described.get("StartLine", "?"),
+            )
             return None

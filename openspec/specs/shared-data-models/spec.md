@@ -170,6 +170,73 @@ When N is zero, the entire match SHALL be asterisks.
 - WHEN redacted_match is called with visible_chars=4
 - THEN the result is "abcd*" (first 4 visible, one asterisk)
 
+### Requirement: finding-report-projection
+
+A Finding carries three pieces of plugin-supplied text: `match`, `description` and `metadata`. `match` is printed only in its redacted form (see `redacted-match-display`). The system SHALL provide a report projection for the other two, and every surface that prints a finding SHALL print the projection, never the raw field. `Finding.metadata` itself SHALL be left unchanged by the projection: the pipeline reads flags from it and the scan cache stores it.
+
+The metadata projection SHALL be default-deny:
+
+- A metadata key SHALL be printed with its value only when the key is declared public, either by the plugin that produced the finding (see `shared-plugin-system` / `plugin-public-metadata-keys`) or by the pipeline for the keys the pipeline itself writes during context adjustment (`boost_reason`, `co_occurrence_applied`, `confidence_boost`, `confidence_lowered`, `file_type`, `file_type_adjustment`, `file_type_context`, `lowering_reason`, `pii_dataset`, `test_context`).
+- The value of any other key SHALL be replaced by the literal string `[redacted]`, whatever its type. The key SHALL remain present so the omission is visible.
+- A finding whose plugin is not registered, or declares no public keys, SHALL expose pipeline keys only.
+
+The value of a declared key, and the description, SHALL additionally be scrubbed before printing:
+
+- every occurrence of the finding's own raw match SHALL be replaced by the redacted match, for a match of any length and a finding of any category;
+- in every URL-shaped token (`scheme://...`), the userinfo — everything between `://` and the last `@` of the token — and everything from the first `?` or `#` SHALL be replaced by `***`.
+
+Scrubbing SHALL recurse into lists and mappings (including mapping keys). Booleans, numbers and null under a declared key SHALL be emitted unchanged. A value that is not a JSON scalar or container SHALL be converted to text and scrubbed as a string.
+
+The projection exists because a value derived from the raw match — the connection URL a host was parsed from, for instance — printed next to a masked match defeats the masking. Declaring a key public states what a plugin intends to store there; the scrub covers the two ways that intent is most easily broken (copying the match, keeping a credentialed URL). It is not a general secret detector: a declared key holding a credential that is neither the finding's own match nor in a URL credential position is printed, which is why the set of declared keys is small and reviewed.
+
+#### Scenario: undeclared key is withheld
+
+- GIVEN a finding from a plugin that declares no public metadata keys, with metadata {"raw_line": "PASSWORD=An0therSyntheticPw9"}
+- WHEN the metadata projection is built
+- THEN the result is {"raw_line": "[redacted]"}
+
+#### Scenario: declared key holding the raw match is masked
+
+- GIVEN a finding with match "Zq8SyntheticPw3x" whose plugin declares the key "note" public, with metadata {"note": "Zq8SyntheticPw3x"}
+- WHEN the metadata projection is built
+- THEN the result is {"note": "Zq8S************"}
+
+#### Scenario: credentialed URL under a declared key is scrubbed
+
+- GIVEN an INFRASTRUCTURE finding with match "db-01.corp.exampleco.internal" and a declared key holding "postgres://svc_app:Zq8SyntheticPw3x@db-02.corp.exampleco.internal/app?sslmode=require"
+- WHEN the metadata projection is built
+- THEN the value is "postgres://***@db-02.corp.exampleco.internal/app?***"
+
+#### Scenario: password containing reserved characters leaves no fragment
+
+- GIVEN a declared key holding "mongodb://svc_app:Zq8Synth@etic/Pw3x@mongo-01.corp.exampleco.internal:27017/app"
+- WHEN the metadata projection is built
+- THEN the value is "mongodb://***@mongo-01.corp.exampleco.internal:27017/app"
+
+#### Scenario: pipeline keys are public for every plugin
+
+- GIVEN a finding from an unregistered plugin with metadata {"test_context": true, "confidence_boost": 0.24, "internal": "x"}
+- WHEN the metadata projection is built
+- THEN the result is {"test_context": true, "confidence_boost": 0.24, "internal": "[redacted]"}
+
+#### Scenario: description embedding the match is masked
+
+- GIVEN a finding with match "Zq8SyntheticPw3x" and description "Found password Zq8SyntheticPw3x in config"
+- WHEN the description projection is built
+- THEN the result is "Found password Zq8S************ in config"
+
+#### Scenario: nested values are scrubbed
+
+- GIVEN a declared key holding {"values": ["Zq8SyntheticPw3x", 3, true]} on a finding with match "Zq8SyntheticPw3x"
+- WHEN the metadata projection is built
+- THEN the value is {"values": ["Zq8S************", 3, true]}
+
+#### Scenario: the finding's own metadata is not modified
+
+- GIVEN a finding with metadata {"raw": "Zq8SyntheticPw3x"}
+- WHEN the metadata projection is built
+- THEN Finding.metadata still equals {"raw": "Zq8SyntheticPw3x"}
+
 ### Requirement: finding-required-fields
 
 The system SHALL require the following fields at construction (no default value): `rule_id: str`, `category: Category`, `severity: Severity`, `confidence: float`, `file_path: str`.

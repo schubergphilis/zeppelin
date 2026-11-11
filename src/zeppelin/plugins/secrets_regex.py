@@ -345,6 +345,23 @@ _URI_SCHEME_PATTERN = "|".join(_URI_SCHEMES)
 # ---------------------------------------------------------------------------
 
 
+def _credential_free_url(parsed: urllib.parse.ParseResult, hostname: str) -> str:
+    """Return ``scheme://host[:port]``, the credential-free form of a URL.
+
+    This is the only part of a connection URL that is safe to keep in finding
+    metadata. Rebuilt from the parsed components instead of cut out of the
+    original string: the userinfo, the path and the query string can each carry
+    the password (``?password=...``, or a path that is really the tail of a
+    password containing an unencoded ``/``), so none of them is copied.
+    """
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return f"{parsed.scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
 def _emit_connection_string(
     match: re.Match[str],
     full_text: str,
@@ -354,6 +371,9 @@ def _emit_connection_string(
 
     Returns a list of Finding-kwargs dicts.  Each dict will be merged
     with ``file_path``, ``line_number``, and ``plugin`` by the caller.
+
+    Metadata never carries the matched URL or any part of its credentials:
+    it is printed in reports, where the match itself is masked.
     """
     url = match.group(0)
     findings: list[dict[str, Any]] = []
@@ -375,6 +395,12 @@ def _emit_connection_string(
 
     host_class = classify_host(hostname) if hostname else HostClass.UNKNOWN
     is_local = host_class == HostClass.LOCALHOST
+
+    # An "@" after the authority means the userinfo/host split is ambiguous: a
+    # password with an unencoded "@" and "/" makes urlparse take a fragment of
+    # the password for the host. Detection is unchanged, but that "host" must
+    # not be copied into metadata, where it would be printed unmasked.
+    host_is_reliable = "@" not in parsed.path
 
     # --- SECRET finding for password ---
     if password:
@@ -403,7 +429,7 @@ def _emit_connection_string(
                     "description": "Database/service connection string with embedded password",
                     "metadata": {
                         "scheme": parsed.scheme,
-                        "hostname": hostname,
+                        **({"hostname": hostname} if host_is_reliable else {}),
                         "host_class": str(host_class),
                     },
                 }
@@ -423,7 +449,12 @@ def _emit_connection_string(
                 "metadata": {
                     "scheme": parsed.scheme,
                     "host_class": str(host_class),
-                    "source_url": url,
+                    # Credentials, path and query stripped — never the match.
+                    **(
+                        {"source_url": _credential_free_url(parsed, hostname)}
+                        if host_is_reliable
+                        else {}
+                    ),
                 },
             }
         )
@@ -525,7 +556,10 @@ def _emit_odbc_connection_string(
                 "description": f"Host in ODBC connection string ({host_class})",
                 "metadata": {
                     "host_class": str(host_class),
-                    "source_connection_string": raw,
+                    # The server part only. The other key-value pairs are not
+                    # copied: besides Password/Pwd, keys such as AccountKey or
+                    # SharedAccessKey carry credentials too.
+                    "source_connection_string": f"Server={hostname}",
                 },
             }
         )
@@ -1061,8 +1095,30 @@ class SecretsRegexPlugin:
     """
 
     name = "secrets_regex"
-    version = "0.1.7"
+    # 0.1.8: connection-string metadata no longer stores the matched URL /
+    # connection string (``source_url``, ``source_connection_string``). Bumped
+    # so cached findings that still carry the raw value are not replayed.
+    version = "0.1.8"
     categories: ClassVar[list[Category]] = [Category.SECRET]
+    # Values printed in reports (see zeppelin.redaction). Connection strings:
+    # scheme, host and host class, and the credential-free source. JWT: the
+    # header's ``alg`` / ``typ`` and structural facts about the payload —
+    # never a claim value, never the token.
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
+        {
+            "alg",
+            "claim_count",
+            "has_exp",
+            "has_iss",
+            "has_sub",
+            "host_class",
+            "hostname",
+            "scheme",
+            "source_connection_string",
+            "source_url",
+            "typ",
+        }
+    )
 
     def __init__(self) -> None:
         self._detectors = _build_detectors()
