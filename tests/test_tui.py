@@ -9781,8 +9781,10 @@ class TestSaveWritesRepoLayerOnly:
         assert _read_repo_toml(repo) == {"exclude_paths": ["build/**"]}
 
 
-def _cli_session(repo: Path, org: Path | None, steps) -> list[tuple[str, str]]:
-    """Run `zeppelin interactive <repo> [--org-config <org>]` with keys from *steps*.
+def _cli_session(
+    repo: Path, org: Path | None, steps, extra_args: tuple[str, ...] = ()
+) -> list[tuple[str, str]]:
+    """Run `zeppelin interactive <repo> [--org-config <org>] [extra_args]` with keys from *steps*.
 
     ``ZeppelinApp.run`` is replaced by a headless Pilot session, so the app is
     built by the real CLI path (``_launch_tui``). *steps* is
@@ -9810,6 +9812,7 @@ def _cli_session(repo: Path, org: Path | None, steps) -> list[tuple[str, str]]:
     args = ["interactive", str(repo)]
     if org is not None:
         args += ["--org-config", str(org)]
+    args += list(extra_args)
     with patch.object(ZeppelinApp, "run", _drive):
         result = CliRunner().invoke(main, args)
     assert result.exit_code == 0, result.output
@@ -10306,3 +10309,357 @@ class TestRepoLayerSerialiser:
             "thresholds": {"unknown_knob": 1},
             "plugins": {"third_party": {"x": 1}},
         }
+
+
+# ---------------------------------------------------------------------------
+# Command-line plugin flags are session overrides, never saved
+# ---------------------------------------------------------------------------
+
+
+def _tomli_w_text(doc: dict) -> str:
+    """*doc* as the settings screen serialises it, so an unchanged save is byte-identical."""
+    import tomli_w
+
+    return tomli_w.dumps(doc)
+
+
+async def _open_plugins_list(pilot, app) -> None:
+    """From the main menu: 3 opens Settings, arrow down to "Plugins", Enter, Tab."""
+    from textual.widgets import Tree
+
+    from zeppelin.tui.settings import _PLUGINS_NODE_ID, SettingsScreen
+
+    await pilot.press("3")
+    await pilot.pause()
+    assert isinstance(app.screen, SettingsScreen)
+    tree = app.screen.query_one("#settings-nav-tree", Tree)
+    for _ in range(10):
+        if tree.cursor_node is not None and tree.cursor_node.data == _PLUGINS_NODE_ID:
+            break
+        await pilot.press("down")
+    else:
+        raise AssertionError("Plugins node not reached in the nav tree")
+    await pilot.press("enter")
+    await pilot.pause()
+    await pilot.press("tab")
+    await pilot.pause()
+
+
+async def _toggle_in_plugins_list(pilot, app, plugin_name: str) -> None:
+    """With the plugins list focused: arrow to *plugin_name*, press Enter."""
+    from textual.widgets import ListView
+
+    lv = app.screen.query_one("#settings-panel ListView", ListView)
+    for _ in range(40):
+        child = lv.highlighted_child
+        if child is not None and child.name == f"pt::{plugin_name}":
+            break
+        await pilot.press("down")
+    else:
+        raise AssertionError(f"pt::{plugin_name} not reached in the plugins list")
+    await pilot.press("enter")
+    await pilot.pause()
+
+
+def _plugins_list_lines(app) -> dict[str, str]:
+    """Plugin name -> rendered text of its row in the plugins list panel."""
+    from textual.widgets import Label, ListItem
+
+    rows: dict[str, str] = {}
+    for item in app.screen.query("#settings-panel ListItem").results(ListItem):
+        if item.name and item.name.startswith("pt::"):
+            rows[item.name.removeprefix("pt::")] = str(item.query_one(Label).render())
+    return rows
+
+
+async def _scan_from_menu(pilot, app) -> None:
+    """From the main menu: 1 starts a scan; wait for the results screen."""
+    from zeppelin.tui.screens import MainMenuScreen, ResultsScreen
+
+    assert isinstance(app.screen, MainMenuScreen)
+    app.last_scan_result = None
+    await pilot.press("1")
+    for _ in range(300):
+        await pilot.pause(0.1)
+        if isinstance(app.screen, ResultsScreen) and app.last_scan_result is not None:
+            return
+    raise AssertionError(f"scan did not finish; screen is {type(app.screen).__name__}")
+
+
+_FLAG_REPO_DOC = {"exclude_paths": ["build/**"]}
+
+_FLAG_CASES = [
+    pytest.param(("--disable-plugin", "gitleaks"), id="disable-gitleaks"),
+    pytest.param(
+        ("--disable-plugin", "presidio_pii", "--disable-plugin", "gitleaks"),
+        id="disable-presidio-and-gitleaks",
+    ),
+    pytest.param(("--enable-plugin", "test_plugin"), id="enable-opt-in"),
+    pytest.param(
+        ("--enable-plugin", "test_plugin", "--disable-plugin", "regex_pii"),
+        id="enable-and-disable",
+    ),
+]
+
+
+class TestCommandLinePluginFlagsAreNotSaved:
+    """`--enable-plugin` / `--disable-plugin` apply to the session only.
+
+    They are the command-line layer, above the repository file the settings
+    screen edits. A save must never write them into `.zeppelin.toml`, while
+    scans run from the TUI in that session keep honouring them.
+    """
+
+    @pytest.mark.parametrize("flags", _FLAG_CASES)
+    @pytest.mark.parametrize("with_org", [False, True], ids=["no-org", "org"])
+    def test_untouched_save_leaves_repo_file_byte_identical(self, tmp_path, flags, with_org):
+        """Keys 3, s: the repo file is unchanged and a restart without flags runs the defaults."""
+        from zeppelin.config import load_config
+        from zeppelin.plugins.base import registry
+
+        text = _tomli_w_text(_FLAG_REPO_DOC)
+        if with_org:
+            repo, org = _write_layers(tmp_path, text)
+        else:
+            repo, org = tmp_path / "repo", None
+            repo.mkdir()
+            (repo / ".zeppelin.toml").write_text(text, encoding="utf-8")
+
+        async def _steps(pilot, app):
+            await pilot.press("3")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+
+        notes = _cli_session(repo, org, _steps, flags)
+        assert ("information", "Saved to .zeppelin.toml") in notes
+        assert (repo / ".zeppelin.toml").read_text(encoding="utf-8") == text
+        # A later session without flags runs what the layers say, nothing more.
+        reloaded = load_config(repo, org_config_dir=org)
+        if with_org:
+            assert reloaded.plugins_enabled == _org_enabled_plugins()
+        else:
+            assert reloaded.plugins_enabled is None
+            assert set(registry.default_names) >= {"gitleaks", "presidio_pii", "regex_pii"}
+        assert reloaded.plugins_disabled_via_cli == []
+
+    @pytest.mark.parametrize("flags", _FLAG_CASES)
+    def test_untouched_save_keeps_explicit_repo_plugin_list(self, tmp_path, flags):
+        """A repo file that sets `plugins.enabled` keeps exactly its own list.
+
+        The screen's value is compared with the file's value, not with the
+        flag-modified value, so the untouched list is not rewritten.
+        """
+        from zeppelin.plugins.base import discover_plugins, registry
+
+        discover_plugins()
+        enabled = sorted(n for n in registry.default_names if n != "infrastructure")
+        text = _tomli_w_text({"exclude_paths": ["build/**"], "plugins": {"enabled": enabled}})
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(text, encoding="utf-8")
+
+        async def _steps(pilot, app):
+            await pilot.press("3")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+
+        _cli_session(repo, None, _steps, flags)
+        assert (repo / ".zeppelin.toml").read_text(encoding="utf-8") == text
+
+    def test_untouched_save_does_not_create_a_repo_file_section(self, tmp_path):
+        """No repo file: an untouched save writes no `[plugins]` table."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        async def _steps(pilot, app):
+            await pilot.press("3")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+
+        _cli_session(repo, None, _steps, ("--disable-plugin", "gitleaks"))
+        assert "plugins" not in _read_repo_toml(repo)
+
+    @pytest.mark.parametrize("with_org", [False, True], ids=["no-org", "org"])
+    def test_session_scan_after_save_still_honours_flags(self, tmp_path, with_org):
+        """Keys 3, s, Esc, 1: the scan run after the save still applies the flags."""
+        text = _tomli_w_text(_FLAG_REPO_DOC)
+        if with_org:
+            repo, org = _write_layers(tmp_path, text)
+        else:
+            repo, org = tmp_path / "repo", None
+            repo.mkdir()
+            (repo / ".zeppelin.toml").write_text(text, encoding="utf-8")
+        (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await pilot.press("3")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+            await _scan_from_menu(pilot, app)
+            seen["result"] = app.last_scan_result
+
+        _cli_session(
+            repo,
+            org,
+            _steps,
+            ("--disable-plugin", "presidio_pii", "--disable-plugin", "regex_pii"),
+        )
+        result = seen["result"]
+        assert "presidio_pii" not in result.plugins_ran
+        assert "regex_pii" not in result.plugins_ran
+        assert "secrets_regex" in result.plugins_ran
+        skipped = {s.name: s.reason for s in result.plugins_skipped}
+        assert skipped["presidio_pii"] == "cli_flag"
+        assert skipped["regex_pii"] == "cli_flag"
+        assert (repo / ".zeppelin.toml").read_text(encoding="utf-8") == text
+
+    def test_editing_plugins_saves_only_the_edit_and_flags_keep_winning(self, tmp_path):
+        """Flag disables gitleaks; the user disables regex_pii in the screen and saves.
+
+        Saved: the repository's own choice (regex_pii off, gitleaks still on).
+        Session: the flag stays on top of the saved value (both off).
+        """
+        from zeppelin.config import load_config
+        from zeppelin.plugins.base import registry
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(_tomli_w_text(_FLAG_REPO_DOC), encoding="utf-8")
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _open_plugins_list(pilot, app)
+            await _toggle_in_plugins_list(pilot, app, "regex_pii")
+            await pilot.press("s")
+            await pilot.pause()
+            seen["effective"] = list(app.config.plugins_enabled)
+            seen["via_cli"] = list(app.config.plugins_disabled_via_cli)
+            seen["rows"] = _plugins_list_lines(app)
+
+        _cli_session(repo, None, _steps, ("--disable-plugin", "gitleaks"))
+        expected_saved = sorted(n for n in registry.default_names if n != "regex_pii")
+        assert "gitleaks" in expected_saved
+        assert _read_repo_toml(repo) == {
+            "exclude_paths": ["build/**"],
+            "plugins": {"enabled": expected_saved},
+        }
+        assert load_config(repo).plugins_enabled == expected_saved
+        assert set(seen["effective"]) == set(expected_saved) - {"gitleaks"}
+        assert seen["via_cli"] == ["gitleaks"]
+        # After the save the screen still marks gitleaks as a session override.
+        assert "--disable-plugin" in seen["rows"]["gitleaks"]
+        assert "--disable-plugin" not in seen["rows"]["regex_pii"]
+
+    def test_disabling_the_flagged_plugin_in_the_screen_is_saved(self, tmp_path):
+        """Flag disables gitleaks; the user also switches gitleaks off in the screen.
+
+        That is an explicit repository choice, so it is saved; in the session
+        gitleaks is off either way, now by configuration rather than by the flag.
+        """
+        from zeppelin.plugins.base import registry
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _open_plugins_list(pilot, app)
+            await _toggle_in_plugins_list(pilot, app, "gitleaks")
+            await pilot.press("s")
+            await pilot.pause()
+            seen["effective"] = list(app.config.plugins_enabled)
+            seen["via_cli"] = list(app.config.plugins_disabled_via_cli)
+
+        _cli_session(repo, None, _steps, ("--disable-plugin", "gitleaks"))
+        expected = sorted(n for n in registry.default_names if n != "gitleaks")
+        assert _read_repo_toml(repo) == {"plugins": {"enabled": expected}}
+        assert set(seen["effective"]) == set(expected)
+        assert seen["via_cli"] == []
+
+    def test_enabling_the_flagged_plugin_in_the_screen_is_saved(self, tmp_path):
+        """Flag enables the opt-in test_plugin; the user also enables it in the screen."""
+        from zeppelin.plugins.base import registry
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        async def _steps(pilot, app):
+            await _open_plugins_list(pilot, app)
+            await _toggle_in_plugins_list(pilot, app, "test_plugin")
+            await pilot.press("s")
+            await pilot.pause()
+
+        _cli_session(repo, None, _steps, ("--enable-plugin", "test_plugin"))
+        assert _read_repo_toml(repo) == {
+            "plugins": {"enabled": sorted([*registry.default_names, "test_plugin"])}
+        }
+
+    def test_plugins_list_marks_session_overrides(self, tmp_path):
+        """The plugins list shows the saved state and marks what a flag changes this session."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _open_plugins_list(pilot, app)
+            seen["rows"] = _plugins_list_lines(app)
+
+        _cli_session(
+            repo,
+            None,
+            _steps,
+            ("--disable-plugin", "gitleaks", "--enable-plugin", "test_plugin"),
+        )
+        rows = seen["rows"]
+        # The toggle shows what the saved file does; the marker shows the session.
+        assert "gitleaks: enabled" in rows["gitleaks"]
+        assert "disabled this session by --disable-plugin" in rows["gitleaks"]
+        assert "test_plugin: disabled" in rows["test_plugin"]
+        assert "enabled this session by --enable-plugin" in rows["test_plugin"]
+        assert "this session" not in rows["regex_pii"]
+
+    def test_flag_without_effect_is_not_marked(self, tmp_path):
+        """`--disable-plugin` for a plugin the repo already disables changes nothing; no marker."""
+        from zeppelin.plugins.base import discover_plugins, registry
+
+        discover_plugins()
+        enabled = sorted(n for n in registry.default_names if n != "gitleaks")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(
+            _tomli_w_text({"plugins": {"enabled": enabled}}), encoding="utf-8"
+        )
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _open_plugins_list(pilot, app)
+            seen["rows"] = _plugins_list_lines(app)
+
+        _cli_session(repo, None, _steps, ("--disable-plugin", "gitleaks"))
+        assert "gitleaks: disabled" in seen["rows"]["gitleaks"]
+        assert "this session" not in seen["rows"]["gitleaks"]
+
+    def test_plugin_panel_marks_session_override(self, tmp_path):
+        """The per-plugin panel's Enabled row carries the same session marker."""
+        from textual.widgets import Label, ListItem
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _open_plugin_panel(pilot, app, "gitleaks")
+            for item in app.screen.query("#settings-panel ListItem").results(ListItem):
+                if item.name == "pp-enable::gitleaks":
+                    seen["row"] = str(item.query_one(Label).render())
+
+        _cli_session(repo, None, _steps, ("--disable-plugin", "gitleaks"))
+        assert "Enabled: enabled" in seen["row"]
+        assert "disabled this session by --disable-plugin" in seen["row"]

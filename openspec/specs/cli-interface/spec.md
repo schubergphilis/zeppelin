@@ -274,6 +274,8 @@ The `ui` command SHALL also accept `--enable-plugin` and `--disable-plugin` opti
 
 When both are specified, enables are applied before disables.
 
+The flags SHALL apply to the invocation they were given for only. For `ui` and `interactive` they apply to the scans of that TUI session and SHALL NOT be written to the repository `.zeppelin.toml` when the settings screen saves (see the cli-tui-shell requirement settings-command-line-overrides-not-saved).
+
 #### Scenario: enable a non-default plugin
 
 - GIVEN a plugin `test_plugin` that is disabled by default
@@ -309,6 +311,7 @@ When both are specified, enables are applied before disables.
 - GIVEN a plugin `regex_pii` that is enabled by default
 - WHEN the user runs `zeppelin ui --disable-plugin regex_pii`
 - THEN `regex_pii` is removed from the active plugin set for the TUI session
+- AND saving in the settings screen does not write the flag to the repository `.zeppelin.toml`
 
 #### Scenario: ui command enable and disable together
 

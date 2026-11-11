@@ -392,13 +392,26 @@ When the user changes a value back to its inherited value, it is removed from th
 
 Saving is idempotent: reloading with the same org layer gives the same effective configuration, and saving again without changes leaves the file byte-for-byte unchanged.
 
+### 4.6 Command-line overrides are never saved
+
+`--enable-plugin` / `--disable-plugin` on `zeppelin interactive` / `zeppelin ui` are the command-line layer, above the repository file. They are the only options of those commands that change configuration (`PATH` selects the repository layer, `--org-config` adds the org layer, which section 4.5 already keeps out of the file). The CLI wraps them in a `CommandLineOverrides` object (`zeppelin.config`) and hands it to `ZeppelinApp` instead of applying it to the loaded configuration. The app keeps two configurations:
+
+- `file_config` — defaults, org and repository layers, without command-line overrides. The settings screen opens on this one, edits it and saves it, so the section 4.5 rules compare the file's values with file-derived values and a flag can never be written.
+- `config` — the effective configuration, `CommandLineOverrides.applied(file_config)` (a copy). Every scan, rescan and allow-list operation uses this one.
+
+After a save the screen calls `app.set_file_config(...)`, which re-derives `config`, so the flags stay in force on top of the saved values for the rest of the session. A future command-line option of the interactive commands that changes configuration belongs in `CommandLineOverrides`; applying it to the loaded configuration in place would make it saveable again.
+
+What the user sees: the plugin toggles show the file-derived state, which is what the saved file does. A plugin whose state in the session differs because of a flag carries a marker, `(disabled this session by --disable-plugin; not saved)` or `(enabled this session by --enable-plugin; not saved)`, on the plugins list and on the plugin's own "Enabled" row; the plugins list also names the session's plugin flags. A flag that changes nothing (disabling a plugin the configuration already disables) is not marked.
+
+Editing the plugin selection while a flag is in effect: the save writes the user's selection, computed from the file-derived state without the flags; the session keeps applying the flags on top of it (a flag-disabled plugin stays off even when switched on in the screen). Switching off a plugin a flag also switches off is an explicit repository choice and is saved; from then on it is off by configuration, and the scanner reports it as skipped by configuration rather than by the flag.
+
 ---
 
 ## 5. In-memory Config Model
 
-The settings screen operates on the `ZeppelinConfig` instance that was loaded at startup (passed through the `App` to the screen). Changes update this instance in memory. On save, the instance is serialized to TOML.
+The settings screen operates on a copy of the file-derived `ZeppelinConfig` loaded at startup (`app.file_config`, without command-line overrides; see section 4.6). Changes update this copy in memory. On save, its repository-layer values are serialized to TOML and it replaces `app.file_config`, from which the app re-derives the effective `app.config` with the command-line overrides applied.
 
-This means if the user edits settings and then re-scans (without restarting), the new settings take effect immediately. The config instance is shared across screens.
+This means if the user saves settings and then re-scans (without restarting), the new settings take effect immediately. The effective config instance is shared across screens.
 
 For plugin enable/disable specifically: the `plugins_enabled` field on `ZeppelinConfig` is `None` (meaning "use defaults") or an explicit list. The settings screen resolves this:
 

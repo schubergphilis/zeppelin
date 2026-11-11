@@ -1330,12 +1330,23 @@ class TestUiPluginControl:
     Bound to: openspec/specs/cli-interface/spec.md (Requirement: plugin-control)
     """
 
+    @staticmethod
+    def _effective(config, cli_overrides):
+        """The session config the app derives; the file config must stay flag-free.
+
+        ``_launch_tui`` hands the flags to the app separately (they must never
+        reach the configuration the settings screen saves), so the passed
+        *config* carries no trace of them.
+        """
+        assert config.plugins_disabled_via_cli == []
+        return cli_overrides.applied(config)
+
     def _capture_tui_config(self, runner, tmp_path, args):
-        """Invoke ui command with args and return the ZeppelinConfig passed to ZeppelinApp."""
+        """Invoke ui command with args and return the effective session config of ZeppelinApp."""
         captured = []
 
-        def capturing_app(scan_path, config, org_config_dir=None):
-            captured.append(config)
+        def capturing_app(scan_path, config, org_config_dir=None, cli_overrides=None):
+            captured.append(self._effective(config, cli_overrides))
             # Mock the app to avoid actually launching TUI
             from unittest.mock import MagicMock
 
@@ -1378,8 +1389,8 @@ class TestUiPluginControl:
         """3.3 Add test for `interactive` command with plugin flags"""
         (tmp_path / "f.py").write_text("code")
 
-        def capturing_app(scan_path, config, org_config_dir=None):
-            captured.append(config)
+        def capturing_app(scan_path, config, org_config_dir=None, cli_overrides=None):
+            captured.append(self._effective(config, cli_overrides))
             from unittest.mock import MagicMock
 
             app = MagicMock()

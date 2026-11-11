@@ -1008,6 +1008,8 @@ The settings screen edits the merged configuration, but saving writes only the r
 
 Keys the screen does not manage (`[tui]`, the `false_positive_hints` shorthand, unknown keys) are carried over unchanged. If the existing repo file cannot be read or parsed at save time, nothing is written. The new content is serialised before the file is touched and replaces it atomically (temporary file next to the real file, then rename). A symlinked file is updated through the link, a read-only file is refused, and a hard-linked file is written in place so all its names stay in sync. As a result, an org change keeps reaching a repository after a TUI save, and saving the same state twice leaves the file unchanged.
 
+Command-line flags are never saved. The interactive commands pass `--enable-plugin` / `--disable-plugin` to the app as a `CommandLineOverrides` object instead of applying them to the loaded configuration. The app keeps the file-derived configuration (`file_config`, what the settings screen edits and saves) apart from the effective one (`config`, `file_config` with the overrides applied to a copy, what scans use), and re-derives the effective one after each save, so the flags keep applying for the session. The screen marks plugins a flag switches for the session. A new configuration-changing command-line option of the interactive commands belongs in `CommandLineOverrides`, so it stays out of the saved file by construction.
+
 ### What's Configurable
 
 | Setting | Scope | Example |
