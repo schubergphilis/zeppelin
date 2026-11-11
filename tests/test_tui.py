@@ -10663,3 +10663,66 @@ class TestCommandLinePluginFlagsAreNotSaved:
         _cli_session(repo, None, _steps, ("--disable-plugin", "gitleaks"))
         assert "Enabled: enabled" in seen["row"]
         assert "disabled this session by --disable-plugin" in seen["row"]
+
+
+class TestCommandLinePluginFlagsApplyToSession:
+    """The flags reach the session's scans from the start, not only after a save."""
+
+    _FLAGS = ("--disable-plugin", "gitleaks", "--enable-plugin", "test_plugin")
+
+    def test_first_scan_honours_flags(self, tmp_path):
+        """Key 1 straight from the menu: gitleaks is skipped by the flag, test_plugin runs."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _scan_from_menu(pilot, app)
+            seen["result"] = app.last_scan_result
+
+        _cli_session(repo, None, _steps, self._FLAGS)
+        result = seen["result"]
+        assert "gitleaks" not in result.plugins_ran
+        assert "test_plugin" in result.plugins_ran
+        assert "secrets_regex" in result.plugins_ran
+        assert [(s.name, s.reason) for s in result.plugins_skipped] == [("gitleaks", "cli_flag")]
+        assert not (repo / ".zeppelin.toml").exists()
+
+    def test_plugins_list_names_session_flags(self, tmp_path):
+        """The plugins list carries the "Command-line flags for this session" line."""
+        from textual.widgets import Static
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _open_plugins_list(pilot, app)
+            seen["text"] = " ".join(
+                str(w.render()) for w in app.screen.query("#settings-panel Static").results(Static)
+            )
+
+        _cli_session(repo, None, _steps, self._FLAGS)
+        text = " ".join(seen["text"].split())
+        assert (
+            "Command-line flags for this session: --enable-plugin test_plugin, "
+            "--disable-plugin gitleaks." in text
+        )
+        assert "never saved" in text
+
+    def test_plugins_list_has_no_flags_line_without_flags(self, tmp_path):
+        from textual.widgets import Static
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        seen: dict = {}
+
+        async def _steps(pilot, app):
+            await _open_plugins_list(pilot, app)
+            seen["text"] = " ".join(
+                str(w.render()) for w in app.screen.query("#settings-panel Static").results(Static)
+            )
+
+        _cli_session(repo, None, _steps)
+        assert "Command-line flags" not in seen["text"]
