@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from zeppelin.allowlist import ALLOW_NOT_AN_ARRAY, entry_covers
+from zeppelin.allowlist import ALLOW_NOT_AN_ARRAY, entry_covers, entry_validity_error
 from zeppelin.models import Finding
 from zeppelin.pathutil import excludes_whole_tree
 
@@ -232,10 +232,13 @@ def _build_toml_escapes() -> dict[int, str]:
     # that must be escaped: quotation mark, backslash, and the control
     # characters other than tab (U+0000 to U+0008, U+000A to U+001F, U+007F)."
     # Tab is legal unescaped; it is escaped anyway so it stays visible in a
-    # review diff. Everything outside this table (including U+2028/U+2029
-    # and non-BMP characters) is legal literally and written as-is.
+    # review diff. U+0085, U+2028 and U+2029 are legal too, but editors and
+    # Python's str.splitlines() treat them as line breaks, so a raw one would
+    # split an entry in two for any line-oriented tool; they are escaped.
+    # Everything else (including non-BMP characters) is written as-is.
     table = {c: f"\\u{c:04X}" for c in [*range(0x20), 0x7F]}
     table |= {ord("\t"): "\\t", ord("\n"): "\\n", ord("\r"): "\\r"}
+    table |= {c: f"\\u{c:04X}" for c in (0x85, 0x2028, 0x2029)}
     table |= {ord('"'): '\\"', ord("\\"): "\\\\"}
     return table
 
@@ -319,7 +322,9 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
 def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
     """Return the ``(rule_id, match)`` pairs already present in *allow_file*.
 
-    Used to avoid appending an entry that is already there. A missing file
+    Used to avoid appending an entry that is already there. Only entries the
+    scanner would apply are returned (see :func:`entry_validity_error`); a
+    malformed entry does not make a finding "already covered". A missing file
     yields an empty set; an unreadable or unparseable one is logged and also
     yields an empty set, so the caller appends rather than fails.
     """
@@ -337,16 +342,41 @@ def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
     if not isinstance(allow_list, list):
         logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
         return set()
-    return {
-        (str(e.get("rule_id", "")), str(e.get("match", "")))
-        for e in allow_list
-        if isinstance(e, dict)
-    }
+    keys: set[tuple[str, str]] = set()
+    for e in allow_list:
+        # Count only entries the scanner would honour for this exact value:
+        # structurally valid (see entry_validity_error) with a string rule_id
+        # and match. A hand-written ``match = 123`` never covers a finding, so
+        # treating it as covered would leave the finding unbaselined.
+        if entry_validity_error(e) is not None:
+            continue
+        rule_id, match = e.get("rule_id", ""), e.get("match", "")
+        if isinstance(rule_id, str) and isinstance(match, str):
+            keys.add((rule_id, match))
+    return keys
 
 
 # ---------------------------------------------------------------------------
 # Line-level TOML surgery helpers
 # ---------------------------------------------------------------------------
+
+
+_TOML_LINE = re.compile(r"[^\n]*\n|[^\n]+\Z")
+
+
+def _toml_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Split *text* into lines the way TOML defines them: at LF (or CRLF) only.
+
+    ``str.splitlines()`` also breaks at U+000B, U+000C, U+001C-U+001E, U+0085,
+    U+2028 and U+2029. A value holding one of those raw would then straddle
+    two "lines", shifting every block index after it, so surgery would edit
+    or delete the wrong entry.
+    """
+    lines = _TOML_LINE.findall(text)
+    if keepends:
+        return lines
+    return [line.removesuffix("\n").removesuffix("\r") for line in lines]
+
 
 _ALLOW_HEADER = re.compile(r"^\s*\[\[allow\]\]\s*$")
 _REASON_LINE = re.compile(r'^(\s*reason\s*=\s*)".*"(.*)$')
@@ -510,7 +540,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
     replaces its ``reason = "..."`` line. If no reason line exists, one
     is inserted after the last known key in the block.
     """
-    lines = entry.source_file.read_text().splitlines(keepends=True)
+    lines = _toml_lines(entry.source_file.read_text(), keepends=True)
 
     bounds = _find_block_bounds(
         [ln.rstrip("\n\r") for ln in lines],
@@ -562,7 +592,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
 
 def _file_has_allow_entries(text: str) -> bool:
     """Return True if the text contains at least one ``[[allow]]`` header."""
-    return any(_ALLOW_HEADER.match(line) for line in text.splitlines())
+    return any(_ALLOW_HEADER.match(line) for line in _toml_lines(text))
 
 
 def remove_entry(entry: AllowEntry) -> bool:
@@ -572,7 +602,7 @@ def remove_entry(entry: AllowEntry) -> bool:
     (or had no remaining ``[[allow]]`` entries).
     """
     text = entry.source_file.read_text()
-    lines = text.splitlines(keepends=True)
+    lines = _toml_lines(text, keepends=True)
     plain_lines = [line.rstrip("\n\r") for line in lines]
 
     ranges = _removal_ranges(plain_lines, [entry.index_in_file])
@@ -602,7 +632,7 @@ def remove_entries_bulk(entries: list[AllowEntry]) -> list[Path]:
         if not source_file.exists():
             continue
 
-        lines = source_file.read_text().splitlines(keepends=True)
+        lines = _toml_lines(source_file.read_text(), keepends=True)
         plain_lines = [line.rstrip("\n\r") for line in lines]
         ranges = _removal_ranges(plain_lines, [e.index_in_file for e in file_entries])
 
@@ -749,7 +779,7 @@ def _apply_to_file(path: Path, entries: tuple[AllowEntry, ...]) -> FileOutcome:
         return FileOutcome(path, ApplyOutcome.SKIPPED, entries, mismatch)
 
     retained = _retained_raw_entries(text, entries)
-    lines = text.splitlines(keepends=True)
+    lines = _toml_lines(text, keepends=True)
     plain_lines = [line.rstrip("\n\r") for line in lines]
     ranges = _removal_ranges(plain_lines, [entry.index_in_file for entry in entries])
     remaining = _delete_ranges(lines, ranges)
@@ -832,7 +862,7 @@ def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None
 
     # Line surgery cuts [[allow]] blocks, so any other spelling of the array
     # would leave the entries in place while the write reported success.
-    headers = sum(1 for line in text.splitlines() if _ALLOW_HEADER.match(line))
+    headers = sum(1 for line in _toml_lines(text) if _ALLOW_HEADER.match(line))
     if headers != len(raw_entries):
         return "no longer writes its entries as [[allow]] blocks"
 

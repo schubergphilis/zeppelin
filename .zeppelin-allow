@@ -2417,3 +2417,9 @@ rule_id = 'person-name'
 match = 'Schuberg Philis'
 path = 'SECURITY.md'
 reason = 'Company name in the security policy, not a person'
+
+[[allow]]
+rule_id = "private-key"
+match = "-----BEGIN RSA PRIVATE KEY-----\",\n    _PEM_BODY,\n    _PEM_BODY,\n    _PEM_BODY,\n    \"-----END RSA PRIVATE KEY-----"
+reason = "Synthetic PEM private key in test fixture (base64 of the alphabet, not a real key)"
+path = "tests/"
