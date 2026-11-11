@@ -87,10 +87,15 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "chore(results): refresh from scheduled collection"
             # Same header actions/checkout would have persisted, scoped to
-            # this one command.
+            # this one command. It goes in through git's environment-based
+            # configuration rather than `git -c`, so the token never appears
+            # in a process argument list.
             AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" # zeppelin: allow(hardcoded-secret, reason="built at run time from the job token, no literal secret")
             echo "::add-mask::$AUTH"
-            git -c "http.${{ github.server_url }}/.extraheader=AUTHORIZATION: basic $AUTH" push
+            GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.${{ github.server_url }}/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH" \
+              git push
           else
             echo "No result changes to commit."
           fi

@@ -120,9 +120,12 @@ ALLOWED_PERSISTED_CREDENTIALS: frozenset[tuple[str, str, str]] = frozenset()
 
 def _is_checkout(step: dict[str, Any]) -> bool:
     uses = step.get("uses")
-    return isinstance(uses, str) and (
-        uses == "actions/checkout" or uses.startswith("actions/checkout@")
-    )
+    if not isinstance(uses, str):
+        return False
+    # GitHub resolves owner and repository names case-insensitively, so
+    # `Actions/Checkout@<sha>` is the same action.
+    action = uses.partition("@")[0].lower()
+    return action == "actions/checkout"
 
 
 def _disables_persisted_credentials(step: dict[str, Any]) -> bool:
@@ -183,17 +186,55 @@ def test_checkouts_do_not_persist_credentials(path: Path) -> None:
     assert not violations, "\n".join(violations)
 
 
-def test_allowed_persisted_credentials_name_existing_checkouts() -> None:
-    """A stale exemption would silently cover a future checkout with the same name."""
-    existing = {
-        (path.relative_to(REPO_ROOT).as_posix(), job_id, name)
-        for path in _checked_files()
-        for job_id, name, _ in checkout_steps(yaml.safe_load(path.read_text()) or {})
-    }
-    assert existing >= ALLOWED_PERSISTED_CREDENTIALS
-
-
 _CHECKOUT = "actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd"
+
+
+def stale_persisted_credential_entries(
+    allowed: frozenset[tuple[str, str, str]], documents: dict[str, dict[str, Any]]
+) -> set[tuple[str, str, str]]:
+    """Return allow-list entries that no longer match a checkout persisting credentials.
+
+    ``documents`` maps a repo-relative path to its parsed YAML. An entry is stale
+    when its checkout is gone or already sets ``persist-credentials: false``:
+    left in place, it would silently exempt that step if it regressed.
+    """
+    live = {
+        (rel_path, job_id, name)
+        for rel_path, document in documents.items()
+        for job_id, name, step in checkout_steps(document)
+        if not _disables_persisted_credentials(step)
+    }
+    return set(allowed) - live
+
+
+def test_allowed_persisted_credentials_are_not_stale() -> None:
+    documents = {
+        path.relative_to(REPO_ROOT).as_posix(): yaml.safe_load(path.read_text()) or {}
+        for path in _checked_files()
+    }
+    stale = stale_persisted_credential_entries(ALLOWED_PERSISTED_CREDENTIALS, documents)
+    assert not stale, f"remove stale ALLOWED_PERSISTED_CREDENTIALS entries: {sorted(stale)}"
+
+
+@pytest.mark.parametrize(
+    ("with_", "entry", "is_stale"),
+    [
+        pytest.param({}, ("ci.yml", "a", "Keep"), False, id="live-entry"),
+        pytest.param(
+            {"persist-credentials": False}, ("ci.yml", "a", "Keep"), True, id="checkout-fixed"
+        ),
+        pytest.param({}, ("ci.yml", "a", "Renamed"), True, id="checkout-gone"),
+        pytest.param({}, ("other.yml", "a", "Keep"), True, id="other-file"),
+    ],
+)
+def test_stale_persisted_credential_entries(
+    with_: dict[str, Any], entry: tuple[str, str, str], is_stale: bool
+) -> None:
+    documents = {
+        "ci.yml": {"jobs": {"a": {"steps": [{"name": "Keep", "uses": _CHECKOUT, "with": with_}]}}}
+    }
+    stale = stale_persisted_credential_entries(frozenset({entry}), documents)
+    assert (entry in stale) is is_stale
 
 
 @pytest.mark.parametrize(
@@ -265,6 +306,24 @@ def test_checkout_rule_accepts(document: dict[str, Any]) -> None:
             {"runs": {"using": "composite", "steps": [{"uses": "actions/checkout"}]}},
             "job 'runs'",
             id="composite-unpinned",
+        ),
+        pytest.param(
+            {
+                "jobs": {
+                    "a": {
+                        "steps": [
+                            {"uses": "Actions/Checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd"}
+                        ]
+                    }
+                }
+            },
+            "job 'a'",
+            id="mixed-case-owner-and-repo",
+        ),
+        pytest.param(
+            {"jobs": {"a": {"steps": [{"uses": "ACTIONS/CHECKOUT"}]}}},
+            "job 'a'",
+            id="upper-case-unpinned",
         ),
     ],
 )
