@@ -17,6 +17,11 @@ Design decisions, each of them load-bearing:
   out of the repository's own scan, so the corpus comes back partly accepted
   or not scanned at all. A lone directory argument frames on itself today;
   the copy keeps the result independent of how that frame is resolved.
+* **The corpus is the set of git-tracked files in that directory.** Only
+  those are copied and counted. Ignored files that a working tree collects
+  (a ``.zeppelin-cache.json`` from a hand scan, ``__pycache__``) are not part
+  of it; a file that is neither tracked nor ignored fails the test by name,
+  because it is probably a fixture that still needs ``git add``.
 * **Real detectors, never stubs.** The test is marked ``real_gitleaks`` so the
   autouse fixture in ``conftest.py`` cannot neutralise gitleaks. In CI a
   missing or wrongly versioned detector fails the test. On a contributor
@@ -36,7 +41,10 @@ Regenerate the expectation with::
     pytest tests/test_corpus_regression.py --update-corpus-expectation
 
 and review the diff. Regeneration is refused in CI and with detectors that do
-not match the pins. See ``tests/corpus/README.md``.
+not match the pins. The same command rewrites the generated "Expected
+findings" line of each per-file section in ``tests/corpus/README.md``, which
+a test keeps in step with the expectation; the notes around those lines are
+written by hand.
 """
 
 import importlib.metadata
@@ -55,9 +63,15 @@ import yaml
 from tests.corpus_paths import (
     CORPUS_DIR,
     CORPUS_ROOT,
+    CORPUS_ROOT_FILES,
     CORPUS_ROOT_RELATIVE,
     EXPECTATION,
     REPO_ROOT,
+    corpus_files,
+    corpus_root_files,
+    outside_the_dataset,
+    tracked_files,
+    untracked_files,
 )
 from zeppelin.config import find_project_root, load_config
 from zeppelin.models import Category, Finding, ScanResult, TrustLevel
@@ -65,6 +79,7 @@ from zeppelin.plugins.base import registry
 from zeppelin.scanner import Scanner
 
 SCAN_ACTION = REPO_ROOT / ".github" / "actions" / "scan" / "action.yml"
+README = CORPUS_ROOT / "README.md"
 
 SPACY_MODEL = "en_core_web_lg"
 UPDATE_OPTION = "--update-corpus-expectation"
@@ -401,6 +416,75 @@ def describe_difference(expected_text: str, actual_text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The generated lines in the corpus README
+# ---------------------------------------------------------------------------
+
+README_SECTION = "## Directory Contents"
+SUMMARY_PREFIX = "**Expected findings"
+
+
+def file_summaries(rows: Iterable[Row], files: Iterable[str]) -> dict[str, str]:
+    """For each corpus file, the one generated line its README section carries.
+
+    The line counts the findings per rule and names every state other than
+    plain "confirmed" (review, low, suppressed, allowed), so a reader of the
+    per-file notes sees what the expectation holds without opening it.
+    """
+    per_file: dict[str, dict[str, Counter[str]]] = {name: {} for name in files}
+    for row in rows:
+        state = "allowed" if row.allowed == "yes" else row.trust
+        per_file.setdefault(row.file, {}).setdefault(row.rule, Counter())[state] += 1
+
+    summaries = {}
+    for name, rules in per_file.items():
+        if not rules:
+            summaries[name] = f"{SUMMARY_PREFIX}:** none."
+            continue
+        parts = []
+        for rule, states in sorted(rules.items()):
+            count = sum(states.values())
+            unusual = sorted((state, n) for state, n in states.items() if state != "confirmed")
+            notable = ", ".join(f"{n} {state}" for state, n in unusual)
+            parts.append(f"{count} `{rule}`" + (f" ({notable})" if notable else ""))
+        total = sum(sum(states.values()) for states in rules.values())
+        summaries[name] = f"{SUMMARY_PREFIX} ({total}):** {', '.join(parts)}."
+    return summaries
+
+
+def readme_sections(text: str) -> dict[str, str | None]:
+    """The per-file sections of the README: corpus path -> its generated line."""
+    sections: dict[str, str | None] = {}
+    current: str | None = None
+    inside = False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            inside = line.strip() == README_SECTION
+            current = None
+        elif inside and line.startswith("### "):
+            current = line.removeprefix("### ").strip()
+            sections[current] = None
+        elif inside and current is not None and line.startswith(SUMMARY_PREFIX):
+            sections[current] = line
+    return sections
+
+
+def sync_readme(text: str, summaries: Mapping[str, str]) -> str:
+    """Rewrite the generated line of every per-file section that has one."""
+    lines = text.splitlines()
+    current: str | None = None
+    inside = False
+    for index, line in enumerate(lines):
+        if line.startswith("## "):
+            inside = line.strip() == README_SECTION
+            current = None
+        elif inside and line.startswith("### "):
+            current = line.removeprefix("### ").strip()
+        elif inside and current in summaries and line.startswith(SUMMARY_PREFIX):
+            lines[index] = summaries[current]
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
 # The scan
 # ---------------------------------------------------------------------------
 
@@ -423,17 +507,32 @@ def scan_corpus_copy(destination: Path) -> tuple[ScanResult, list[str]]:
     Mirrors ``zeppelin scan <dir> --no-cache``: the project root of a directory
     target is the directory itself, the configuration is whatever that
     directory holds (nothing, so the shipped defaults), and the cache is off.
-    Returns the result and the relative paths of every file in the copy.
+
+    Only the files that make up the corpus are copied (see
+    ``corpus_paths.corpus_files``), so nothing a working tree has collected
+    next to them can reach the scan. Returns the result and those files'
+    relative paths.
     """
     root = destination / CORPUS_DIR.name
-    shutil.copytree(CORPUS_DIR, root)
-    corpus_files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+    files = corpus_files()
+    missing = [name for name in files if not (CORPUS_DIR / name).is_file()]
+    if missing:
+        pytest.fail(
+            "Tracked corpus files are missing from the working tree (restore them with "
+            f"`git checkout -- {CORPUS_DIR.relative_to(REPO_ROOT).as_posix()}`): "
+            + ", ".join(missing),
+            pytrace=False,
+        )
+    for name in files:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(CORPUS_DIR / name, target)
 
     project_root = find_project_root(root)
     assert project_root == root, f"a directory scan must frame on itself, got {project_root}"
     config = load_config(project_root)
     result = Scanner(config, cache_mode="off").scan(root, project_root=project_root)
-    return result, corpus_files
+    return result, files
 
 
 @pytest.mark.real_gitleaks
@@ -450,27 +549,45 @@ def test_corpus_scan_matches_expectation(
     pinned, installed = pinned_detectors(), installed_detectors()
     note = detector_gate(pinned, installed, in_ci=running_in_ci(os.environ), updating=updating)
 
+    stray = untracked_files(CORPUS_DIR)
+    if stray:
+        location = CORPUS_DIR.relative_to(REPO_ROOT).as_posix()
+        pytest.fail(
+            f"Untracked files in {location}: {', '.join(stray)}.\n"
+            "The corpus is the set of git-tracked files in that directory. If these are "
+            "new fixtures, `git add` them and regenerate the expectation "
+            f"({UPDATE_COMMAND}); otherwise delete them.",
+            pytrace=False,
+        )
+
     # gitleaks reads its configuration from these when set; the corpus result
     # must not depend on a contributor's shell.
     monkeypatch.delenv("GITLEAKS_CONFIG", raising=False)
     monkeypatch.delenv("GITLEAKS_CONFIG_TOML", raising=False)
 
-    result, corpus_files = scan_corpus_copy(tmp_path)
+    result, scanned_files = scan_corpus_copy(tmp_path)
 
     # A partial scan would still produce a plausible-looking finding list.
     assert sorted(result.plugins_ran) == sorted(registry.default_names)
     assert result.plugins_skipped == []
     assert result.plugin_errors == []
     assert result.allow_errors == []
-    assert result.scanned_file_count == len(corpus_files), (
+    assert result.scanned_file_count == len(scanned_files), (
         "the scanner did not scan every corpus file; an exclude pattern is hiding part of it"
     )
 
-    actual = render_expectation(result, pinned, corpus_files)
+    actual = render_expectation(result, pinned, scanned_files)
 
     if updating:
         previous = EXPECTATION.read_text(encoding="utf-8") if EXPECTATION.is_file() else None
         EXPECTATION.write_text(actual, encoding="utf-8", newline="\n")
+        # The README repeats the per-file counts; keep that generated line in step.
+        summaries = file_summaries(parse_expectation(actual).rows.elements(), scanned_files)
+        README.write_text(
+            sync_readme(README.read_text(encoding="utf-8"), summaries),
+            encoding="utf-8",
+            newline="\n",
+        )
         reporter = request.config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
             state = "unchanged" if previous == actual else "rewritten, review the diff"
@@ -668,13 +785,81 @@ def test_committed_expectation_is_canonical_and_consistent() -> None:
     assert parsed.summary["findings"] == _counts(active, allowed, suppressed)
     assert active > 0 and suppressed > 0, "the corpus must exercise both ends of the scale"
 
-    # Every row names a file that exists in the corpus, and nothing else does.
-    corpus_files = {
-        p.relative_to(CORPUS_DIR).as_posix() for p in CORPUS_DIR.rglob("*") if p.is_file()
-    }
+    # Every row names a file of the corpus, and every corpus file is accounted
+    # for, with or without findings.
+    files = set(corpus_files())
     silent = set(parsed.summary["files without findings"].split(", "))
-    assert {row.file for row in ordered} | silent == corpus_files
-    assert parsed.summary["files scanned"] == str(len(corpus_files))
+    assert {row.file for row in ordered} | silent == files
+    assert parsed.summary["files scanned"] == str(len(files))
+
+
+def test_readme_describes_every_corpus_file_with_its_expected_findings() -> None:
+    """The per-file notes are the reference for reviewing a diff of the expectation.
+
+    Every corpus file has a section, no section describes a file that is not
+    there, and the generated "Expected findings" line of each section says
+    what the expectation says. The prose around it is written by hand.
+    """
+    files = corpus_files()
+    rows = parse_expectation(EXPECTATION.read_text(encoding="utf-8")).rows.elements()
+    summaries = file_summaries(rows, files)
+    sections = readme_sections(README.read_text(encoding="utf-8"))
+    where = README.relative_to(REPO_ROOT).as_posix()
+
+    undocumented = sorted(set(files) - set(sections))
+    obsolete = sorted(set(sections) - set(files))
+    assert not undocumented, f"{where} has no '### <path>' section for: {undocumented}"
+    assert not obsolete, f"{where} describes files that are not in the corpus: {obsolete}"
+
+    stale = [
+        f"### {name}\n  has:  {sections[name]}\n  want: {summaries[name]}"
+        for name in sorted(files)
+        if sections[name] != summaries[name]
+    ]
+    assert not stale, (
+        f"{where} is out of step with {EXPECTATION.name}. Replace the lines below (or run "
+        f"`{UPDATE_COMMAND}`, which rewrites them), then check that the notes of those "
+        "files still describe what is detected:\n" + "\n".join(stale)
+    )
+
+
+def test_file_summaries_count_rules_and_name_unusual_states() -> None:
+    rows = [
+        _row(),
+        _row(line=12),
+        _row(rule="bsn", trust="review"),
+        _row(rule="bsn", allowed="yes"),
+        _row(rule="key-inferred-name", trust="suppressed", confidence="0.3500"),
+        _row(file="infra/main.tf", rule="hardcoded-secret", trust="low"),
+    ]
+
+    summaries = file_summaries(rows, ["config/.env", "infra/main.tf", "certs/server.crt"])
+
+    assert summaries == {
+        "config/.env": (
+            "**Expected findings (5):** 2 `bsn` (1 allowed, 1 review), 2 `email`, "
+            "1 `key-inferred-name` (1 suppressed)."
+        ),
+        "infra/main.tf": "**Expected findings (1):** 1 `hardcoded-secret` (1 low).",
+        "certs/server.crt": "**Expected findings:** none.",
+    }
+
+
+def test_sync_readme_rewrites_only_the_generated_lines_of_the_file_sections() -> None:
+    text = (
+        "# Title\n\n**Expected findings (9):** not a file section.\n\n"
+        "## Directory Contents\n\n### a.env\nWhat it is.\n\n"
+        "**Expected findings (1):** 1 `old`.\n- a hand-written note\n\n"
+        "### b.env\nNo generated line here.\n\n"
+        "## Known Detection Gaps\n\n**Expected findings (2):** also untouched.\n"
+    )
+
+    synced = sync_readme(text, {"a.env": "**Expected findings:** none.", "b.env": "unused"})
+
+    assert synced == text.replace(
+        "**Expected findings (1):** 1 `old`.", "**Expected findings:** none."
+    )
+    assert readme_sections(synced) == {"a.env": "**Expected findings:** none.", "b.env": None}
 
 
 def test_expectation_names_the_pinned_detector_versions() -> None:
@@ -857,6 +1042,79 @@ def test_every_repository_exclusion_names_the_corpus_root() -> None:
         (REPO_ROOT / ".github" / "secret_scanning.yml").read_text(encoding="utf-8")
     )
     assert f"{root}/**" in secret_scanning["paths-ignore"]
+
+    # Not an exclusion, but the same path: the rule that keeps git from
+    # converting line endings in the corpus.
+    gitattributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert f"{root}/** -text" in gitattributes
+
+
+def test_corpus_root_holds_only_the_readme_the_expectation_and_the_dataset() -> None:
+    """Nothing may sit under the corpus root where no check looks at it."""
+    outside = outside_the_dataset(corpus_root_files())
+    root = CORPUS_ROOT_RELATIVE.as_posix()
+
+    assert outside == sorted(CORPUS_ROOT_FILES), (
+        f"{root}/ may hold only {', '.join(sorted(CORPUS_ROOT_FILES))} and the "
+        f"{CORPUS_DIR.name}/ directory, but it holds: {', '.join(outside)}.\n"
+        f"Everything under {root}/ is excluded from the repository's own Zeppelin scan, "
+        "from GitHub secret scanning and push protection, from ruff and from pytest "
+        f"collection, while the regression test scans {CORPUS_DIR.name}/ only. A file "
+        f"anywhere else under {root}/ is therefore checked by nothing, and a real "
+        f"credential there would go unnoticed. Put fixture files in {root}/"
+        f"{CORPUS_DIR.name}/, where every finding they produce is recorded in "
+        f"{EXPECTATION.name}; keep notes in README.md."
+    )
+
+
+@pytest.mark.parametrize(
+    ("added", "reported"),
+    [
+        ("synthetic-sensitive-data/config/new.env", []),
+        ("notes.env", ["notes.env"]),
+        ("scratch/dump.env", ["scratch/dump.env"]),
+        # A second dataset directory is not scanned by the regression test either.
+        ("synthetic-sensitive-data2/a.env", ["synthetic-sensitive-data2/a.env"]),
+        # Nor is a file that merely starts with the dataset directory's name.
+        ("synthetic-sensitive-data.bak", ["synthetic-sensitive-data.bak"]),
+    ],
+    ids=["in-the-dataset", "in-the-root", "in-a-subdirectory", "sibling-dataset", "name-prefix"],
+)
+def test_outside_the_dataset_finds_what_no_check_covers(added: str, reported: list[str]) -> None:
+    files = [*CORPUS_ROOT_FILES, "synthetic-sensitive-data/config/.env", added]
+
+    assert outside_the_dataset(files) == sorted([*CORPUS_ROOT_FILES, *reported])
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def test_only_tracked_files_count_and_untracked_ones_are_named(tmp_path: Path) -> None:
+    """Committed and staged files are the tree; ignored files are nobody's business."""
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    (data / "nested").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text(".zeppelin-cache.json\n__pycache__/\n", encoding="utf-8")
+    (data / "committed.env").write_text("A=1\n", encoding="utf-8")
+    (data / "nested" / "staged.env").write_text("B=2\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    (data / "new-fixture.env").write_text("C=3\n", encoding="utf-8")
+    (data / ".zeppelin-cache.json").write_text("{}", encoding="utf-8")
+    (data / "__pycache__").mkdir()
+    (data / "__pycache__" / "settings.cpython-313.pyc").write_bytes(b"\0")
+
+    assert tracked_files(data) == ["committed.env", "nested/staged.env"]
+    assert untracked_files(data) == ["new-fixture.env"]
+
+
+def test_outside_a_git_checkout_nothing_is_tracked_or_untracked(tmp_path: Path) -> None:
+    """An unpacked source distribution: the caller falls back to the files on disk."""
+    (tmp_path / "file.env").write_text("A=1\n", encoding="utf-8")
+
+    assert tracked_files(tmp_path) is None
+    assert untracked_files(tmp_path) == []
 
 
 def test_no_workflow_passes_the_update_option() -> None:
