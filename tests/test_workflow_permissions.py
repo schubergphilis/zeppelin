@@ -8,12 +8,10 @@ dependency would then be able to push to the repository.
 
 The rule enforced here, per workflow file under `.github/workflows/`:
 
-1. Permissions are declared explicitly: a top-level `permissions:` key, or one
-   on every job. A job that calls a reusable workflow in this repository
-   (`uses: ./.github/workflows/<file>`) counts as declared when that file
-   itself declares permissions on every job (or at the top level): a called
-   workflow's permissions can only narrow the caller's token, never widen it,
-   so the restriction there is what the job actually runs with.
+1. The file itself declares permissions: a top-level `permissions:` key, or
+   one on every job. This applies to callers of reusable workflows too: a
+   restriction inside the called workflow is not counted, so the rule can be
+   checked one file at a time and a caller stays safe if its callee changes.
 2. No `write` scope (and never `write-all`) unless it is listed for that file
    in ``ALLOWED_WRITES`` with the reason it is needed.
 
@@ -39,8 +37,6 @@ ALLOWED_WRITES: dict[str, frozenset[str]] = {
     "release-drafter.yml": frozenset({"contents"}),
 }
 
-_LOCAL_WORKFLOW_PREFIX = "./.github/workflows/"
-
 
 def _grant_violations(where: str, permissions: Any, allowed_writes: frozenset[str]) -> list[str]:
     """Return why a `permissions:` value grants more than allowed."""
@@ -57,14 +53,7 @@ def _grant_violations(where: str, permissions: Any, allowed_writes: frozenset[st
     ]
 
 
-def _restricts_every_job(workflow: dict[str, Any]) -> bool:
-    if "permissions" in workflow:
-        return True
-    jobs = workflow.get("jobs") or {}
-    return bool(jobs) and all("permissions" in job for job in jobs.values())
-
-
-def permission_violations(name: str, workflow: dict[str, Any], workflows_dir: Path) -> list[str]:
+def permission_violations(name: str, workflow: dict[str, Any]) -> list[str]:
     """Return every permissions-rule violation in the parsed workflow ``name``."""
     allowed = ALLOWED_WRITES.get(name, frozenset())
     violations: list[str] = []
@@ -77,19 +66,8 @@ def permission_violations(name: str, workflow: dict[str, Any], workflows_dir: Pa
         if "permissions" in job:
             violations += _grant_violations(where, job["permissions"], allowed)
             continue
-        if has_top_level:
-            continue
-        called = job.get("uses", "")
-        if called.startswith(_LOCAL_WORKFLOW_PREFIX):
-            target = workflows_dir / called.removeprefix(_LOCAL_WORKFLOW_PREFIX)
-            if target.is_file() and _restricts_every_job(yaml.safe_load(target.read_text())):
-                continue
-            violations.append(
-                f"{where}: calls {called}, which does not restrict permissions on every job; "
-                "declare permissions on this job or in the called workflow"
-            )
-            continue
-        violations.append(f"{where}: no permissions declared (top-level or on the job)")
+        if not has_top_level:
+            violations.append(f"{where}: no permissions declared (top-level or on the job)")
     return violations
 
 
@@ -104,7 +82,7 @@ def test_workflows_found() -> None:
 @pytest.mark.parametrize("path", _workflow_files(), ids=lambda p: p.name)
 def test_workflow_declares_least_privilege_permissions(path: Path) -> None:
     workflow = yaml.safe_load(path.read_text())
-    violations = permission_violations(path.name, workflow, WORKFLOWS_DIR)
+    violations = permission_violations(path.name, workflow)
     assert not violations, "\n".join(violations)
 
 
@@ -166,16 +144,16 @@ _STEPS = [{"run": "true"}]
         ),
         pytest.param(
             "ci.yml",
-            {"jobs": {"scan": {"uses": "./.github/workflows/restricted.yml"}}},
-            id="calls-restricted-local",
+            {
+                "permissions": {"contents": "read"},
+                "jobs": {"scan": {"uses": "./.github/workflows/scan.yml"}},
+            },
+            id="caller-declares-top-level",
         ),
     ],
 )
-def test_rule_accepts(name: str, workflow: dict[str, Any], tmp_path: Path) -> None:
-    (tmp_path / "restricted.yml").write_text(
-        yaml.safe_dump({"jobs": {"scan": {"permissions": {"contents": "read"}, "steps": _STEPS}}})
-    )
-    assert permission_violations(name, workflow, tmp_path) == []
+def test_rule_accepts(name: str, workflow: dict[str, Any]) -> None:
+    assert permission_violations(name, workflow) == []
 
 
 @pytest.mark.parametrize(
@@ -219,15 +197,9 @@ def test_rule_accepts(name: str, workflow: dict[str, Any], tmp_path: Path) -> No
         ),
         pytest.param(
             "ci.yml",
-            {"jobs": {"scan": {"uses": "./.github/workflows/unrestricted.yml"}}},
-            "does not restrict permissions",
-            id="calls-unrestricted-local",
-        ),
-        pytest.param(
-            "ci.yml",
-            {"jobs": {"scan": {"uses": "./.github/workflows/missing.yml"}}},
-            "does not restrict permissions",
-            id="calls-missing-local",
+            {"jobs": {"scan": {"uses": "./.github/workflows/scan.yml"}}},
+            "job 'scan': no permissions declared",
+            id="calls-local-workflow-without-own-permissions",
         ),
         pytest.param(
             "ci.yml",
@@ -241,11 +213,6 @@ def test_rule_accepts(name: str, workflow: dict[str, Any], tmp_path: Path) -> No
         ),
     ],
 )
-def test_rule_rejects(name: str, workflow: dict[str, Any], expected: str, tmp_path: Path) -> None:
-    (tmp_path / "unrestricted.yml").write_text(
-        yaml.safe_dump(
-            {"jobs": {"a": {"permissions": {"contents": "read"}}, "b": {"steps": _STEPS}}}
-        )
-    )
-    violations = permission_violations(name, workflow, tmp_path)
+def test_rule_rejects(name: str, workflow: dict[str, Any], expected: str) -> None:
+    violations = permission_violations(name, workflow)
     assert any(expected in v for v in violations), violations
