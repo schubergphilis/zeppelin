@@ -40,6 +40,12 @@ jobs:
     steps:
       - name: Checkout central config repo
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          # This job pip-installs Zeppelin and its dependencies while holding
+          # a contents: write token, so the token is not left in .git/config.
+          # The one step that talks to the remote (the push below) passes it
+          # explicitly instead.
+          persist-credentials: false
 
       - name: Install Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -72,13 +78,19 @@ jobs:
             --out site/index.html
 
       - name: Commit updated results
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           git config user.name  "zeppelin-collect[bot]"
           git config user.email "zeppelin-collect@users.noreply.github.com"
           git add results/
           if ! git diff --cached --quiet; then
             git commit -m "chore(results): refresh from scheduled collection"
-            git push
+            # Same header actions/checkout would have persisted, scoped to
+            # this one command.
+            AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" # zeppelin: allow(hardcoded-secret, reason="built at run time from the job token, no literal secret")
+            echo "::add-mask::$AUTH"
+            git -c "http.${{ github.server_url }}/.extraheader=AUTHORIZATION: basic $AUTH" push
           else
             echo "No result changes to commit."
           fi

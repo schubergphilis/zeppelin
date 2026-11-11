@@ -15,6 +15,9 @@ The rule enforced here, per workflow file under `.github/workflows/`:
 2. No `write` scope (and never `write-all`) unless it is listed for that file
    in ``ALLOWED_WRITES`` with the reason it is needed.
 
+A second rule, further down, keeps that token out of `.git/config`: every
+`actions/checkout` step sets `persist-credentials: false`.
+
 This test is offline; it parses the YAML only.
 """
 
@@ -92,20 +95,200 @@ def test_allowed_writes_name_existing_workflows() -> None:
     assert set(ALLOWED_WRITES) <= existing
 
 
-def test_code_ci_checkouts_do_not_persist_credentials() -> None:
-    """Code CI runs third-party code (pip install, pytest); keep the token out of .git/config."""
-    workflow = yaml.safe_load((WORKFLOWS_DIR / "code-ci.yml").read_text())
-    checkouts = [
-        (job_id, step)
-        for job_id, job in workflow["jobs"].items()
-        for step in job.get("steps", [])
-        if step.get("uses", "").startswith("actions/checkout@")
+# --- actions/checkout must not persist the token -----------------------------
+#
+# By default actions/checkout writes the job token into the checked-out
+# repository's `.git/config` (an `http.<server>.extraheader`), where every later
+# step can read it: `pip install` of floating dependencies, pytest, Zeppelin and
+# gitleaks running over the scanned tree. Every checkout therefore sets
+# `persist-credentials: false`. A step that must talk to the remote passes the
+# token to that one command instead (see the `git push` in the example
+# collect.yml).
+#
+# The rule covers the workflows, the composite action, and the example
+# workflows under docs/examples/, because users copy those.
+
+COMPOSITE_ACTIONS = sorted((REPO_ROOT / ".github" / "actions").glob("*/action.y*ml"))
+EXAMPLE_WORKFLOWS = sorted((REPO_ROOT / "docs" / "examples").rglob("*.y*ml"))
+
+# Checkouts that must keep the persisted token, as (path relative to the repo
+# root, job id, step name). Each entry needs a comment saying which later step
+# talks to the remote and why it cannot be given the token explicitly. Empty on
+# purpose.
+ALLOWED_PERSISTED_CREDENTIALS: frozenset[tuple[str, str, str]] = frozenset()
+
+
+def _is_checkout(step: dict[str, Any]) -> bool:
+    uses = step.get("uses")
+    return isinstance(uses, str) and (
+        uses == "actions/checkout" or uses.startswith("actions/checkout@")
+    )
+
+
+def _disables_persisted_credentials(step: dict[str, Any]) -> bool:
+    value = (step.get("with") or {}).get("persist-credentials")
+    # GitHub passes action inputs as strings, so a quoted 'false' is equivalent.
+    return value is False or (isinstance(value, str) and value.lower() == "false")
+
+
+def checkout_steps(document: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """Return ``(job id, step name, step)`` for every actions/checkout step.
+
+    Handles workflows (``jobs.<id>.steps``) and composite actions
+    (``runs.steps``, reported under the job id ``runs``).
+    """
+    step_lists: list[tuple[str, list[Any]]] = [
+        (job_id, job.get("steps") or []) for job_id, job in (document.get("jobs") or {}).items()
     ]
-    assert checkouts, "expected at least one actions/checkout step in code-ci.yml"
-    for job_id, step in checkouts:
-        assert (step.get("with") or {}).get("persist-credentials") is False, (
-            f"code-ci.yml job {job_id!r}: actions/checkout must set persist-credentials: false"
-        )
+    runs = document.get("runs")
+    if isinstance(runs, dict):
+        step_lists.append(("runs", runs.get("steps") or []))
+    return [
+        (job_id, str(step.get("name") or step["uses"]), step)
+        for job_id, steps in step_lists
+        for step in steps
+        if isinstance(step, dict) and _is_checkout(step)
+    ]
+
+
+def persisted_credential_violations(
+    rel_path: str,
+    document: dict[str, Any],
+    allowed: frozenset[tuple[str, str, str]] = ALLOWED_PERSISTED_CREDENTIALS,
+) -> list[str]:
+    """Return every checkout in ``document`` that leaves the token in .git/config."""
+    return [
+        f"{rel_path} job {job_id!r} step {name!r}: "
+        "actions/checkout must set persist-credentials: false"
+        for job_id, name, step in checkout_steps(document)
+        if not _disables_persisted_credentials(step) and (rel_path, job_id, name) not in allowed
+    ]
+
+
+def _checked_files() -> list[Path]:
+    return [*_workflow_files(), *COMPOSITE_ACTIONS, *EXAMPLE_WORKFLOWS]
+
+
+def test_checked_files_found() -> None:
+    assert COMPOSITE_ACTIONS, "no composite actions under .github/actions/"
+    assert EXAMPLE_WORKFLOWS, "no example workflows under docs/examples/"
+
+
+@pytest.mark.parametrize(
+    "path", _checked_files(), ids=lambda p: p.relative_to(REPO_ROOT).as_posix()
+)
+def test_checkouts_do_not_persist_credentials(path: Path) -> None:
+    rel_path = path.relative_to(REPO_ROOT).as_posix()
+    violations = persisted_credential_violations(rel_path, yaml.safe_load(path.read_text()) or {})
+    assert not violations, "\n".join(violations)
+
+
+def test_allowed_persisted_credentials_name_existing_checkouts() -> None:
+    """A stale exemption would silently cover a future checkout with the same name."""
+    existing = {
+        (path.relative_to(REPO_ROOT).as_posix(), job_id, name)
+        for path in _checked_files()
+        for job_id, name, _ in checkout_steps(yaml.safe_load(path.read_text()) or {})
+    }
+    assert existing >= ALLOWED_PERSISTED_CREDENTIALS
+
+
+_CHECKOUT = "actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param(
+            {
+                "jobs": {
+                    "a": {"steps": [{"uses": _CHECKOUT, "with": {"persist-credentials": False}}]}
+                }
+            },
+            id="bool-false",
+        ),
+        pytest.param(
+            {
+                "jobs": {
+                    "a": {"steps": [{"uses": _CHECKOUT, "with": {"persist-credentials": "false"}}]}
+                }
+            },
+            id="quoted-false",
+        ),
+        pytest.param({"jobs": {"a": {"steps": [{"run": "git status"}]}}}, id="no-checkout"),
+        pytest.param(
+            {"jobs": {"a": {"uses": "./.github/workflows/scan.yml"}}}, id="reusable-call"
+        ),
+        pytest.param(
+            {"jobs": {"a": {"steps": [{"uses": "actions/checkout-extra@v1"}]}}},
+            id="other-action-with-checkout-prefix",
+        ),
+    ],
+)
+def test_checkout_rule_accepts(document: dict[str, Any]) -> None:
+    assert persisted_credential_violations("ci.yml", document) == []
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        pytest.param({"jobs": {"a": {"steps": [{"uses": _CHECKOUT}]}}}, "job 'a'", id="default"),
+        pytest.param(
+            {"jobs": {"a": {"steps": [{"uses": _CHECKOUT, "with": {"fetch-depth": 0}}]}}},
+            "job 'a'",
+            id="with-other-inputs-only",
+        ),
+        pytest.param(
+            {
+                "jobs": {
+                    "a": {"steps": [{"uses": _CHECKOUT, "with": {"persist-credentials": True}}]}
+                }
+            },
+            "job 'a'",
+            id="explicit-true",
+        ),
+        pytest.param(
+            {
+                "jobs": {
+                    "a": {
+                        "steps": [
+                            {"uses": _CHECKOUT, "with": {"persist-credentials": False}},
+                            {"name": "Second", "uses": _CHECKOUT, "with": {"path": "other"}},
+                        ]
+                    }
+                }
+            },
+            "step 'Second'",
+            id="only-first-of-two-disabled",
+        ),
+        pytest.param(
+            {"runs": {"using": "composite", "steps": [{"uses": "actions/checkout"}]}},
+            "job 'runs'",
+            id="composite-unpinned",
+        ),
+    ],
+)
+def test_checkout_rule_rejects(document: dict[str, Any], expected: str) -> None:
+    violations = persisted_credential_violations("ci.yml", document)
+    assert any(expected in v for v in violations), violations
+
+
+def test_checkout_allow_list_is_per_step() -> None:
+    document = {
+        "jobs": {
+            "a": {
+                "steps": [
+                    {"name": "Keep", "uses": _CHECKOUT},
+                    {"name": "Other", "uses": _CHECKOUT},
+                ]
+            }
+        }
+    }
+    violations = persisted_credential_violations(
+        "ci.yml", document, allowed=frozenset({("ci.yml", "a", "Keep")})
+    )
+    assert len(violations) == 1
+    assert "step 'Other'" in violations[0]
 
 
 # --- The rule itself, on synthetic workflows ---------------------------------

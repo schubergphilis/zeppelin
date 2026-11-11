@@ -17,4 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          # The scan runs third-party code over this tree; keep the token
+          # out of .git/config.
+          persist-credentials: false
       - uses: schubergphilis/zeppelin/.github/actions/scan@main # zeppelin: allow(person-name, reason="tool name, not a person")
