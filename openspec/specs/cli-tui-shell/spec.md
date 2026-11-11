@@ -131,7 +131,7 @@ A screen MAY override `action_go_back` or `action_quit_app` to add screen-specif
 
 A configuration change saved via `SettingsScreen` SHALL take effect for the remainder of the current `zeppelin interactive` session, not only on the next invocation. Any scan, rescan, or allow-list operation launched after a successful Save SHALL use the saved configuration values.
 
-`SettingsScreen.action_save` updates the application-level config (`self.app.config`) in addition to writing `.zeppelin.toml`; the session's command-line overrides are applied again on top of the saved values (see settings-command-line-overrides-not-saved). Screens that launch downstream work SHALL source the configuration they pass on from that application-level config rather than a copy captured at construction time, so that a Save performed during the session is observed.
+`SettingsScreen.action_save` updates the application-level config (`self.app.config`) in addition to writing `.zeppelin.toml`. Screens that launch downstream work SHALL source the configuration they pass on from that application-level config rather than a copy captured at construction time, so that a Save performed during the session is observed.
 
 #### Scenario: scan launched after Save uses saved values
 
@@ -426,13 +426,7 @@ The new file content SHALL be fully serialised before the repository file is tou
 
 ### Requirement: settings-command-line-overrides-not-saved
 
-Command-line options of `zeppelin interactive` / `zeppelin ui` that change the configuration (`--enable-plugin`, `--disable-plugin`) form the command-line layer, above the repository file: defaults → org → repository → command line. They SHALL apply only to the session they were given for.
-
-The session SHALL keep two configurations apart: the file-derived configuration (built-in defaults, org layer, repository file), which `SettingsScreen` shows, edits and saves; and the effective configuration, the file-derived one with the command-line overrides applied, which every scan, rescan and allow-list operation of the session uses. Command-line overrides SHALL be applied in one place, to a copy, and SHALL NOT be applied to the file-derived configuration, so a save SHALL never write them to the repository `.zeppelin.toml`. The settings-save-writes-repo-layer-only rules compare the screen's file-derived values with the repository file, so an untouched key stays as the file has it.
-
-The plugin toggles in `SettingsScreen` SHALL show the file-derived state (what the saved file does). A plugin whose state in this session differs from that because of a flag SHALL be marked as a session override (for example `disabled this session by --disable-plugin; not saved`), and the plugins list SHALL name the session's plugin flags. A flag that changes nothing (a disable for a plugin the configuration already disables) SHALL NOT be marked.
-
-When the user changes the plugin selection in the screen while flags are in effect, the save SHALL write the user's selection, computed from the file-derived state and without the flags. After the save the flags SHALL still apply on top of the saved values for the rest of the session: a flag-disabled plugin stays disabled and a flag-enabled plugin stays enabled, whatever the screen holds. A plugin the user switches off in the screen is saved as off even when a flag also switches it off, because that is an explicit repository choice.
+The configuration-changing options of `zeppelin interactive` / `zeppelin ui` (`--enable-plugin`, `--disable-plugin`) form the command-line layer, above the repository file: defaults → org → repository → command line. They SHALL apply only to the session they were given for, and a `SettingsScreen` save SHALL NOT write them to the repository `.zeppelin.toml`.
 
 #### Scenario: plugin flags are not saved
 
@@ -455,17 +449,44 @@ When the user changes the plugin selection in the screen while flags are in effe
 - **WHEN** the user saves without changing the plugin selection
 - **THEN** the repository file still lists exactly its own plugins
 
+### Requirement: session-file-and-effective-config
+
+The session SHALL keep the file-derived configuration (defaults, org layer, repository file) apart from the effective configuration (the file-derived one with the command-line overrides applied to a copy). `SettingsScreen` SHALL edit and save the file-derived configuration; every scan, rescan and allow-list operation SHALL use the effective one. After a save, the effective configuration SHALL be rebuilt from the saved values with the same overrides.
+
+#### Scenario: the first scan of a session honours the flags
+
+- **GIVEN** the TUI was launched with `--disable-plugin gitleaks --enable-plugin test_plugin`
+- **WHEN** the user starts a scan from the menu without opening Settings
+- **THEN** `test_plugin` runs and `gitleaks` does not
+- **AND** `gitleaks` is reported as skipped by `--disable-plugin`
+
 #### Scenario: scans in the session still honour the flags after a save
 
 - **GIVEN** the TUI was launched with `--disable-plugin presidio_pii`
 - **WHEN** the user saves in Settings, returns to the menu and starts a scan
 - **THEN** `presidio_pii` does not run and is reported as skipped by `--disable-plugin`
 
+### Requirement: settings-marks-session-overrides
+
+The plugin toggles in `SettingsScreen` SHALL show the file-derived state, which is what the saved file does. A plugin whose state in the session differs from it because of a flag SHALL be marked as a session override that is not saved, on the plugins list and on the plugin's Enabled row. The plugins list SHALL name the session's plugin flags. A flag that changes nothing SHALL NOT be marked.
+
 #### Scenario: session override is shown
 
 - **GIVEN** the TUI was launched with `--disable-plugin gitleaks` and the configuration enables gitleaks
 - **WHEN** the user opens the plugins list in Settings
 - **THEN** gitleaks is shown as enabled, marked as disabled this session by `--disable-plugin` and not saved
+- **AND** the list shows a line naming the session's command-line flags
+
+#### Scenario: flag without effect is not marked
+
+- **GIVEN** the repository file's `plugins.enabled` leaves out gitleaks
+- **AND** the TUI was launched with `--disable-plugin gitleaks`
+- **WHEN** the user opens the plugins list in Settings
+- **THEN** gitleaks is shown as disabled with no session marker
+
+### Requirement: settings-plugin-edit-under-flags
+
+When the user changes the plugin selection while flags are in effect, the save SHALL write the selection the toggles show, without the flags. For the rest of the session the flags SHALL still apply on top of the saved values. A plugin the user switches off in the screen SHALL be saved as off, also when a flag switches it off too.
 
 #### Scenario: editing the plugin selection while a flag is in effect
 
@@ -473,3 +494,9 @@ When the user changes the plugin selection in the screen while flags are in effe
 - **WHEN** the user switches `regex_pii` off in Settings and saves
 - **THEN** the repository file's `plugins.enabled` lists every default plugin except `regex_pii`, including `gitleaks`
 - **AND** scans in the rest of the session run neither `regex_pii` nor `gitleaks`
+
+#### Scenario: switching off the flagged plugin is saved
+
+- **GIVEN** the TUI was launched with `--disable-plugin gitleaks`
+- **WHEN** the user also switches gitleaks off in Settings and saves
+- **THEN** the repository file's `plugins.enabled` leaves out gitleaks
