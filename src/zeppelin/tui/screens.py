@@ -1772,11 +1772,22 @@ class AllowListManagementScreen(ZeppelinScreen):
         self._inline_entries = collect_inline_entries(self.result)
         self._org_entries = collect_org_entries(self.result)
 
+        warnings: list[str] = []
         if self.result.allow_errors:
             n = len(self.result.allow_errors)
             plural = "s" if n != 1 else ""
+            warnings.append(f"Warning: {n} .zeppelin-allow file{plural} could not be parsed")
+        invalid = sum(1 for entry in self._entries if entry.invalid is not None)
+        if invalid:
+            what = (
+                "entry is invalid and suppresses"
+                if invalid == 1
+                else ("entries are invalid and suppress")
+            )
+            warnings.append(f"Warning: {invalid} .zeppelin-allow {what} nothing (marked INVALID)")
+        if warnings:
             warning = self.query_one("#allowmgmt-allow-error-warning", Static)
-            warning.update(f"Warning: {n} .zeppelin-allow file{plural} could not be parsed")
+            warning.update("\n".join(warnings))
             warning.display = True
 
         if not self._entries and not self._inline_entries and not self._org_entries:
@@ -1917,9 +1928,12 @@ class AllowListManagementScreen(ZeppelinScreen):
                 if len(reason_display) > 40:
                     reason_display = reason_display[:37] + "..."
                 scope_display = entry.path if entry.path else "\u2014"
-                source_display = (
-                    "[yellow]LOCAL \u26a0 STALE[/yellow]" if entry.is_stale else "[dim]LOCAL[/dim]"
-                )
+                if entry.invalid is not None:
+                    source_display = "[red]LOCAL \u2717 INVALID[/red]"
+                elif entry.is_stale:
+                    source_display = "[yellow]LOCAL \u26a0 STALE[/yellow]"
+                else:
+                    source_display = "[dim]LOCAL[/dim]"
                 status_icon = self._compose_status_icon(entry)
 
                 table.add_row(
@@ -2106,6 +2120,13 @@ class AllowListManagementScreen(ZeppelinScreen):
         )
         line1 = f'Entry: {entry.rule_id} "{match_display}" \u2014 reason: "{reason}"{scope}'
         line2 = f"Source: {entry.source_file_rel}{affected}"
+        if entry.invalid is not None:
+            # Says which entry and why, so the user can fix it by hand: the
+            # scanner skips it, so it suppresses nothing until then.
+            line2 = (
+                f"Source: {entry.source_file_rel} (entry {entry.index_in_file + 1})"
+                f"  INVALID: has {entry.invalid} \u2014 suppresses nothing"
+            )
         detail.update(f"{line1}\n{line2}")
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:

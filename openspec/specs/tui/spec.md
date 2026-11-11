@@ -374,6 +374,28 @@ This corrects wildcard entries — those with `match` absent or empty. Such an e
 - WHEN the allow-list management screen loads
 - THEN the entry is marked stale
 
+### Requirement: allow-list-mgmt-invalid-entries
+
+The allow-list management screen SHALL list every `[[allow]]` table in a local allow file, including entries the allow-list engine rejects as invalid (see `entry-validity` in the allow-list capability). It SHALL NOT raise on an entry whatever the TOML types of its fields; a field that is not a string is displayed as text, and a non-string `match` is masked like a string one.
+
+An invalid entry suppresses nothing, so it SHALL cover no finding on this screen: its affected-finding count is zero and it is stale (and so part of the `S` target set). Its source column SHALL read `INVALID` instead of `STALE`, and the detail bar SHALL show its 1-based position in its file and the reason it is invalid. When at least one local entry is invalid, the screen's warning line SHALL state how many, alongside any unparseable-file warning.
+
+#### Scenario: a mistyped entry is listed as invalid
+
+- GIVEN a local `.zeppelin-allow` whose first entry has `match = 123456782` (an unquoted integer) and whose second entry is valid and covers a finding
+- WHEN the allow-list management screen loads
+- THEN the screen opens without error
+- AND the first entry's source column reads `INVALID` and the second entry's does not read `INVALID` or `STALE`
+- AND the warning line states that 1 entry is invalid
+- AND with the cursor on the first entry, the detail bar shows "(entry 1)" and "a non-string match (integer)"
+
+#### Scenario: an entry the scanner rejects is not counted as covering findings
+
+- GIVEN a local entry with a `rule_id` and a reason but neither `match` nor `path`
+- AND a finding with that rule in the entry's directory
+- WHEN the allow-list management screen loads
+- THEN the entry's affected-finding count is zero and it is marked stale
+
 ### Requirement: allow-list-mgmt-stale-select
 
 The screen SHALL bind `S` with `priority=True` to a smart-toggle action over all stale local entries across all groups.

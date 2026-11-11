@@ -566,7 +566,7 @@ Duplicates share coverage exactly, so an entry can only be a stale duplicate whe
 
 The system SHALL skip any `.zeppelin-allow` file it cannot parse, SHALL NOT rewrite or delete such a file, and SHALL report the file path and the parse error. Rewriting a file whose contents could not be read risks destroying entries the system never saw.
 
-The system SHALL remove entries the allow-list engine rejects as structurally invalid — those with no `reason`, or with neither `match` nor `path` — and report them as invalid. Such entries suppress nothing, so removing them cannot re-expose a finding.
+The system SHALL remove entries the allow-list engine rejects as structurally invalid (see the `entry-validity` requirement of the allow-list capability) — those with a `rule_id`, `match`, `path` or `reason` that is not a string, no `rule_id`, no `reason`, or neither `match` nor `path` — and report each with the reason it is invalid. Such entries suppress nothing, so removing them cannot re-expose a finding. The report SHALL redact a non-string `match` like a string one, and an invalid entry SHALL NOT make cleanup raise.
 
 Entry validity SHALL be decided by the same predicate the allow-list engine applies when loading entries, not by a second copy of the rule. If the two ever diverge, an entry the engine rejects but cleanup considers valid is instead judged as covering nothing and reported as stale — which means it survives every run where stale removal is refused, and is reported under the wrong reason when it does not.
 
@@ -582,6 +582,20 @@ Entry validity SHALL be decided by the same predicate the allow-list engine appl
 - GIVEN an entry with a `rule_id` and `match` but no `reason`
 - WHEN cleanup runs
 - THEN the entry is removed and reported as invalid
+
+#### Scenario: entry with a non-string field is removed as invalid
+
+- GIVEN an entry with `rule_id = "bsn"`, `match = 123456782` (an unquoted integer), and a reason
+- AND a valid entry in the same file
+- WHEN cleanup runs
+- THEN the entry is removed and reported as invalid, with "has a non-string match (integer)"
+- AND the valid entry is retained
+
+#### Scenario: an invalid org entry subsumes nothing
+
+- GIVEN an org-level entry with `reason = 1` that would otherwise cover a repo-level entry
+- WHEN cleanup runs with `--org-config`
+- THEN the repo-level entry is not removed as org-subsumed
 
 #### Scenario: entry with neither match nor path is removed as invalid
 

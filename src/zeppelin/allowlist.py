@@ -20,6 +20,7 @@ usable at all. Resolution here is defined by both, and every other consumer
 re-deriving the rules.
 """
 
+import datetime
 import logging
 import re
 import tomllib
@@ -130,15 +131,22 @@ def entry_covers(entry: dict, finding: Finding, allow_dir: Path | None = None) -
     Coverage is a property of the entry and the finding alone: when several
     entries cover one finding they all cover it, and only the first in
     resolution order supplies the reported reason.
+
+    A ``match`` or ``path`` that is not a string covers nothing rather than
+    raising. Loaders drop such entries as invalid before they get here (see
+    ``entry_validity_error``); this guard keeps a caller that skipped that
+    check from crashing or, worse, reading the field as a wildcard.
     """
     if entry.get("rule_id", "") != finding.rule_id:
         return False
 
     match = entry.get("match", "")
-    if match and match != finding.match:
+    if not isinstance(match, str) or (match and match != finding.match):
         return False
 
     entry_path = entry.get("path", "")
+    if not isinstance(entry_path, str):
+        return False
     if entry_path:
         if entry_path.endswith("/"):
             # Directory scope: the finding must live under this directory.
@@ -245,6 +253,33 @@ def _match_org_entry(finding: Finding, entries: list[dict]) -> str | None:
     return None
 
 
+# The keys an allow entry is read for. Every one of them holds a string; any
+# other key is ignored, whatever its value, so a file can carry annotations of
+# its own (a ticket reference, a review date) without being rejected.
+ENTRY_FIELDS = ("rule_id", "match", "path", "reason")
+
+# TOML's own names for the value types tomllib can return. ``bool`` is listed
+# before ``int`` because it is a subclass of it.
+_TOML_TYPE_NAMES: tuple[tuple[type, str], ...] = (
+    (bool, "boolean"),
+    (int, "integer"),
+    (float, "float"),
+    (list, "array"),
+    (dict, "table"),
+    (datetime.datetime, "date-time"),
+    (datetime.date, "date"),
+    (datetime.time, "time"),
+)
+
+
+def _toml_type_name(value: object) -> str:
+    """Name *value*'s type the way a TOML author would, e.g. ``integer``."""
+    for kind, name in _TOML_TYPE_NAMES:
+        if isinstance(value, kind):
+            return name
+    return type(value).__name__
+
+
 def entry_validity_error(entry: object) -> str | None:
     """Return why an allow entry is structurally invalid, or ``None`` when it is valid.
 
@@ -258,10 +293,24 @@ def entry_validity_error(entry: object) -> str | None:
     ``object``: a hand-written allow file can hold anything, and this
     predicate runs on the scan path where raising would abort the scan.
 
+    An entry is valid when it is a table whose ``rule_id``, ``match``,
+    ``path`` and ``reason`` are strings wherever present, with a non-empty
+    ``rule_id`` and ``reason`` and a non-empty ``match`` or ``path``. A
+    wrong-typed field invalidates the entry outright rather than being read
+    as absent: an unquoted ``match = 123456782`` taken as "no match" would
+    turn an exact-value entry into a wildcard and suppress every finding of
+    its rule. Keys outside :data:`ENTRY_FIELDS` are ignored.
+
     The returned text names the defect and reads as the object of "has ...".
     """
     if not isinstance(entry, dict):
         return "a value that is not a table"
+    for field in ENTRY_FIELDS:
+        value = entry.get(field, "")
+        if not isinstance(value, str):
+            return f"a non-string {field} ({_toml_type_name(value)})"
+    if not entry.get("rule_id", ""):
+        return "no rule_id (mandatory)"
     if not entry.get("reason", ""):
         return "no reason (mandatory)"
     if not entry.get("match", "") and not entry.get("path", ""):
@@ -269,21 +318,34 @@ def entry_validity_error(entry: object) -> str | None:
     return None
 
 
+def describe_entry(entry: object, position: int) -> str:
+    """Name an allow entry for a message: ``allow entry 2 for 'bsn'``.
+
+    *position* is the entry's 1-based index in its file's ``allow`` array,
+    the one way to point at an entry whose ``rule_id`` is missing, repeated or
+    not a string. The matched value is never included: it is the sensitive
+    data the entry exists to suppress.
+    """
+    rule_id = entry.get("rule_id") if isinstance(entry, dict) else None
+    if isinstance(rule_id, str) and rule_id:
+        return f"allow entry {position} for {rule_id!r}"
+    return f"allow entry {position}"
+
+
 def _validate_entries(entries: list, source: Path) -> list[dict]:
     """Filter out structurally invalid allow entries, warning once per broken entry.
 
     *source* is named in every warning: an allow file is one of several in a
     repository, and "which file do I fix?" is the whole point of the message.
+    The entry's position in the file answers "which entry?". An invalid entry
+    is dropped on its own; the valid entries around it still apply.
     """
     valid = []
-    for entry in entries:
+    for position, entry in enumerate(entries, start=1):
         problem = entry_validity_error(entry)
         if problem is not None:
             logger.warning(
-                "%s: allow entry for %r has %s, skipping",
-                source,
-                entry.get("rule_id", "") if isinstance(entry, dict) else entry,
-                problem,
+                "%s: %s has %s, skipping", source, describe_entry(entry, position), problem
             )
             continue
         valid.append(entry)
