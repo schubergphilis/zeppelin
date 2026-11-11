@@ -2777,7 +2777,7 @@ The screen lists all allow entries found in `.zeppelin-allow` files under the sc
 | Match | Matched value, masked by default |
 | Reason | Truncated reason text |
 | Scope | The `path` field if set, otherwise `—` (entire project). For inline entries: the source file and line number |
-| Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `LOCAL ✗ INVALID` for local entries the scanner skips as invalid (the detail bar says why; they suppress nothing and count as stale for `S`), `ORG` for org-level entries, `INLINE` for inline source comments |
+| Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `LOCAL ✗ INVALID` for local entries the scanner skips as invalid (the detail bar says why; they suppress nothing and count as stale for `S`; adding a missing reason with `e` makes the entry live and the label goes away, while an entry whose `reason` is not a quoted string must be fixed in the file by hand, and `e` refuses it), `ORG` for org-level entries, `INLINE` for inline source comments |
 
 #### Detail bar
 

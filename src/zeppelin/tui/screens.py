@@ -1772,6 +1772,20 @@ class AllowListManagementScreen(ZeppelinScreen):
         self._inline_entries = collect_inline_entries(self.result)
         self._org_entries = collect_org_entries(self.result)
 
+        self._refresh_allow_warning()
+
+        if not self._entries and not self._inline_entries and not self._org_entries:
+            self._show_empty_state()
+            return
+
+        self._rebuild_table()
+
+    def _refresh_allow_warning(self) -> None:
+        """Show or hide the warning line: unparseable files and invalid entries.
+
+        Called on load and after every action that rewrites an allow file, so
+        the invalid count never describes a file as it used to be.
+        """
         warnings: list[str] = []
         if self.result.allow_errors:
             n = len(self.result.allow_errors)
@@ -1785,16 +1799,9 @@ class AllowListManagementScreen(ZeppelinScreen):
                 else ("entries are invalid and suppress")
             )
             warnings.append(f"Warning: {invalid} .zeppelin-allow {what} nothing (marked INVALID)")
-        if warnings:
-            warning = self.query_one("#allowmgmt-allow-error-warning", Static)
-            warning.update("\n".join(warnings))
-            warning.display = True
-
-        if not self._entries and not self._inline_entries and not self._org_entries:
-            self._show_empty_state()
-            return
-
-        self._rebuild_table()
+        warning = self.query_one("#allowmgmt-allow-error-warning", Static)
+        warning.update("\n".join(warnings))
+        warning.display = bool(warnings)
 
     def _show_empty_state(self) -> None:
         """Display the empty-state message when no allow files exist."""
@@ -2185,12 +2192,21 @@ class AllowListManagementScreen(ZeppelinScreen):
             )
             return
 
-        from zeppelin.allow_entries import edit_entry_reason
+        from zeppelin.allow_entries import (
+            edit_entry_reason,
+            mark_stale_entries,
+            reason_edit_refusal,
+        )
         from zeppelin.allow_entries import redact_match as _redact
         from zeppelin.tui.dialogs import EditReasonDialog
 
         entry = self._get_current_entry()
         if entry is None:
+            return
+
+        refusal = reason_edit_refusal(entry)
+        if refusal is not None:
+            self.notify(f"Cannot edit this reason: {refusal}", severity="warning")
             return
 
         match_display = _redact(entry.match)
@@ -2199,9 +2215,21 @@ class AllowListManagementScreen(ZeppelinScreen):
         def _on_result(new_reason: str | None) -> None:
             if new_reason is None:
                 return
-            edit_entry_reason(entry, new_reason)
-            # entry.reason is already updated by edit_entry_reason
+            try:
+                edit_entry_reason(entry, new_reason)
+            except ValueError as exc:
+                # The file changed since the dialog opened.
+                self.notify(f"Cannot edit this reason: {exc}", severity="warning")
+                return
+            # edit_entry_reason updated entry.reason and re-read its validity:
+            # adding a missing reason can make an INVALID entry live, and its
+            # coverage, stale mark and the warning line must say so.
+            mark_stale_entries(
+                [entry], self.result.findings, self.result.suppressed, self.scan_path
+            )
+            self._refresh_allow_warning()
             self._rebuild_table()
+            self.refresh_bindings()
             self.notify("Reason updated")
 
         self.app.push_screen(
@@ -2250,6 +2278,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             file_deleted = remove_entry(entry)
             self._entries.remove(entry)
             self._selected_entry_ids.discard(id(entry))
+            self._refresh_allow_warning()
             self._rebuild_table()
             self.refresh_bindings()
             if file_deleted:
@@ -2308,6 +2337,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             deleted_ids = {id(e) for e in selected_entries}
             self._entries = [e for e in self._entries if id(e) not in deleted_ids]
             self._selected_entry_ids.clear()
+            self._refresh_allow_warning()
             self._rebuild_table()
             self.refresh_bindings()
             msg = f"Removed {n} entr{'ies' if n != 1 else 'y'}"

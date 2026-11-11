@@ -590,13 +590,61 @@ def _delete_ranges(lines: list[str], ranges: list[tuple[int, int]]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _raw_entry_at(text: str, index: int) -> object:
+    """The raw TOML value of the *index*-th ``allow`` entry in *text*.
+
+    ``None`` when the text does not parse, has no allow list, or has no
+    entry at that position.
+    """
+    try:
+        raw_entries = tomllib.loads(text).get("allow", [])
+    except tomllib.TOMLDecodeError:
+        return None
+    if not isinstance(raw_entries, list) or index >= len(raw_entries):
+        return None
+    return raw_entries[index]
+
+
+def reason_edit_refusal(entry: AllowEntry) -> str | None:
+    """Why the reason of *entry* cannot be edited in place, or ``None`` if it can.
+
+    :func:`edit_entry_reason` replaces a reason it recognises and inserts one
+    where there is none. A ``reason`` key holding something other than a
+    string (``reason = true``) is neither: inserting a second ``reason`` key
+    would make the whole file unparseable, so that no entry in it applies.
+    Such an entry has to be corrected in the file by hand.
+    """
+    try:
+        text = entry.source_file.read_text()
+    except OSError as exc:
+        return f"{entry.source_file_rel} could not be read: {exc}"
+    raw = _raw_entry_at(text, entry.index_in_file)
+    if not isinstance(raw, dict):
+        return f"entry {entry.index_in_file + 1} could not be found in {entry.source_file_rel}"
+    if "reason" in raw and not isinstance(raw["reason"], str):
+        return (
+            f"its reason is not a quoted string; correct entry {entry.index_in_file + 1} "
+            f"in {entry.source_file_rel} by hand"
+        )
+    return None
+
+
 def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
     """Rewrite the reason field of an allow entry in its source file.
 
     Uses line-level surgery: finds the Nth ``[[allow]]`` block and
     replaces its ``reason = "..."`` line. If no reason line exists, one
     is inserted after the last known key in the block.
+
+    Raises ``ValueError`` without touching the file when
+    :func:`reason_edit_refusal` refuses the entry. After the write the
+    entry's validity is re-read from the file, so an entry that was invalid
+    only for want of a reason becomes valid, and one invalid for another
+    reason stays invalid.
     """
+    refusal = reason_edit_refusal(entry)
+    if refusal is not None:
+        raise ValueError(refusal)
     lines = _toml_lines(entry.source_file.read_text(), keepends=True)
 
     bounds = _find_block_bounds(
@@ -638,8 +686,13 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
                 ending = "\r\n"
         lines.insert(insert_at, f"reason = {escaped}{ending}")
 
-    entry.source_file.write_text("".join(lines))
+    text = "".join(lines)
+    entry.source_file.write_text(text)
     entry.reason = new_reason
+    raw = _raw_entry_at(text, entry.index_in_file)
+    entry.invalid = (
+        entry_validity_error(raw) if raw is not None else "an entry that could not be re-read"
+    )
 
 
 # ---------------------------------------------------------------------------

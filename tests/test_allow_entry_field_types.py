@@ -37,24 +37,32 @@ _OTHER = "111222333"
 
 _CONFIG = '[plugins]\nenabled = ["regex_pii"]\n'
 
-# TOML spellings of every non-string value type, with the type name the
-# report uses for it.
-_WRONG_TYPES = {
-    "integer": "123456782",
-    "float": "1.5",
-    "boolean": "true",
-    "array": '["123456782"]',
-    "table": '{ value = "123456782" }',
-    "date": "2026-01-01",
-    "date-time": "2026-01-01T10:00:00Z",
-}
+# TOML spellings of every non-string value type: (case id, the type name the
+# report uses, TOML source). The falsy ones matter most: a check written as
+# ``if value and not isinstance(value, str)`` lets ``match = false`` or
+# ``path = 0`` through as an ABSENT field, turning the entry into a wildcard
+# or dropping its scope, so it suppresses more than its author wrote.
+_WRONG_TYPES = [
+    ("integer", "integer", "123456782"),
+    ("integer-zero", "integer", "0"),
+    ("float", "float", "1.5"),
+    ("float-zero", "float", "0.0"),
+    ("boolean-true", "boolean", "true"),
+    ("boolean-false", "boolean", "false"),
+    ("array", "array", '["123456782"]'),
+    ("empty-array", "array", "[]"),
+    ("table", "table", '{ value = "123456782" }'),
+    ("empty-table", "table", "{}"),
+    ("date", "date", "2026-01-01"),
+    ("date-time", "date-time", "2026-01-01T10:00:00Z"),
+]
 
 _FIELDS = ("rule_id", "match", "path", "reason")
 
 _CASES = [
-    pytest.param(field, type_name, value, id=f"{field}-{type_name}")
+    pytest.param(field, type_name, value, id=f"{field}-{case_id}")
     for field in _FIELDS
-    for type_name, value in _WRONG_TYPES.items()
+    for case_id, type_name, value in _WRONG_TYPES
 ]
 
 
@@ -488,3 +496,190 @@ class TestHelpersNeverRaise:
         from zeppelin.allow_entries import redact_match
 
         assert redact_match(value) == expected
+
+
+# ---------------------------------------------------------------------------
+# TUI: editing a reason keeps the screen in step with the file
+# ---------------------------------------------------------------------------
+
+
+class TestEditReasonOnInvalidEntry:
+    def _app(self, root: Path, result):
+        from textual.app import App
+
+        from zeppelin.tui.screens import AllowListManagementScreen
+
+        class _App(App):
+            def on_mount(self) -> None:
+                self.push_screen(AllowListManagementScreen(root, ZeppelinConfig(), result))
+
+        return _App()
+
+    def test_adding_the_missing_reason_makes_the_entry_live(self, tmp_path):
+        """The INVALID mark must not outlive the defect the user just fixed.
+
+        Otherwise the screen keeps calling a now-live entry "suppresses
+        nothing" and ``S`` offers it for deletion.
+        """
+        from textual.widgets import DataTable, Static
+
+        allow = f'[[allow]]\nrule_id = "bsn"\nmatch = "{_TARGET}"\n'
+        root = _repo(tmp_path / "repo", allow)
+        result = _scan_result(root)
+
+        async def _test():
+            app = self._app(root, result)
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                screen = app.screen
+                table = screen.query_one("#allowmgmt-table", DataTable)
+                warning = screen.query_one("#allowmgmt-allow-error-warning", Static)
+                [row] = [r for r in _rows(table) if "LOCAL" in r[-1]]
+                assert "INVALID" in row[-1]
+                assert warning.display is True
+
+                await pilot.press("e")
+                await pilot.pause()
+                app.screen.dismiss("Synthetic test fixture")
+                await pilot.pause()
+
+                # The file and the scanner now agree the entry is live ...
+                assert "1 active, 1 accepted" in _scan(root).output
+                # ... and so does the screen.
+                [row] = [r for r in _rows(table) if "LOCAL" in r[-1]]
+                assert "INVALID" not in row[-1]
+                assert "STALE" not in row[-1]
+                assert warning.display is False
+                detail = str(screen.query_one("#allowmgmt-detail", Static).render())
+                assert "INVALID" not in detail
+                assert "affects 1 finding" in detail
+
+                await pilot.press("S")
+                await pilot.pause()
+                assert screen._selected_entry_ids == set()
+
+        _run(_test())
+
+    def test_reason_edit_keeps_an_entry_invalid_for_another_defect(self, tmp_path):
+        from textual.widgets import DataTable
+
+        allow = '[[allow]]\nrule_id = "bsn"\nmatch = 123456782\n'
+        root = _repo(tmp_path / "repo", allow)
+        result = _scan_result(root)
+
+        async def _test():
+            app = self._app(root, result)
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                await pilot.press("e")
+                await pilot.pause()
+                app.screen.dismiss("Synthetic test fixture")
+                await pilot.pause()
+                table = app.screen.query_one("#allowmgmt-table", DataTable)
+                [row] = [r for r in _rows(table) if "LOCAL" in r[-1]]
+                assert "INVALID" in row[-1]
+
+        _run(_test())
+
+    @pytest.mark.parametrize("value", ["true", "0", "[]", '{ text = "x" }', "2026-01-01"])
+    def test_edit_refused_when_the_reason_is_not_a_string(self, tmp_path, value):
+        """Inserting a second ``reason`` key would make the whole file unparseable."""
+        from zeppelin.tui.dialogs import EditReasonDialog
+
+        allow = (
+            f'[[allow]]\nrule_id = "bsn"\nmatch = "{_TARGET}"\nreason = {value}\n\n' + _VALID_OTHER
+        )
+        root = _repo(tmp_path / "repo", allow)
+        before = (root / ".zeppelin-allow").read_bytes()
+        result = _scan_result(root)
+
+        async def _test():
+            app = self._app(root, result)
+            notices: list[str] = []
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                screen = app.screen
+                screen.notify = lambda message, **_: notices.append(message)
+                await pilot.press("e")
+                await pilot.pause()
+                assert not isinstance(app.screen, EditReasonDialog)
+            return notices
+
+        notices = _run(_test())
+        assert (root / ".zeppelin-allow").read_bytes() == before
+        assert len(notices) == 1
+        assert "Cannot edit this reason" in notices[0]
+        assert "entry 1" in notices[0]
+        assert "by hand" in notices[0]
+
+    def test_edit_helper_refuses_a_non_string_reason(self, tmp_path):
+        from zeppelin.allow_entries import edit_entry_reason, load_allow_entries
+
+        allow = f'[[allow]]\nrule_id = "bsn"\nmatch = "{_TARGET}"\nreason = true\n'
+        root = _repo(tmp_path / "repo", allow)
+        [entry] = load_allow_entries(root)
+
+        with pytest.raises(ValueError, match="not a quoted string"):
+            edit_entry_reason(entry, "Synthetic test fixture")
+        assert (root / ".zeppelin-allow").read_text(encoding="utf-8") == allow
+
+
+# ---------------------------------------------------------------------------
+# clean: an entry corrected between classification and rewrite is kept
+# ---------------------------------------------------------------------------
+
+
+class TestApplyRemovalsRechecksValidity:
+    """``clean`` classifies, scans, then rewrites; a user can fix the file between.
+
+    The removal must re-check that the entry at that position is still the
+    invalid one. Comparing only the text rendering would take ``match = 123``
+    and ``match = "123"`` for the same entry and cut the corrected, now live
+    one.
+    """
+
+    @pytest.mark.parametrize(
+        ("classified", "on_disk"),
+        [
+            (_entry(match="123456782"), _entry(match=f'"{_TARGET}"')),
+            (_entry(match="false", path='"data.txt"'), _entry(match='"false"')),
+            (_entry(path="0"), _entry(path='"0"')),
+            (_entry(reason="true"), _entry(reason='"true"')),
+            (
+                f'[[allow]]\nrule_id = "bsn"\nmatch = "{_TARGET}"\n',
+                _entry(path='""', reason='"Reason added before the rewrite"'),
+            ),
+        ],
+        ids=[
+            "match-quoted",
+            "match-false-quoted",
+            "path-zero-quoted",
+            "reason-quoted",
+            "reason-added",
+        ],
+    )
+    def test_corrected_entry_is_not_removed(self, tmp_path, classified, on_disk):
+        from zeppelin.allow_entries import ApplyOutcome, apply_removals, load_allow_entries
+
+        root = _repo(tmp_path / "repo", _VALID_OTHER + "\n" + classified)
+        target = load_allow_entries(root)[1]
+        assert target.invalid is not None, "precondition: classified invalid"
+
+        corrected = _VALID_OTHER + "\n" + on_disk
+        (root / ".zeppelin-allow").write_text(corrected, encoding="utf-8")
+
+        result = apply_removals([target])
+
+        assert result.files[0].outcome is ApplyOutcome.SKIPPED
+        assert (root / ".zeppelin-allow").read_text(encoding="utf-8") == corrected
+
+    def test_unchanged_invalid_entry_is_removed(self, tmp_path):
+        from zeppelin.allow_entries import apply_removals, load_allow_entries
+
+        root = _repo(tmp_path / "repo", _VALID_OTHER + "\n" + _entry(match="123456782"))
+        target = load_allow_entries(root)[1]
+
+        apply_removals([target])
+
+        with open(root / ".zeppelin-allow", "rb") as f:
+            assert [e["match"] for e in tomllib.load(f)["allow"]] == [_OTHER]
