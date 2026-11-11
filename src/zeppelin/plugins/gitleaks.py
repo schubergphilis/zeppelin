@@ -51,6 +51,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from collections.abc import Set
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
@@ -78,6 +79,11 @@ _LOST_BYTE = "\ufffd"
 
 # gitleaks skips a match when the line(s) it sits on contain this comment.
 _GITLEAKS_IGNORE_COMMENT = b"gitleaks:allow"
+
+# gitleaks tags a report item whose secret it found only after decoding the
+# file's text: "decoded:base64", "decoded:hex", "decoded:percent",
+# "decoded:unicode" (beside "decode-depth:N").
+_DECODED_TAG_PREFIX = "decoded:"
 
 # Metadata flag on a finding gitleaks reported under a name several files
 # share, when the secret could not be pinned to one of them (see
@@ -154,6 +160,14 @@ def _holds_secret(path: Path, secret: bytes, line: int | None) -> _Held:
         os.close(fd)
 
 
+def _is_decoded(item: dict[str, Any]) -> bool:
+    """Whether gitleaks found this report item's secret only after decoding text."""
+    tags = item.get("Tags")
+    if not isinstance(tags, list):
+        return False
+    return any(isinstance(tag, str) and tag.startswith(_DECODED_TAG_PREFIX) for tag in tags)
+
+
 def _behind_symlink(root: Path, name: str) -> bool:
     """Whether *name*, or a directory on the way to it below *root*, is a symbolic link.
 
@@ -182,10 +196,12 @@ class _LossyNameResolver:
     2. else, an out-of-scope candidate holding it on the reported line
        absorbs the item — it is that file's finding and is dropped. Only for
        an item without a commit (a history finding is not explained by what
-       a file holds now); each out-of-scope file absorbs at most one item
-       per (line, rule, secret), the one it can have produced; and never a
-       file gitleaks visibly did not report — one that is, or sits behind, a
-       symbolic link, or whose holding lines carry ``gitleaks:allow``;
+       a file holds now) that gitleaks did not decode (a decoded item never
+       came from a file holding the secret literally); each out-of-scope
+       file absorbs at most one item per (line, rule, secret), the one it
+       can have produced; and never a file gitleaks visibly did not report —
+       one that is, or sits behind, a symbolic link, or whose holding lines
+       carry ``gitleaks:allow``;
     3. else, the in-scope candidates holding the secret anywhere (a line
        count gitleaks and this check disagree on, or a value on the line
        after the one gitleaks reports);
@@ -196,17 +212,21 @@ class _LossyNameResolver:
     Step 2 assumes gitleaks reported the out-of-scope file. The two visible
     reasons it would not are checked; a ``.gitleaksignore`` entry or an
     allow-list in the repository's gitleaks configuration is not evaluated.
-    If such a rule mutes the out-of-scope holder while an in-scope twin holds
-    the same secret, unconfirmably, on the same line, the item is absorbed.
+    If such a rule mutes the out-of-scope holder while gitleaks reports the
+    same secret, undecoded, for an in-scope twin on that line although the
+    twin holds it on another line (the value on the line after its key, a
+    line count that disagrees), the item is absorbed.
 
     A single candidate needs no check. Indexes are built once per scan and
     directory listings are cached, so the cost grows with the number of
     findings plus files, not their product.
     """
 
-    def __init__(self, root: Path, allowed: set[str]) -> None:
+    def __init__(self, root: Path, allowed: set[str], decoded: Set[int] = frozenset()) -> None:
         self._root = root
         self._allowed = allowed
+        # id() of each finding gitleaks tagged as decoded (see GitleaksPlugin._decoded).
+        self._decoded = decoded
         self._in_scope: dict[str, list[str]] | None = None
         self._listings: dict[str, dict[str, list[str]]] = {}
         self._absorbed: set[tuple[str, int | None, str, str]] = set()
@@ -232,7 +252,7 @@ class _LossyNameResolver:
         if on_line:
             return self._assign(finding, on_line)
 
-        if finding.commit is None:
+        if finding.commit is None and id(finding) not in self._decoded:
             for name in candidates:
                 if name in self._allowed or not self._can_have_produced(name, checks[name]):
                     continue
@@ -424,6 +444,12 @@ class GitleaksPlugin:
         self._suppress_placeholder_values: frozenset[str] = frozenset(
             v.upper() for v in _DEFAULT_PLACEHOLDER_VALUES
         )
+        # id() of each finding of the report being processed that gitleaks
+        # tagged as decoded. Kept beside the findings instead of in their
+        # metadata so it reaches the lossy-name resolver and nothing else; the
+        # ids are valid only while the parsed list is alive, so the set is
+        # rebuilt by every parse and emptied when the scan is done.
+        self._decoded: set[int] = set()
 
     @classmethod
     def config_schema(cls) -> list[ConfigOption]:
@@ -587,7 +613,10 @@ class GitleaksPlugin:
                 return []
 
             findings = self._parse_report(report_path, context.root)
-            return self._filter_excluded(findings, context)
+            try:
+                return self._filter_excluded(findings, context)
+            finally:
+                self._decoded = set()
 
     def _filter_excluded(self, findings: list[Finding], context: ScanContext) -> list[Finding]:
         """Restrict findings to files that are in scope for this scan.
@@ -605,7 +634,7 @@ class GitleaksPlugin:
         secrets) — the old short-circuit surfaced all of them as a false RED.
         """
         allowed = {str(p) for p in context.files}
-        resolver = _LossyNameResolver(context.root, allowed)
+        resolver = _LossyNameResolver(context.root, allowed, self._decoded)
         filtered: list[Finding] = []
         dropped = 0
         for finding in findings:
@@ -650,10 +679,13 @@ class GitleaksPlugin:
 
         findings = []
         suppressed_count = 0
+        self._decoded = set()
         for item in raw:
             finding = self._convert(item, root)
             if finding is None:
                 continue
+            if _is_decoded(item):
+                self._decoded.add(id(finding))
             if self._is_placeholder_value(finding.match):
                 suppressed_count += 1
                 logger.debug(

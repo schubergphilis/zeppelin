@@ -496,6 +496,72 @@ class TestGitleaksNameMapping:
         _make_file(tmp_path, b"conf\xea.env", b"token = example-match\n")
         assert self._filter(tmp_path, [_finding("conf�.env")], files) == []
 
+    # -- an item gitleaks decoded is never an out-of-scope literal holder's -----
+
+    def _filter_report(
+        self, root: Path, items: list[tuple[int, list[str] | None]], files: list[str]
+    ) -> list[Finding]:
+        """Parse a fabricated gitleaks report of (line, tags) items, then filter it."""
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        value = _finding("unused").match
+        report = [
+            {"File": "conf�.env", "RuleID": "rule", "StartLine": line, "Secret": value}
+            | ({} if tags is None else {"Tags": tags})
+            for line, tags in items
+        ]
+        report_path = root.parent / f"{root.name}-gitleaks-report.json"
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        plugin = GitleaksPlugin()
+        parsed = plugin._parse_report(report_path, root)
+        context = ScanContext(root=root, files=[Path(f) for f in files])
+        return plugin._filter_excluded(parsed, context)
+
+    @pytest.mark.parametrize("encoding", ["base64", "hex", "percent", "unicode"])
+    def test_decoded_item_is_never_absorbed(self, tmp_path: Path, encoding: str) -> None:
+        # The excluded twin holds the value literally on the reported line and
+        # nothing mutes it visibly, but gitleaks says it found this item by
+        # decoding: no literal holder produced it, so it is the in-scope file's.
+        root = tmp_path / "repo"
+        root.mkdir()
+        files = self._twins(root, b"blob: ZXhhbXBsZQ==\n", _HOLDER_LINE)
+        tags = [f"decoded:{encoding}", "decode-depth:1"]
+        kept = self._filter_report(root, [(1, tags)], files)
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    @pytest.mark.parametrize("decoded_first", [True, False])
+    def test_literal_item_is_absorbed_and_its_decoded_double_is_kept(
+        self, tmp_path: Path, decoded_first: bool
+    ) -> None:
+        # Two items with the same file, line, rule and value (so the same
+        # finding id): the undecoded one is the excluded twin's, the decoded
+        # one is not, whichever comes first in the report.
+        root = tmp_path / "repo"
+        root.mkdir()
+        files = self._twins(root, b"blob: ZXhhbXBsZQ==\n", _HOLDER_LINE)
+        items: list[tuple[int, list[str] | None]] = [(1, ["decoded:base64"]), (1, [])]
+        kept = self._filter_report(root, items if decoded_first else items[::-1], files)
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    @pytest.mark.parametrize("tags", [None, [], ["decode-depth:1"], ["key", "undecoded:x"]])
+    def test_item_without_a_decoded_tag_is_still_absorbed(
+        self, tmp_path: Path, tags: list[str] | None
+    ) -> None:
+        # The genuine excluded twin: its own item must not land on the clean file.
+        root = tmp_path / "repo"
+        root.mkdir()
+        files = self._twins(root, b"nothing here\n", _HOLDER_LINE)
+        assert self._filter_report(root, [(1, tags)], files) == []
+
+    def test_decoded_tags_stay_out_of_the_finding(self, tmp_path: Path) -> None:
+        root = tmp_path / "repo"
+        root.mkdir()
+        files = self._twins(root, b"blob: ZXhhbXBsZQ==\n", b"nothing here\n")
+        (kept,) = self._filter_report(root, [(1, ["decoded:base64", "decode-depth:1"])], files)
+        assert "decod" not in json.dumps(kept.metadata) + kept.description
+
     # -- the secret is in an in-scope twin, but not on the reported line ---------
 
     def test_secret_off_the_reported_line_goes_to_the_twin_holding_it(
@@ -958,6 +1024,25 @@ class TestTwinGitleaksDidNotReport:
         (repo / "vault" / "app.env").write_bytes(f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
         os.symlink(b"vault", os.path.join(os.fsencode(repo), b"d\xe8"))
         self._assert_in_scope_flagged(repo, xdg, "d\\xe9/app.env")
+
+    def test_twin_muted_by_a_gitleaks_configuration_allow_list(
+        self, tmp_path: Path, xdg: Path
+    ) -> None:
+        # Zeppelin does not evaluate the repository's gitleaks configuration,
+        # but gitleaks tags the one item it reports as decoded, and a decoded
+        # item cannot be the excluded twin's literal value.
+        config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
+        repo = _repo(tmp_path, config)
+        (repo / ".gitleaks.toml").write_text(
+            "[extend]\nuseDefault = true\n\n"
+            '[allowlist]\nregexTarget = "line"\nregexes = ["^GITHUB_TOKEN"]\n',
+            encoding="utf-8",
+        )
+        _make_file(repo, b"conf\xe9.env", _b64_token_line())
+        _make_file(repo, b"conf\xe8.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        self._assert_in_scope_flagged(repo, xdg, "conf\\xe9.env")
+        proc = _zeppelin("scan", ".", "--format", "json", "--no-cache", cwd=repo, xdg=xdg)
+        assert "decoded:" not in _stdout(proc, xdg)  # the tag is not part of any output
 
     def test_genuine_excluded_twin_beside_a_clean_file_stays_green(
         self, tmp_path: Path, xdg: Path
