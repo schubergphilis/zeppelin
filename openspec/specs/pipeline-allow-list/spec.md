@@ -226,6 +226,7 @@ Per-directory `.zeppelin-allow` files in TOML format define allow entries. Each 
 - WHEN allow-list resolution runs
 - THEN both findings are marked as allowed
 - AND at least one finding uses the reason supplied by the first matching entry in iteration order
+
 ### Requirement: inline-comments
 
 The system SHALL recognize `# zeppelin: allow(<rule_id>, reason="<reason>")` in hash-comment languages.
@@ -288,6 +289,7 @@ Inline comments in source files suppress individual findings on the same line or
 - GIVEN a finding on line 1 and no inline comment on that line
 - WHEN allow-list resolution runs
 - THEN no crash occurs and the finding is not marked as allowed
+
 ### Requirement: mandatory-justification
 
 The system SHALL skip file-based allow entries that have no reason or an empty reason.
@@ -309,6 +311,7 @@ Every allow entry requires a reason explaining why the suppression is acceptable
 - AND a finding with rule "bsn" on that line
 - WHEN allow-list resolution runs
 - THEN the finding is marked as allowed with a default reason indicating no reason was given
+
 ### Requirement: path-scoping
 
 The system SHALL apply a file-scoped entry only to findings in that exact file.
@@ -365,6 +368,7 @@ File-based allow entries can optionally restrict their scope to a specific file 
 - WHEN allow-list resolution runs
 - THEN the entry is ignored and no finding is marked as allowed by it
 - AND a warning is logged
+
 ### Requirement: allowed-finding-marking
 
 The system SHALL set `allowed` to true on matched findings.
@@ -386,6 +390,7 @@ When a finding matches an allow-list entry, the finding is mutated in place to r
 - GIVEN a finding that does not match any allow entry
 - WHEN allow-list resolution runs
 - THEN the finding has allowed=false
+
 ### Requirement: file-writing
 
 The system writes `.zeppelin-allow` files when users add allow-list entries (via the TUI or the `zeppelin baseline` command). Written entries follow the same `[[allow]]` schema defined in `directory-scoped-files` (`rule_id`, `match`, `reason`, optional `path`). Special characters in `match` and `reason` values SHALL be escaped for TOML basic strings (backslashes, double quotes, newlines, carriage returns, tabs). All writes must produce cross-platform-safe TOML that parses back on any OS.
@@ -480,6 +485,7 @@ The allow-list dialog must remain usable regardless of the length of the finding
 - **WHEN** the allow-list dialog is opened for that finding
 - **THEN** the finding summary is displayed in full without truncation
 - **AND** all interactive controls are visible and reachable
+
 ### Requirement: parse-error-reporting
 
 When `.zeppelin-allow` files fail to parse, the system SHALL report these errors to the user instead of silently skipping them. The allow-list loading function SHALL return parse error information alongside successfully loaded entries.
@@ -516,6 +522,7 @@ Parse errors affect which findings are marked as allowed. Users must be aware of
 
 - **WHEN** all `.zeppelin-allow` files parse successfully
 - **THEN** no parse error warning is displayed
+
 ### Requirement: source-attribution
 
 The system SHALL set the allow source to ORG_FILE when matched by an entry from an org-level `.zeppelin-allow` (loaded from the `--org-config` directory).
@@ -569,6 +576,7 @@ Each allowed finding records whether it was matched by a file-based entry or an 
 - GIVEN a finding that matches both an org-level and a repo-level entry
 - WHEN allow-list resolution runs
 - THEN the allow source is ORG_FILE
+
 ### Requirement: org-allow-list
 
 The system SHALL load `.zeppelin-allow` files from an optional org config directory (the same directory passed via `--org-config`) in addition to the repo-level `.zeppelin-allow` files. Both sets of entries apply (union semantics).
@@ -611,3 +619,14 @@ When `--org-config` is not provided, org-level allow-list loading is skipped.
 - GIVEN no `--org-config` flag
 - WHEN allow-list resolution runs
 - THEN only repo-level `.zeppelin-allow` files are loaded
+
+### Requirement: printable-spelling-matching
+
+An allow file is UTF-8 TOML, so `path` and `match` SHALL be compared with the printable spelling of the finding's file path and match (`undecodable-file-names` in `shared-data-models`). For a file name that is valid UTF-8 the printable spelling is the name itself; for one that is not, it is the spelling every report prints, so the name can be copied from a report into an entry. Names are compared exactly, never Unicode-normalised.
+
+#### Scenario: entry for a file name that is not valid UTF-8
+
+- GIVEN a finding in a file whose name is the bytes `schl\xfcssel.jks`
+- AND an entry with `path = "schl\\xfcssel.jks"` (TOML for the printed name)
+- WHEN allow-list resolution runs
+- THEN the finding is marked as allowed
