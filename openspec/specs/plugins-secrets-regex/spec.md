@@ -211,14 +211,14 @@ For an ODBC/ADO.NET connection string:
 
 #### Scenario: an "@" later on the line withholds host metadata and nothing else
 
-- GIVEN the line "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app  # owner: jan.devries@exampleco.example"
+- GIVEN the line "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app?sslmode=require  # owner: jan.devries@exampleco.example"
 - WHEN the connection-string detector runs
 - THEN the same findings are produced as for the line without the comment, with the same match and confidence — the SECRET finding and the INFRASTRUCTURE finding for the host
 - AND the SECRET finding's metadata is {"scheme": "postgres"}
 
 #### Scenario: an "@" on another line does not matter
 
-- GIVEN the canonical URL on a line of its own, with an e-mail address on the line before and on the line after
+- GIVEN the same URL on a line of its own, with an e-mail address on the line before and on the line after
 - WHEN the connection-string detector runs
 - THEN the SECRET finding's metadata is {"scheme": "postgres", "hostname": "db-01.corp.exampleco.internal", "host_class": "internal"}
 
@@ -248,7 +248,7 @@ For an ODBC/ADO.NET connection string:
 
 #### Known tradeoff: an `@` in a path drops host context
 
-A URL such as "sftp://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/home/svc@exampleco/drop" has an unambiguous host, but is indistinguishable from the ambiguous case without guessing. Its findings lose `hostname`, `host_class` and `source_url`; the findings themselves, and the host as the INFRASTRUCTURE finding's (masked) match, are unaffected.
+A URL with an `@` in its path — an SFTP URL into a home directory named after an e-mail address, say — has an unambiguous host, but is indistinguishable from the ambiguous case without guessing. Its findings lose `hostname`, `host_class` and `source_url`; the findings themselves, and the host as the INFRASTRUCTURE finding's (masked) match, are unaffected.
 
 #### Known tradeoff: a URL literal split across lines inside its password
 

@@ -222,22 +222,22 @@ The system SHALL provide two helpers for that reduction. `is_plain_host(text)` S
 
 #### Scenario: host cannot be determined from an ambiguous location
 
-- GIVEN the location "postgres://svc_app:Zq8Synthetic@MidSynthFragment#Pw3x@db-01.corp.exampleco.internal:5432/app"
+- GIVEN the location "mongodb://svc_app:Zq8Synthetic@MidSynthFragment/Pw3x@db-01.corp.exampleco.internal:27017/app", or the same with "#" or "?" in place of the "/"
 - WHEN it is reduced with credential_free_host
 - THEN the result is nothing (not "midsynthfragment", which is a piece of the password)
 
 #### Scenario: IPv6 literal without brackets is not a certain host
 
-- GIVEN the location "postgres://svc_app:Zq8SyntheticPw3x@fd00:10::5/app"
+- GIVEN a location whose host is an IPv6 literal written without brackets, with or without a trailing port-like group
 - WHEN it is reduced with credential_free_host
 - THEN the result is nothing
-- AND for "postgres://svc_app:Zq8SyntheticPw3x@[fd00:10::5]:5432/app" the result is "[fd00:10::5]:5432"
+- AND for the same literal in brackets, followed by ":5432", the result is the bracketed literal and the port
 
 #### Scenario: scheme-less location with credentials is reduced to its host
 
-- GIVEN the location "deploy:Zq8SyntheticPw3x@registry.corp.exampleco.internal:5000"
+- GIVEN the location "svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5000"
 - WHEN it is reduced with credential_free_host
-- THEN the result is "registry.corp.exampleco.internal:5000"
+- THEN the result is "db-01.corp.exampleco.internal:5000"
 
 #### Scenario: declared key holding the raw match is masked
 
@@ -247,7 +247,7 @@ The system SHALL provide two helpers for that reduction. `is_plain_host(text)` S
 
 #### Scenario: credentialed URL under a declared key is scrubbed
 
-- GIVEN an INFRASTRUCTURE finding with match "registry.corp.exampleco.internal" and a declared key holding "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/app?sslmode=require"
+- GIVEN an INFRASTRUCTURE finding whose match is a different host, and a declared key holding "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/app?sslmode=require"
 - WHEN the metadata projection is built
 - THEN the value is "postgres://***@db-01.corp.exampleco.internal/app?***"
 
