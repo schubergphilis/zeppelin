@@ -19,6 +19,7 @@ its own error handling.
 
 import base64
 import dataclasses
+import hashlib
 import json
 import os
 import shutil
@@ -44,6 +45,11 @@ KEYSTORE_RAW = os.fsdecode(KEYSTORE_BYTES)  # "schl\udcfcssel.jks"
 KEYSTORE_SHOWN = "schl\\xfcssel.jks"  # what every report must print
 
 _PLAIN_CONFIG = '[plugins]\nenabled = ["secrets_regex"]\n'
+
+# A line holding the placeholder value of ``_finding``, and gitleaks' inline
+# ignore comment, which makes gitleaks skip the line it is appended to.
+_HOLDER_LINE = b"token = example-match\n"
+_IGNORE_COMMENT = b"  # gitleaks:allow\n"
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +438,78 @@ class TestGitleaksNameMapping:
         (kept,) = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
         assert kept.metadata["file_attribution_candidates"] == ["conf\\xe9.env"]
         assert "xe8" not in kept.description
+
+    # -- an out-of-scope twin gitleaks did not report absorbs nothing ---------
+
+    def test_twin_muted_by_an_inline_ignore_comment_absorbs_nothing(self, tmp_path: Path) -> None:
+        # gitleaks skips a line carrying its inline ignore comment, so the one
+        # item it reports is the in-scope file's (decoded from base64 there).
+        muted = _HOLDER_LINE[:-1] + _IGNORE_COMMENT
+        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", muted)
+        kept = self._filter(tmp_path, [_finding("conf�.env")], files)
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    def test_ignore_comment_after_a_multi_line_secret_mutes_the_twin(self, tmp_path: Path) -> None:
+        # The comment counts on every line the secret spans, not only the first.
+        spanning = "first-half\nsecond-half"
+        muted = b"key: first-half\nsecond-half" + _IGNORE_COMMENT
+        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", muted)
+        kept = self._filter(tmp_path, [_finding("conf�.env", match=spanning)], files)
+        assert [f.file_path for f in kept] == files
+
+    def test_ignore_comment_on_another_line_does_not_stop_absorption(self, tmp_path: Path) -> None:
+        # Only the lines holding the secret matter: this twin's secret line is
+        # not muted, gitleaks reported it, and the clean in-scope file stays clean.
+        holder = b"token = example-match\n" + b"other = 1  # gitleaks:allow\n"
+        files = self._twins(tmp_path, b"nothing here\n", b"# gitleaks:allow\n" + holder)
+        reported = dataclasses.replace(_finding("conf�.env"), line_number=2)
+        assert self._filter(tmp_path, [reported], files) == []
+
+    def test_symlink_twin_absorbs_nothing(self, tmp_path: Path) -> None:
+        # gitleaks does not follow symbolic links: it never reported the twin.
+        _make_file(tmp_path, b"conf\xe9.env", b"blob: ZXhhbXBsZQ==\n")
+        (tmp_path / "vault").mkdir()
+        (tmp_path / "vault" / "real.env").write_bytes(b"token = example-match\n")
+        os.symlink(b"vault/real.env", os.path.join(os.fsencode(tmp_path), b"conf\xe8.env"))
+        files = [os.fsdecode(b"conf\xe9.env")]
+        kept = self._filter(tmp_path, [_finding("conf�.env")], files)
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    def test_twin_behind_a_symlinked_directory_absorbs_nothing(self, tmp_path: Path) -> None:
+        os.mkdir(os.path.join(os.fsencode(tmp_path), b"d\xe9"))
+        _make_file(tmp_path / os.fsdecode(b"d\xe9"), b"app.env", b"blob: ZXhhbXBsZQ==\n")
+        (tmp_path / "vault").mkdir()
+        (tmp_path / "vault" / "app.env").write_bytes(b"token = example-match\n")
+        os.symlink(b"vault", os.path.join(os.fsencode(tmp_path), b"d\xe8"))
+        files = [os.fsdecode(b"d\xe9/app.env")]
+        kept = self._filter(tmp_path, [_finding("d�/app.env")], files)
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    def test_second_twin_still_absorbs_when_the_first_is_muted(self, tmp_path: Path) -> None:
+        # A muted twin is passed over, not a reason to stop looking: the third
+        # file holds the secret unmuted and accounts for the item.
+        muted = _HOLDER_LINE[:-1] + _IGNORE_COMMENT
+        files = self._twins(tmp_path, b"nothing here\n", muted)
+        _make_file(tmp_path, b"conf\xea.env", b"token = example-match\n")
+        assert self._filter(tmp_path, [_finding("conf�.env")], files) == []
+
+    # -- the secret is in an in-scope twin, but not on the reported line ---------
+
+    def test_secret_off_the_reported_line_goes_to_the_twin_holding_it(
+        self, tmp_path: Path
+    ) -> None:
+        # gitleaks reports the line where its match starts (the key); the value
+        # sits on the next line. Only one twin holds it: that file, unflagged.
+        _make_file(tmp_path, b"conf\xe9.env", b"token =\n  example-match\n")
+        _make_file(tmp_path, b"conf\xe8.env", b"nothing here\n")
+        files = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env")]
+        kept = self._filter(tmp_path, [_finding("conf�.env")], files)
+        assert [(f.file_path, f.line_number) for f in kept] == [(files[0], 1)]
+        assert "file_attribution" not in kept[0].metadata
+        assert kept[0].description == ""
 
     # -- robustness ------------------------------------------------------------
 
@@ -830,6 +908,84 @@ class TestExcludedTwinCannotSwallowAnInScopeSecret:
 
 
 _TOKEN = "ghp_" + "".join("q7Wz2Kx9Lm"[(i * 7) % 10] for i in range(36))
+
+
+def _b64_token_line() -> bytes:
+    """The token base64-encoded on line 1 (gitleaks decodes it; raw bytes cannot confirm it)."""
+    return b"blob: " + base64.b64encode(f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode()) + b"\n"
+
+
+@pytest.mark.real_gitleaks
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
+class TestTwinGitleaksDidNotReport:
+    """An excluded twin gitleaks skipped cannot account for the item gitleaks did report."""
+
+    def _assert_in_scope_flagged(self, repo: Path, xdg: Path, shown: str) -> None:
+        code, payload = _scan_json(repo, xdg, "--no-cache")
+        assert code == 2, payload
+        found = [(f["file_path"], f["line_number"]) for f in payload["findings"]]
+        assert found == [(shown, 1)]
+        assert payload["findings"][0]["metadata"]["file_attribution"] == "ambiguous-file-name"
+
+    def test_twin_line_carries_the_inline_ignore_comment(self, tmp_path: Path, xdg: Path) -> None:
+        config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
+        repo = _repo(tmp_path, config)
+        _make_file(repo, b"conf\xe9.env", _b64_token_line())
+        muted = f'GITHUB_TOKEN = "{_TOKEN}"'.encode() + b"  # gitleaks:allow\n"
+        _make_file(repo, b"conf\xe8.env", muted)
+        self._assert_in_scope_flagged(repo, xdg, "conf\\xe9.env")
+
+    def test_twin_is_a_symlink(self, tmp_path: Path, xdg: Path) -> None:
+        config = (
+            'exclude_paths = ["conf\\\\xe8.env", "vault/**"]\n[plugins]\nenabled = ["gitleaks"]\n'
+        )
+        repo = _repo(tmp_path, config)
+        _make_file(repo, b"conf\xe9.env", _b64_token_line())
+        (repo / "vault").mkdir()
+        (repo / "vault" / "real.env").write_bytes(f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        os.symlink(b"vault/real.env", os.path.join(os.fsencode(repo), b"conf\xe8.env"))
+        self._assert_in_scope_flagged(repo, xdg, "conf\\xe9.env")
+
+    def test_twin_sits_behind_a_symlinked_directory(self, tmp_path: Path, xdg: Path) -> None:
+        config = (
+            'exclude_paths = ["d\\\\xe8", "d\\\\xe8/**", "vault/**"]\n'
+            '[plugins]\nenabled = ["gitleaks"]\n'
+        )
+        repo = _repo(tmp_path, config)
+        os.mkdir(os.path.join(os.fsencode(repo), b"d\xe9"))
+        _make_file(repo / os.fsdecode(b"d\xe9"), b"app.env", _b64_token_line())
+        (repo / "vault").mkdir()
+        (repo / "vault" / "app.env").write_bytes(f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        os.symlink(b"vault", os.path.join(os.fsencode(repo), b"d\xe8"))
+        self._assert_in_scope_flagged(repo, xdg, "d\\xe9/app.env")
+
+    def test_genuine_excluded_twin_beside_a_clean_file_stays_green(
+        self, tmp_path: Path, xdg: Path
+    ) -> None:
+        config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
+        repo = _repo(tmp_path, config)
+        _make_file(repo, b"conf\xe9.env", b"NOTHING = here\n")
+        _make_file(repo, b"conf\xe8.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        code, payload = _scan_json(repo, xdg, "--no-cache")
+        assert (code, payload["findings"]) == (0, [])
+
+
+@pytest.mark.real_gitleaks
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
+def test_gitleaks_value_on_the_line_after_the_key_is_reported(tmp_path: Path, xdg: Path) -> None:
+    """gitleaks reports the key's line; the value on the next line still pins the file."""
+    repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
+    # Derived at run time: a synthetic value with enough entropy for gitleaks' generic rule.
+    digest = hashlib.sha256(b"exampleco synthetic value").digest()
+    value = base64.b32encode(digest).decode().lower()[:36]
+    _make_file(repo, b"conf\xe9.env", b"api_key =\n  " + f'"{value}"\n'.encode())
+    _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
+
+    code, payload = _scan_json(repo, xdg, "--no-cache")
+    assert code == 2, payload
+    found = [(f["file_path"], f["line_number"]) for f in payload["findings"]]
+    assert found == [("conf\\xe9.env", 1)]
+    assert "file_attribution" not in payload["findings"][0]["metadata"]
 
 
 class TestEveryCommandWritesValidUtf8:

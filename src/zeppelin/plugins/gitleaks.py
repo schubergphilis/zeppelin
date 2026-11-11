@@ -52,7 +52,7 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.pathutil import escape_undecodable
@@ -76,6 +76,9 @@ _DISABLE_HINT = (
 
 _LOST_BYTE = "\ufffd"
 
+# gitleaks skips a match when the line(s) it sits on contain this comment.
+_GITLEAKS_IGNORE_COMMENT = b"gitleaks:allow"
+
 # Metadata flag on a finding gitleaks reported under a name several files
 # share, when the secret could not be pinned to one of them (see
 # _LossyNameResolver); the value names the reason.
@@ -95,7 +98,17 @@ def _report_spelling(name: str) -> str:
     return "".join(_LOST_BYTE if 0xDC80 <= ord(char) <= 0xDCFF else char for char in name)
 
 
-def _holds_secret(path: Path, secret: bytes, line: int | None) -> tuple[bool, bool]:
+class _Held(NamedTuple):
+    """What a candidate file's raw bytes say about a reported secret."""
+
+    anywhere: bool = False
+    on_line: bool = False
+    # The lines the secret spans, from the reported line, carry gitleaks'
+    # own inline ignore comment: gitleaks does not report such a match.
+    ignored_inline: bool = False
+
+
+def _holds_secret(path: Path, secret: bytes, line: int | None) -> _Held:
     """Whether a regular file's raw bytes contain *secret* anywhere, and starting on *line*.
 
     Raw bytes, memory-mapped: neither size nor binary content limits the check
@@ -109,31 +122,50 @@ def _holds_secret(path: Path, secret: bytes, line: int | None) -> tuple[bool, bo
     """
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
-            return False, False
+            return _Held()
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except OSError:
-        return False, False
+        return _Held()
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
-            return False, False
+            return _Held()
         with mmap.mmap(fd, 0, access=mmap.ACCESS_READ) as data:
             if data.find(secret) < 0:
-                return False, False
+                return _Held()
             if line is None or line < 1:
-                return True, False
+                return _Held(anywhere=True)
             start = 0
             for _ in range(line - 1):
                 start = data.find(b"\n", start) + 1
                 if start == 0:
-                    return True, False
+                    return _Held(anywhere=True)
             end = data.find(b"\n", start)
             hit = data.find(secret, start)
-            return True, hit >= 0 and (end < 0 or hit < end)
+            if hit < 0 or 0 <= end <= hit:
+                return _Held(anywhere=True)
+            last = data.find(b"\n", hit + len(secret))
+            span_end = len(data) if last < 0 else last
+            ignored = data.find(_GITLEAKS_IGNORE_COMMENT, start, span_end) >= 0
+            return _Held(anywhere=True, on_line=True, ignored_inline=ignored)
     except (OSError, ValueError):
-        return False, False
+        return _Held()
     finally:
         os.close(fd)
+
+
+def _behind_symlink(root: Path, name: str) -> bool:
+    """Whether *name*, or a directory on the way to it below *root*, is a symbolic link.
+
+    gitleaks does not follow symbolic links when it walks a directory, so it
+    reports nothing under such a path.
+    """
+    current = root
+    for part in name.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
 
 
 class _LossyNameResolver:
@@ -150,13 +182,22 @@ class _LossyNameResolver:
     2. else, an out-of-scope candidate holding it on the reported line
        absorbs the item — it is that file's finding and is dropped. Only for
        an item without a commit (a history finding is not explained by what
-       a file holds now), and each out-of-scope file absorbs at most one
-       item per (line, rule, secret), the one it can have produced;
+       a file holds now); each out-of-scope file absorbs at most one item
+       per (line, rule, secret), the one it can have produced; and never a
+       file gitleaks visibly did not report — one that is, or sits behind, a
+       symbolic link, or whose holding lines carry ``gitleaks:allow``;
     3. else, the in-scope candidates holding the secret anywhere (a line
-       count gitleaks and this check disagree on);
+       count gitleaks and this check disagree on, or a value on the line
+       after the one gitleaks reports);
     4. else, every in-scope candidate, flagged in ``description`` and
        ``metadata`` — a finding reported against one file too many is
        reviewable, a dropped secret is not.
+
+    Step 2 assumes gitleaks reported the out-of-scope file. The two visible
+    reasons it would not are checked; a ``.gitleaksignore`` entry or an
+    allow-list in the repository's gitleaks configuration is not evaluated.
+    If such a rule mutes the out-of-scope holder while an in-scope twin holds
+    the same secret, unconfirmably, on the same line, the item is absorbed.
 
     A single candidate needs no check. Indexes are built once per scan and
     directory listings are cached, so the cost grows with the number of
@@ -184,24 +225,37 @@ class _LossyNameResolver:
         checks = {
             name: _holds_secret(self._root / name, secret, finding.line_number)
             if secret
-            else (False, False)
+            else _Held()
             for name in candidates
         }
-        on_line = [name for name in in_scope if checks[name][1]]
+        on_line = [name for name in in_scope if checks[name].on_line]
         if on_line:
             return self._assign(finding, on_line)
 
         if finding.commit is None:
             for name in candidates:
+                if name in self._allowed or not self._can_have_produced(name, checks[name]):
+                    continue
                 key = (name, finding.line_number, finding.rule_id, finding.match)
-                if name not in self._allowed and checks[name][1] and key not in self._absorbed:
+                if key not in self._absorbed:
                     self._absorbed.add(key)
                     return []
 
-        anywhere = [name for name in in_scope if checks[name][0]]
+        anywhere = [name for name in in_scope if checks[name].anywhere]
         if anywhere:
             return self._assign(finding, anywhere)
         return self._flag(finding, in_scope)
+
+    def _can_have_produced(self, name: str, held: _Held) -> bool:
+        """Whether gitleaks can have reported the item for out-of-scope file *name*.
+
+        The file must hold the secret on the reported line, and gitleaks must
+        not visibly have skipped it: it does not follow symbolic links and it
+        ignores a match on lines carrying ``gitleaks:allow``. A file gitleaks
+        did not report cannot account for a report item, so the item is an
+        in-scope file's.
+        """
+        return held.on_line and not held.ignored_inline and not _behind_symlink(self._root, name)
 
     @staticmethod
     def _assign(finding: Finding, names: list[str]) -> list[Finding]:
