@@ -227,22 +227,121 @@ def redact_match(match: str, visible_chars: int = 4) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _escape_toml_string(value: str) -> str:
-    """Escape special characters for a TOML basic string.
+def _build_toml_escapes() -> dict[int, str]:
+    # TOML 1.0 basic strings: "Any Unicode character may be used except those
+    # that must be escaped: quotation mark, backslash, and the control
+    # characters other than tab (U+0000 to U+0008, U+000A to U+001F, U+007F)."
+    # Tab is legal unescaped; it is escaped anyway so it stays visible in a
+    # review diff. Everything outside this table (including U+2028/U+2029
+    # and non-BMP characters) is legal literally and written as-is.
+    table = {c: f"\\u{c:04X}" for c in [*range(0x20), 0x7F]}
+    table |= {ord("\t"): "\\t", ord("\n"): "\\n", ord("\r"): "\\r"}
+    table |= {ord('"'): '\\"', ord("\\"): "\\\\"}
+    return table
 
-    TOML basic strings (delimited by ``"..."``) cannot contain literal
-    newlines, carriage returns, or tabs — these must be represented as
-    escape sequences (``\\n``, ``\\r``, ``\\t``).  Backslashes and
-    double-quotes are escaped first so that the escape sequences
-    themselves are not double-escaped.
+
+_TOML_ESCAPES = _build_toml_escapes()
+
+
+def escape_toml_string(value: str) -> str:
+    """Return *value* as a quoted, single-line TOML basic string.
+
+    The result round-trips: ``tomllib.loads(f"v = {escape_toml_string(s)}")``
+    yields *s* for every string *s* that is valid Unicode. This is the only
+    TOML string encoder for ``.zeppelin-allow`` files — a value it cannot
+    represent would make the whole file unparseable, so that no entry in it
+    applies.
     """
-    return (
-        value.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-        .replace("\t", "\\t")
-    )
+    return '"' + value.translate(_TOML_ESCAPES) + '"'
+
+
+# ---------------------------------------------------------------------------
+# Appending
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class NewAllowEntry:
+    """An ``[[allow]]`` entry to be appended to a ``.zeppelin-allow`` file."""
+
+    rule_id: str
+    match: str
+    reason: str
+    path: str | None = None  # scope path; omitted from the file when empty
+
+
+def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
+    lines = [
+        "[[allow]]",
+        f"rule_id = {escape_toml_string(entry.rule_id)}",
+        f"match = {escape_toml_string(entry.match)}",
+        f"reason = {escape_toml_string(entry.reason)}",
+    ]
+    if entry.path:
+        lines.append(f"path = {escape_toml_string(entry.path)}")
+    return newline.join(lines) + newline
+
+
+def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> None:
+    """Append ``[[allow]]`` entries to *allow_file*, creating it if absent.
+
+    The single writer for new allow entries, shared by ``zeppelin baseline``
+    and the TUI allow-list dialog. Every field goes through
+    :func:`escape_toml_string`, so any value — multi-line PEM blocks, file
+    names with control characters, quotes — reads back unchanged.
+
+    Existing content is never rewritten: entries are appended after a blank
+    line, using the file's line ending (CRLF if it already uses CRLF). The
+    whole addition is encoded before the file is opened, so a value that
+    cannot be encoded raises without leaving a partial entry behind.
+    """
+    entries = list(entries)
+    if not entries:
+        return
+
+    existing = allow_file.read_bytes() if allow_file.is_file() else b""
+    newline = "\r\n" if b"\r\n" in existing else "\n"
+    if not existing or existing.endswith((b"\n\n", b"\r\n\r\n")):
+        prefix = ""
+    elif existing.endswith(b"\n"):
+        prefix = newline
+    else:
+        prefix = newline * 2
+
+    text = prefix + newline.join(_format_new_entry(e, newline) for e in entries)
+    data = text.encode("utf-8")
+
+    allow_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(allow_file, "ab") as f:
+        f.write(data)
+
+
+def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
+    """Return the ``(rule_id, match)`` pairs already present in *allow_file*.
+
+    Used to avoid appending an entry that is already there. A missing file
+    yields an empty set; an unreadable or unparseable one is logged and also
+    yields an empty set, so the caller appends rather than fails.
+    """
+    if not allow_file.is_file():
+        return set()
+    try:
+        with open(allow_file, "rb") as f:
+            data = tomllib.load(f)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError):
+        logger.warning(
+            "Could not parse %s — existing entries will not be de-duplicated", allow_file
+        )
+        return set()
+    allow_list = data.get("allow", [])
+    if not isinstance(allow_list, list):
+        logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
+        return set()
+    return {
+        (str(e.get("rule_id", "")), str(e.get("match", "")))
+        for e in allow_list
+        if isinstance(e, dict)
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +521,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
         return
 
     start, end = bounds
-    escaped = _escape_toml_string(new_reason)
+    escaped = escape_toml_string(new_reason)
     replaced = False
 
     for i in range(start, end):
@@ -431,7 +530,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
         if m:
             # Preserve the original line ending
             ending = lines[i][len(stripped) :]
-            lines[i] = f'{m.group(1)}"{escaped}"{m.group(2)}{ending}'
+            lines[i] = f"{m.group(1)}{escaped}{m.group(2)}{ending}"
             replaced = True
             break
 
@@ -450,7 +549,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
             existing = lines[start]
             if existing.endswith("\r\n"):
                 ending = "\r\n"
-        lines.insert(insert_at, f'reason = "{escaped}"{ending}')
+        lines.insert(insert_at, f"reason = {escaped}{ending}")
 
     entry.source_file.write_text("".join(lines))
     entry.reason = new_reason

@@ -388,11 +388,13 @@ When a finding matches an allow-list entry, the finding is mutated in place to r
 - THEN the finding has allowed=false
 ### Requirement: file-writing
 
-The system writes `.zeppelin-allow` files when users add allow-list entries (via the TUI or the `zeppelin baseline` command). Written entries follow the same `[[allow]]` schema defined in `directory-scoped-files` (`rule_id`, `match`, `reason`, optional `path`). Special characters in `match` and `reason` values SHALL be escaped for TOML basic strings (backslashes, double quotes, newlines, carriage returns, tabs). All writes must produce cross-platform-safe TOML that parses back on any OS.
+The system writes `.zeppelin-allow` files when users add allow-list entries (via the TUI or the `zeppelin baseline` command). Written entries follow the same `[[allow]]` schema defined in `directory-scoped-files` (`rule_id`, `match`, `reason`, optional `path`). Every written value (`rule_id`, `match`, `reason` and `path`) SHALL be encoded as a single-line TOML basic string that parses back to exactly the original value. The encoding SHALL escape the double quote and the backslash, write newline, carriage return and tab as `\n`, `\r` and `\t`, and write every other character TOML forbids unescaped (U+0000 to U+001F and U+007F) as `\uXXXX`. All other characters, including U+2028, U+2029 and characters outside the Basic Multilingual Plane, are written as-is. The TUI and `zeppelin baseline` SHALL write entries the same way. All writes must produce cross-platform-safe TOML that parses back on any OS.
+
+Appending SHALL NOT modify existing content: new entries are added after a blank line, using CRLF line endings if the file already contains CRLF and LF otherwise.
 
 The system SHALL write `.zeppelin-allow` files with explicit UTF-8 encoding.
 
-The system SHALL read existing `.zeppelin-allow` files with UTF-8 encoding and replacement-character error handling when appending entries, so that a file with encoding errors does not prevent adding new entries.
+When appending entries the system SHALL inspect the existing `.zeppelin-allow` content without decoding it, so that a file with encoding errors does not prevent adding new entries.
 
 The system SHALL restrict reason strings to ASCII characters only (code points 0-127). Non-ASCII characters in reasons cause encoding mismatches on platforms where the default encoding is not UTF-8 (e.g., cp1252 on Windows).
 
@@ -401,6 +403,14 @@ All predefined allow-list reason suggestions SHALL contain only ASCII characters
 The allow-list dialog and edit-reason dialog SHALL validate that custom reason input contains only ASCII characters. Non-ASCII input SHALL be rejected with a visible error message.
 
 The system SHALL raise an error if `append_allow_entry` is called with a non-ASCII reason string (defense in depth).
+
+#### Scenario: written values round-trip
+
+- **GIVEN** an entry whose `match` is a multi-line PEM block with CRLF line endings, whose `rule_id` contains a double quote, or whose `match` is a file name containing a control character such as U+0001 or U+007F
+- **WHEN** the entry is appended to `.zeppelin-allow`
+- **THEN** the file parses as TOML
+- **AND** each written field reads back exactly equal to the value that was written
+- **AND** every entry already in the file still parses and still applies
 
 #### Scenario: file written with UTF-8 encoding
 
