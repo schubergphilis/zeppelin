@@ -25,10 +25,10 @@ inputs:
     description: "spaCy English model version"
     default: "3.8.0"
   presidio:
-    description: "Install presidio for NER-based person name detection"
+    description: 'Install the spaCy model and run presidio for NER-based person name detection. Exactly "true" or "false"; any other value (including "True" or "1") fails the action.'
     default: "true"
   gitleaks:
-    description: "Install gitleaks for secret detection"
+    description: 'Install gitleaks and run it for secret detection. Exactly "true" or "false"; any other value (including "True" or "1") fails the action.'
     default: "true"
   scan-args:
     description: "Additional arguments for zeppelin scan (e.g., --show-allowed --verbose)"
@@ -40,6 +40,31 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # Boolean inputs must be exactly "true" or "false". Expression conditions
+    # (`if: inputs.x == 'true'`) compare case-insensitively but bash `[ = ]`
+    # does not, so "True" used to install a detector in one step and disable it
+    # in the scan. Rejecting every other spelling here keeps all steps in
+    # agreement. The values reach the script through env, never interpolated.
+    - name: Validate inputs
+      id: validate-inputs
+      shell: bash
+      env:
+        INPUT_PRESIDIO: ${{ inputs.presidio }}
+        INPUT_GITLEAKS: ${{ inputs.gitleaks }}
+      run: |
+        status=0
+        for name in presidio gitleaks; do
+          var="INPUT_${name^^}"
+          value="${!var}"
+          if [ "$value" != "true" ] && [ "$value" != "false" ]; then
+            # %q escapes the value, so a newline in it cannot start a second
+            # workflow command.
+            printf '::error::Input %s must be "true" or "false" (lowercase); got %q. Other values are rejected rather than read as either.\n' "$name" "$value"
+            status=1
+          fi
+        done
+        exit "$status"
+
     # Resolve the Zeppelin install spec and the cache key.
     #
     # Three invocation modes to handle, in priority order:
@@ -148,9 +173,10 @@ runs:
       shell: bash
       env:
         SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.zeppelin.outputs.pretend-version }}
+        INPUT_PRESIDIO: ${{ inputs.presidio }}
       run: |
         pip install "${{ steps.zeppelin.outputs.spec }}"
-        if [ "${{ inputs.presidio }}" = "true" ]; then
+        if [ "$INPUT_PRESIDIO" = "true" ]; then
           pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${{ inputs.spacy-model-version }}/en_core_web_lg-${{ inputs.spacy-model-version }}-py3-none-any.whl"
         fi
 
@@ -203,12 +229,15 @@ runs:
     # kind of run that logs no findings at all.
     - name: Run Zeppelin scan # zeppelin: allow(person-name, reason="tool name, not a person")
       shell: bash
+      env:
+        INPUT_PRESIDIO: ${{ inputs.presidio }}
+        INPUT_GITLEAKS: ${{ inputs.gitleaks }}
       run: |
         DISABLE_ARGS=""
-        if [ "${{ inputs.presidio }}" != "true" ]; then
+        if [ "$INPUT_PRESIDIO" != "true" ]; then
           DISABLE_ARGS="--disable-plugin presidio_pii"
         fi
-        if [ "${{ inputs.gitleaks }}" != "true" ]; then
+        if [ "$INPUT_GITLEAKS" != "true" ]; then
           DISABLE_ARGS="$DISABLE_ARGS --disable-plugin gitleaks"
         fi
         # An array, not a string: the path is a single argument and must survive

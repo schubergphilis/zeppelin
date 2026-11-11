@@ -12,6 +12,8 @@ Each heavy detector SHALL be installable independently via boolean inputs, for u
 
 When a detector is not installed (`presidio: false` or `gitleaks: false`), the action SHALL pass the corresponding `--disable-plugin` flag (`--disable-plugin presidio_pii` / `--disable-plugin gitleaks`) to the scan. Both plugins fail loud under the strict-init policy when their dependency (spaCy model / gitleaks binary) is absent, so without the explicit disable the scan would abort; passing it also guarantees the opt-out is an intentional, recorded reduction in coverage rather than a silent skip.
 
+The `presidio` and `gitleaks` inputs SHALL accept exactly the lowercase strings `true` and `false`. Before any other step runs, the action SHALL reject every other value (for example `True`, `TRUE`, `1`, `yes`, or empty) and fail with an error naming the input and the accepted values. GitHub expression comparisons are case-insensitive while shell comparisons are not, so an unvalidated `True` would install a detector in one step and disable it in another. The values SHALL reach shell scripts through environment variables rather than expression interpolation, so a value is never executed.
+
 #### Scenario: default install enables both detectors
 
 - GIVEN the scan action is invoked with no `presidio` or `gitleaks` input override
@@ -29,6 +31,12 @@ When a detector is not installed (`presidio: false` or `gitleaks: false`), the a
 - GIVEN the scan action is invoked with `gitleaks: false`
 - WHEN it runs
 - THEN the gitleaks binary is NOT installed, the scan is invoked with `--disable-plugin gitleaks`, and it proceeds with the remaining plugins without aborting
+
+#### Scenario: a boolean input in another spelling is rejected
+
+- GIVEN the scan action is invoked with `presidio: "True"` (or `gitleaks: "1"`, or any value other than `true` / `false`)
+- WHEN it runs
+- THEN the first step fails with an error naming the input and stating that only `true` and `false` are accepted, and no dependency is installed and no scan runs
 
 #### Scenario: gitleaks not installed without disable would abort
 

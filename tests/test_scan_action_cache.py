@@ -298,3 +298,169 @@ def test_model_check_fails_when_the_venv_python_is_dangling(tmp_path):
     runner_temp = _runner_temp_with(tmp_path, tmp_path / "gone" / "python3.13")
     result = _run_model_check(runner_temp, "3.8.0")
     assert result.returncode != 0
+
+
+# --- 5. boolean inputs are validated once and read the same way everywhere ---
+#
+# GitHub expressions compare strings case-insensitively; bash `[ = ]` does not.
+# A step gated on `inputs.presidio == 'true'` therefore ran for "True" while the
+# bash steps treated it as off, so the action could install a detector and then
+# disable it in the scan, or the reverse. Validating the value up front, to
+# exactly "true" or "false", makes every comparison agree.
+
+BOOLEAN_INPUTS = ("presidio", "gitleaks")
+CANDIDATE_VALUES = ["true", "false", "True", "TRUE", "1", "yes", ""]
+ACCEPTED = {"true", "false"}
+
+_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> "{log}"
+"""
+
+
+def _render(text: str, inputs: dict[str, str], runner_temp: str = "/nonexistent") -> str:
+    values = {
+        "runner.temp": runner_temp,
+        "steps.zeppelin.outputs.spec": "zeppelin-spec",
+        "steps.zeppelin.outputs.pretend-version": "",
+    }
+
+    def value(match: re.Match[str]) -> str:
+        expr = match.group(1).strip()
+        if expr.startswith("inputs."):
+            return inputs[expr.removeprefix("inputs.")]
+        if expr not in values:
+            raise AssertionError(f"unhandled expression: {expr}")
+        return values[expr]
+
+    return _EXPR.sub(value, text)
+
+
+def _inputs_with(**overrides: str) -> dict[str, str]:
+    action = yaml.safe_load(ACTION.read_text())
+    inputs = {name: str(spec.get("default", "")) for name, spec in action["inputs"].items()}
+    inputs.update(overrides)
+    return inputs
+
+
+def _run_step(
+    step: dict[str, Any], inputs: dict[str, str], tmp: Path
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Run a step's script with `pip`, `zeppelin`, `curl` stubbed; return (result, stub log)."""
+    bin_dir = tmp / "stubs"
+    bin_dir.mkdir(exist_ok=True)
+    log = tmp / "calls.log"
+    log.write_text("")
+    for name in ("pip", "zeppelin", "curl"):
+        stub = bin_dir / name
+        stub.write_text(_STUB.format(log=log))
+        stub.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp)}
+    env.update({k: _render(str(v), inputs) for k, v in (step.get("env") or {}).items()})
+    result = subprocess.run(
+        [*CI_SHELL, "-c", _render(step["run"], inputs)],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp,
+        check=False,
+    )
+    return result, log.read_text()
+
+
+def _expression_condition(condition: str, inputs: dict[str, str]) -> bool:
+    """Evaluate `inputs.<name> == '<literal>'` with GitHub's case-insensitive string compare."""
+    match = re.fullmatch(r"\s*inputs\.([A-Za-z0-9_-]+)\s*==\s*'([^']*)'\s*", condition)
+    if match is None:
+        raise AssertionError(f"unhandled condition: {condition}")
+    return inputs[match.group(1)].casefold() == match.group(2).casefold()
+
+
+def _validation_step() -> dict[str, Any] | None:
+    return next((s for s in _steps() if s.get("id") == "validate-inputs"), None)
+
+
+def _validates(name: str, value: str, tmp: Path) -> bool:
+    step = _validation_step()
+    if step is None:  # nothing rejects any value
+        return True
+    result, _ = _run_step(step, _inputs_with(**{name: value}), tmp)
+    return result.returncode == 0
+
+
+def test_inputs_are_validated_before_anything_reads_them():
+    steps = _steps()
+    step = _validation_step()
+    assert step is not None, "no step with id validate-inputs"
+    assert steps.index(step) == 0
+    assert "${{" not in step["run"], "inputs reach the script through env:, not interpolation"
+    for name in BOOLEAN_INPUTS:
+        assert f"inputs.{name}" in yaml.safe_dump(step.get("env"))
+
+
+@pytest.mark.parametrize("name", BOOLEAN_INPUTS)
+@pytest.mark.parametrize("value", CANDIDATE_VALUES)
+def test_boolean_input_accepts_only_true_or_false(name, value, tmp_path):
+    assert _validation_step() is not None, "no step with id validate-inputs"
+    result, _ = _run_step(_validation_step(), _inputs_with(**{name: value}), tmp_path)
+    if value in ACCEPTED:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert f"::error::Input {name}" in result.stdout
+        assert '"true" or "false"' in result.stdout
+
+
+@pytest.mark.parametrize("name", BOOLEAN_INPUTS)
+@pytest.mark.parametrize(
+    "payload",
+    ['true"; touch {m}; "', "$(touch {m})", "`touch {m}`", "true\n::error::forged"],
+)
+def test_validation_does_not_execute_the_value(name, payload, tmp_path):
+    assert _validation_step() is not None, "no step with id validate-inputs"
+    marker = tmp_path / "pwned"
+    result, _ = _run_step(
+        _validation_step(), _inputs_with(**{name: payload.format(m=marker)}), tmp_path
+    )
+    assert result.returncode != 0
+    assert not marker.exists(), "the input value was executed as shell"
+    # A newline in the value must not start a second workflow command.
+    assert not any(line.startswith("::error::forged") for line in result.stdout.splitlines())
+
+
+def _presidio_decisions(inputs: dict[str, str], tmp: Path) -> dict[str, bool]:
+    steps = {s.get("name"): s for s in _steps()}
+    _, install_log = _run_step(steps["Install heavy dependencies"], inputs, tmp)
+    _, scan_log = _run_step(steps["Run Zeppelin scan"], inputs, tmp)
+    # An empty log would read as "presidio enabled": prove both scripts ran.
+    assert "zeppelin-spec" in install_log
+    assert scan_log.startswith("scan . --non-interactive")
+    return {
+        "heavy install adds the model": "en_core_web_lg" in install_log,
+        "model check runs": _expression_condition(str(_model_check_step()["if"]), inputs),
+        "scan keeps presidio enabled": "--disable-plugin presidio_pii" not in scan_log,
+    }
+
+
+def _gitleaks_decisions(inputs: dict[str, str], tmp: Path) -> dict[str, bool]:
+    steps = {s.get("name"): s for s in _steps()}
+    _, scan_log = _run_step(steps["Run Zeppelin scan"], inputs, tmp)
+    assert scan_log.startswith("scan . --non-interactive")
+    return {
+        "gitleaks is installed": _expression_condition(
+            str(steps["Install gitleaks"]["if"]), inputs
+        ),
+        "scan keeps gitleaks enabled": "--disable-plugin gitleaks" not in scan_log,
+    }
+
+
+@pytest.mark.parametrize("value", CANDIDATE_VALUES)
+@pytest.mark.parametrize(
+    "name, decide", [("presidio", _presidio_decisions), ("gitleaks", _gitleaks_decisions)]
+)
+def test_every_step_agrees_on_an_accepted_boolean(name, decide, value, tmp_path):
+    """For any value the action lets through, each step must read it the same way."""
+    if not _validates(name, value, tmp_path):
+        return
+    decisions = decide(_inputs_with(**{name: value}), tmp_path)
+    assert len(set(decisions.values())) == 1, f"{name}={value!r}: {decisions}"
+    assert set(decisions.values()) == {value == "true"}
