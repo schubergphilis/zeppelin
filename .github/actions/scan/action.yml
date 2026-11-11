@@ -103,7 +103,8 @@ runs:
 
     # Cache the venv with presidio + spaCy model (~500MB). Stored outside the
     # workspace so it never gets scanned. Split into restore/save so the cache
-    # is saved even when the scan fails (RED/AMBER).
+    # is saved even when the scan fails (RED/AMBER), but never after a failed
+    # install.
     #
     # The key pins the EXACT Python patch (setup-python's resolved output), not
     # the requested minor (`inputs.python-version` is e.g. "3.13"). A venv's
@@ -112,12 +113,18 @@ runs:
     # cached venv's interpreter symlink dangles, so pip fails with exit 127
     # ("cannot execute: required file not found"). Keying on the patch forces a
     # rebuild on a patch bump instead of replaying a broken venv.
+    #
+    # The key also carries every input the venv-build steps below read
+    # (`presidio`, `spacy-model-version`). On a hit those steps are skipped, so
+    # without them a venv built with `presidio: "false"` (no spaCy model) would
+    # be replayed for a `presidio: "true"` run, and a changed model version
+    # would never be installed. The restore and save keys must stay identical.
     - name: Restore dependency cache
       id: cache-deps
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ${{ runner.temp }}/zeppelin-venv
-        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}
 
     - name: Create virtual environment
       if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -136,6 +143,7 @@ runs:
     # from leaking into unrelated builds, and in practice only zeppelin itself
     # is built from source here (presidio, spacy, etc. arrive as wheels).
     - name: Install heavy dependencies
+      id: install-heavy
       if: steps.cache-deps.outputs.cache-hit != 'true'
       shell: bash
       env:
@@ -155,6 +163,27 @@ runs:
         SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.zeppelin.outputs.pretend-version }}
       run: |
         pip install "${{ steps.zeppelin.outputs.spec }}"
+
+    # Fail loud if the venv does not hold the pinned spaCy model, rather than
+    # let presidio auto-download whatever model spaCy's compatibility table
+    # picks at scan time. The key makes a mismatch unexpected; this guards a
+    # stale or corrupted cache entry and checks a fresh install the same way.
+    # It names the venv's interpreter, not `python` from PATH, so a dangling
+    # venv symlink cannot be answered for by the setup-python interpreter.
+    - name: Verify spaCy model
+      if: inputs.presidio == 'true'
+      shell: bash
+      run: |
+        EXPECTED="${{ inputs.spacy-model-version }}"
+        if ! FOUND="$("${{ runner.temp }}/zeppelin-venv/bin/python" -c 'from importlib.metadata import version; print(version("en_core_web_lg"))')"; then
+          echo "::error::en_core_web_lg is not installed in the Zeppelin venv (expected ${EXPECTED}). If the venv was restored from the cache, delete the zeppelin-deps cache entries (Actions > Caches, or gh cache delete) and re-run."
+          exit 1
+        fi
+        if [ "$FOUND" != "$EXPECTED" ]; then
+          echo "::error::The Zeppelin venv holds en_core_web_lg ${FOUND}, but spacy-model-version is ${EXPECTED}. If the venv was restored from the cache, delete the zeppelin-deps cache entries (Actions > Caches, or gh cache delete) and re-run."
+          exit 1
+        fi
+        echo "en_core_web_lg ${FOUND} installed, as pinned"
 
     - name: Install gitleaks
       if: inputs.gitleaks == 'true'
@@ -190,9 +219,12 @@ runs:
         fi
         zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
 
+    # always() so a RED/AMBER scan (non-zero exit) still saves the cache, but
+    # only after the heavy install succeeded: a venv half-built by a failed
+    # install would otherwise be saved under the correct key and replayed.
     - name: Save dependency cache
-      if: always() && steps.cache-deps.outputs.cache-hit != 'true'
+      if: always() && steps.cache-deps.outputs.cache-hit != 'true' && steps.install-heavy.outcome == 'success'
       uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ${{ runner.temp }}/zeppelin-venv
-        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}

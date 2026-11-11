@@ -1726,12 +1726,15 @@ All inputs are optional — defaults give you full scanning out of the box.
 #### How the action works
 
 1. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-2. Sets up Python and restores a cached virtual environment (keyed on `pyproject.toml`)
+2. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
 3. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
 4. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
-5. Installs gitleaks
-6. Runs `zeppelin scan . --non-interactive`
-7. Saves the venv cache even if the scan fails (RED/AMBER)
+5. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
+6. Installs gitleaks
+7. Runs `zeppelin scan . --non-interactive`
+8. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
+
+Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
 
 The venv is stored in `$RUNNER_TEMP` (outside the workspace) so it is never included in the scan.
 
