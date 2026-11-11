@@ -187,7 +187,7 @@ No output of the `scan` command SHALL carry a finding's raw match, or plugin-sup
 - `--format sarif` SHALL emit the description projection in `results[].message.text` and `tool.driver.rules[].shortDescription.text`.
 - The terminal table and the plain text output print neither `description` nor `metadata`; they SHALL continue to print only the redacted match.
 - `--format result-json` and `--summary-json-out` carry no finding-level detail (see `output-formats`).
-- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form, and a record received from an external tool SHALL be logged by rule and location, never as a whole.
+- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
 
 The interactive finding inspector of the TUI SHALL use the same projection for the description and the metadata. It shows the full match by design (it is the review surface, on the operator's own terminal); it SHALL NOT show a second copy of it, or another finding's credential, through metadata.
 
@@ -226,13 +226,6 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - WHEN the user runs `zeppelin scan --verbose`
 - THEN the DEBUG lines on stderr name the candidate as "Klau*********"
 - AND the full name does not occur anywhere on stderr
-
-#### Scenario: external tool record that cannot be converted
-
-- GIVEN a gitleaks report item that cannot be converted to a finding
-- WHEN the item is skipped
-- THEN the warning names the item's rule, file and line
-- AND neither the item's secret nor its matched line occurs in the log
 
 #### Scenario: findings replayed from a cache written by an older version
 

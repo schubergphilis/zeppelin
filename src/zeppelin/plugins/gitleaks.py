@@ -68,6 +68,70 @@ _DISABLE_HINT = (
     "(CLI: --disable-plugin gitleaks; TUI: Settings screen)"
 )
 
+# Longest rendering of a single report field in a log line.
+_LOG_FIELD_MAX_CHARS = 80
+
+
+# Report fields whose types the conversion-failure warning describes. A fixed
+# list on purpose: the item's own keys are untrusted and could carry a secret.
+_CONVERTED_FIELDS: tuple[str, ...] = (
+    "RuleID",
+    "File",
+    "StartLine",
+    "Commit",
+    "Secret",
+    "Match",
+    "Description",
+    "Entropy",
+    "Fingerprint",
+)
+
+
+def _describe_unconvertible(item: object) -> str:
+    """Describe a report item that failed conversion without any of its content.
+
+    An item that fails conversion is malformed by definition, so no field can
+    be trusted to hold what its name says: a RuleID, File or StartLine may
+    carry the secret or commit author data. Only JSON type names are rendered
+    (``str``, ``int``, ``list``, ...), for a fixed list of field names; never a
+    value, never one of the item's own keys.
+    """
+    if not isinstance(item, dict):
+        return f"item is {type(item).__name__}"
+    return " ".join(
+        f"{name}={type(item[name]).__name__ if name in item else 'absent'}"
+        for name in _CONVERTED_FIELDS
+    )
+
+
+def _log_safe(value: object) -> str:
+    """Render one field of a successfully converted finding for a log message.
+
+    Used for identifying fields (rule id, file path) that are legitimately
+    shown, e.g. in the debug line for a suppressed placeholder. The value comes
+    from an external process, so strings are escaped (no newlines, terminal
+    escapes or other control characters that could forge or corrupt log lines)
+    and truncated, numbers are printed as text, and any other type is shown by
+    its type name only. Never use it to log a field of an item that failed
+    conversion: use ``_describe_unconvertible`` instead.
+    """
+    if value is None:
+        return "-"
+    if isinstance(value, str):
+        # Truncate before escaping so the cost is bounded; repr() escapes
+        # newlines and control characters, [1:-1] drops its quotes.
+        text = repr(value[:_LOG_FIELD_MAX_CHARS])[1:-1]
+        if len(value) > _LOG_FIELD_MAX_CHARS:
+            text += f"...({len(value)} chars)"
+        return text
+    if isinstance(value, int | float):
+        # repr() of a huge int raises ValueError (int max_str_digits); this
+        # helper runs inside an exception handler and must never raise.
+        with contextlib.suppress(ValueError):
+            return repr(value)[:_LOG_FIELD_MAX_CHARS]
+    return f"<{type(value).__name__}>"
+
+
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
     {
@@ -386,16 +450,16 @@ class GitleaksPlugin:
 
         findings = []
         suppressed_count = 0
-        for item in raw:
-            finding = self._convert(item, root)
+        for index, item in enumerate(raw):
+            finding = self._convert(item, root, index=index)
             if finding is None:
                 continue
             if self._is_placeholder_value(finding.match):
                 suppressed_count += 1
                 logger.debug(
                     "Suppressed placeholder finding: rule=%s file=%s match=%r",
-                    finding.rule_id,
-                    finding.file_path,
+                    _log_safe(finding.rule_id),
+                    _log_safe(finding.file_path),
                     finding.redacted_match(),
                 )
                 continue
@@ -431,8 +495,14 @@ class GitleaksPlugin:
 
         return max(self._min_confidence, min(0.99, base))
 
-    def _convert(self, item: dict[str, Any], root: Path) -> Finding | None:
-        """Convert a single gitleaks JSON result to a Finding."""
+    def _convert(
+        self, item: dict[str, Any], root: Path, *, index: int | None = None
+    ) -> Finding | None:
+        """Convert a single gitleaks JSON result to a Finding.
+
+        ``index`` is the item's position in the report, used only to identify
+        an item that fails conversion in the warning.
+        """
         try:
             file_path = item.get("File", "")
             # gitleaks may return absolute paths; make them relative to root
@@ -462,14 +532,16 @@ class GitleaksPlugin:
                     "fingerprint": item.get("Fingerprint", ""),
                 },
             )
-        except Exception:
-            # Never log the item itself: it holds the secret ("Secret") and the
-            # full matched line ("Match"). Rule and location are enough to find it.
-            described = item if isinstance(item, dict) else {}
+        except Exception as exc:
+            # The warning is content-free: the item's position, the exception
+            # type and the type names of known fields. Never a value from the
+            # item (any field of a malformed item may hold the secret or
+            # author data) and never the exception text (e.g. float() echoes
+            # the offending value).
             logger.warning(
-                "Failed to convert gitleaks finding: rule=%s file=%s line=%s",
-                described.get("RuleID", "?"),
-                described.get("File", "?"),
-                described.get("StartLine", "?"),
+                "Skipped gitleaks report item at index %s that could not be converted (%s): %s",
+                "?" if index is None else index,
+                type(exc).__name__,
+                _describe_unconvertible(item),
             )
             return None
