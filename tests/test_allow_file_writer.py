@@ -198,6 +198,40 @@ class TestBaselineRoundTrip:
         code, output = _scan_exit_code(root)
         assert code == EXIT_CODES[TLPLevel.GREEN], output
 
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\n',
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = ""\n',
+        ],
+        ids=["no-reason", "empty-reason"],
+    )
+    def test_entry_without_reason_does_not_count_as_covered(self, tmp_path, existing):
+        """The scanner skips an entry without a reason, so baseline must add one.
+
+        The reason is mandatory: the scanner drops such an entry as invalid.
+        Counting its (rule_id, match) as already present would leave the
+        finding active after onboarding.
+        """
+        root = tmp_path / "repo"
+        root.mkdir()
+        (root / ".zeppelin.toml").write_text(
+            '[plugins]\nenabled = ["regex_pii"]\n', encoding="utf-8"
+        )
+        (root / "data.txt").write_text("bsn: 123456782\n", encoding="utf-8")
+        (root / ".zeppelin-allow").write_text(existing, encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["baseline", str(root), "--reason", "onboarding"])
+        assert result.exit_code == 0, result.output
+        assert "Added 1 entries" in result.output
+
+        entries = _parse_allow(root)
+        assert entries[-1] == {"rule_id": "bsn", "match": "123456782", "reason": "onboarding"}
+
+        code, output = _scan_exit_code(root)
+        assert "1 accepted" in output
+        assert code == EXIT_CODES[TLPLevel.GREEN], output
+
 
 # ---------------------------------------------------------------------------
 # Shared writer and escaper
