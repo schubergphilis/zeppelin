@@ -703,6 +703,14 @@ def _falsify_declared_size(archive: bytes, *, declared_size: int, crc_of: bytes)
 _UNBOUNDED_METHODS = [
     pytest.param(zipfile.ZIP_BZIP2, id="bzip2"),
     pytest.param(zipfile.ZIP_LZMA, id="lzma"),
+    # Real zstd entries need a Python whose zipfile can write them (3.14+).
+    pytest.param(
+        getattr(zipfile, "ZIP_ZSTANDARD", 93),
+        id="zstd",
+        marks=pytest.mark.skipif(
+            not hasattr(zipfile, "ZIP_ZSTANDARD"), reason="zipfile cannot write zstd"
+        ),
+    ),
 ]
 
 
@@ -733,6 +741,40 @@ def test_extract_rejects_lying_non_deflate_bomb(method: int, small_limits) -> No
     info = zipfile.ZipFile(io.BytesIO(archive)).getinfo(collect.RESULT_FILENAME)
     assert (info.compress_type, info.file_size) == (method, len(prefix))
     with pytest.raises(collect.CollectionError, match=f"compression method {method}"):
+        collect._extract_result_json(archive)
+
+
+def _set_method(archive: bytes, method: int) -> bytes:
+    """Rewrite the compression method of a one-entry zip in both headers."""
+    data = bytearray(archive)
+    struct.pack_into("<H", data, data.index(b"PK\x03\x04") + 8, method)
+    struct.pack_into("<H", data, data.index(b"PK\x01\x02") + 10, method)
+    return bytes(data)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param(9, id="deflate64"),
+        pytest.param(93, id="zstd"),
+        pytest.param(99, id="aes-99"),
+        pytest.param(1, id="shrunk"),
+    ],
+)
+def test_extract_rejects_any_method_not_on_the_allow_list(method: int) -> None:
+    """The check is an allow-list: methods it never names are rejected too.
+
+    A deny-list of bzip2 and LZMA would pass the tests above but let a zstd
+    bomb through on Python versions that decompress it without a bound.
+    """
+    archive = _set_method(
+        _make_method_zip(json.dumps({"classification": "GREEN"}).encode(), zipfile.ZIP_DEFLATED),
+        method,
+    )
+    assert zipfile.ZipFile(io.BytesIO(archive)).getinfo(collect.RESULT_FILENAME).compress_type == (
+        method
+    )
+    with pytest.raises(collect.CollectionError, match=f"compression method {method};"):
         collect._extract_result_json(archive)
 
 
