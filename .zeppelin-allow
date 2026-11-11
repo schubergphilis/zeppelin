@@ -3222,6 +3222,192 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
+match = 'mongodb://svc_app:Zq8Synthetic@MidSynthFragment/Pw3x@db-01.corp.exampleco.internal:27017/app'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mongodb://svc_app:Zq8Synthetic@midsynth.corp.exampleco.internal/Pw3x@db-01.corp.exampleco.internal:27017/app'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mysql://svc_app:Zq8Synthetic@Pw3x@db-01.corp.exampleco.internal:3306/app'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8Synthetic@MidSynthFragment'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/app?sslmode=require'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/db_password'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app?sslmode=require'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@fd00:10::5/app'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'sftp://Zq8SyntheticPw3x:x-oauth-basic@db-01.corp.exampleco.internal/drop'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db-01.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'midsynth.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Pw3x@db-01.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zq8Synthetic@midsynth.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zq8SyntheticPw3x@db-01.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zq8SyntheticPw3x@registry.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'svc_ro@db-01.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'x-oauth-basic@db-01.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'generic-api-key'
+match = 'An0therSyntheticPw9'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'generic-api-key'
+match = 'Zq8SyntheticPw3x'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'PASSWORD=An0therSyntheticPw9"}'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Password=Zq8SyntheticPw3x;"'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'password=Zq8SyntheticPw3x"'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token=Zq8SyntheticPw3x"'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'db-01.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'midsynth.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'registry.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = 'Data Source=svc_app/Zq8SyntheticPw3x@db-01.corp.exampleco.internal:1521/ORCL;Password=Zq8SyntheticPw3x;'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string'
+match = 'Server=db-01.corp.exampleco.internal,1433;Database=app;User Id=svc_app;Password=Zq8SyntheticPw3x;'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Synthetic ODBC connection string example in documentation or test fixture'
+
+[[allow]]
+rule_id = 'odbc-connection-string-host'
+match = 'svc_app/Zq8SyntheticPw3x@db-01.corp.exampleco.internal'
+path = 'openspec/changes/archive/2026-11-11-redact-finding-metadata-in-reports/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
 match = 'postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app'
 path = 'openspec/specs/cli-interface/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
