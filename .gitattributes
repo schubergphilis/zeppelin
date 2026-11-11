@@ -1,0 +1,5 @@
+# The sample corpus is test input, byte for byte. Line endings are part of
+# what the detectors see (the length of a matched private key, which line a
+# name is found on), so git must never convert them at checkout or commit,
+# whatever core.autocrlf is set to.
+tests/corpus/** -text
