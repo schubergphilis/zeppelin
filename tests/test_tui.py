@@ -9780,6 +9780,302 @@ class TestSaveWritesRepoLayerOnly:
         assert _read_repo_toml(repo) == {"exclude_paths": ["build/**"]}
 
 
+def _cli_session(repo: Path, org: Path | None, steps) -> list[tuple[str, str]]:
+    """Run `zeppelin interactive <repo> [--org-config <org>]` with keys from *steps*.
+
+    ``ZeppelinApp.run`` is replaced by a headless Pilot session, so the app is
+    built by the real CLI path (``_launch_tui``). *steps* is
+    ``async (pilot, app) -> None``. Returns the app's notifications as
+    ``(severity, message)``.
+    """
+    from unittest.mock import patch
+
+    from click.testing import CliRunner
+
+    from zeppelin.cli import main
+    from zeppelin.tui.app import ZeppelinApp
+
+    notes: list[tuple[str, str]] = []
+
+    def _drive(app, *args, **kwargs):
+        async def _test():
+            async with app.run_test(headless=True, size=(140, 50)) as pilot:
+                await pilot.pause()
+                await steps(pilot, app)
+                notes.extend((n.severity, n.message) for n in app._notifications)
+
+        _run(_test())
+
+    args = ["interactive", str(repo)]
+    if org is not None:
+        args += ["--org-config", str(org)]
+    with patch.object(ZeppelinApp, "run", _drive):
+        result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    return notes
+
+
+async def _open_plugin_panel(pilot, app, plugin_name: str) -> None:
+    """From the main menu: 3 opens Settings, arrow down to the plugin, Enter, Tab."""
+    from textual.widgets import Tree
+
+    from zeppelin.tui.settings import SettingsScreen
+
+    await pilot.press("3")
+    await pilot.pause()
+    assert isinstance(app.screen, SettingsScreen)
+    tree = app.screen.query_one("#settings-nav-tree", Tree)
+    for _ in range(40):
+        if tree.cursor_node is not None and tree.cursor_node.data == f"plugin:{plugin_name}":
+            break
+        await pilot.press("down")
+    else:
+        raise AssertionError(f"plugin:{plugin_name} not reached in the nav tree")
+    await pilot.press("enter")
+    await pilot.pause()
+    await pilot.press("tab")
+    await pilot.pause()
+
+
+class TestSaveKeepsRepoIntent:
+    """Save keeps what the repository file says unless the user changed it.
+
+    An explicit repo value can be the only thing holding an org value out,
+    also when it equals the built-in default, so a save the user did not
+    change anything in must keep it. A value the user changed back to what
+    would be inherited removes the override, so later org changes arrive.
+    """
+
+    def test_select_all_detectors_over_org_restriction_keeps_repo_file(self, tmp_path):
+        """Keys 3, arrows, Enter, Tab, a, s: "all" over an org restriction is written as a list.
+
+        ``None`` ("all") is not TOML-serialisable; the save used to fail half-way
+        through writing and leave the repo file truncated.
+        """
+        from zeppelin.config import load_config
+        from zeppelin.plugins.base import registry
+
+        org = tmp_path / "org"
+        org.mkdir()
+        (org / ".zeppelin.toml").write_text(
+            '[plugins.secrets_regex]\nenabled_detectors = ["aws-access-key-id", "private-key"]\n',
+            encoding="utf-8",
+        )
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(
+            'exclude_paths = ["build/**"]\n'
+            '[plugins.structured_pii]\nfalse_positive_hints = ["acme"]\n'
+            "[plugins.thirdparty]\nx = 1\n",
+            encoding="utf-8",
+        )
+
+        async def _steps(pilot, app):
+            await _open_plugin_panel(pilot, app, "secrets_regex")
+            await pilot.press("a")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+
+        notes = _cli_session(repo, org, _steps)
+        assert not [n for n in notes if n[0] == "error"], notes
+        choices = next(
+            o.choices for o in registry.get_schema("secrets_regex") if o.type == "detectors"
+        )
+        assert _read_repo_toml(repo) == {
+            "exclude_paths": ["build/**"],
+            "plugins": {
+                "secrets_regex": {"enabled_detectors": list(choices)},
+                "structured_pii": {"false_positive_hints": ["acme"]},
+                "thirdparty": {"x": 1},
+            },
+        }
+        reloaded = load_config(repo, org_config_dir=org)
+        assert reloaded.plugin_config("secrets_regex")["enabled_detectors"] == list(choices)
+
+    def test_failed_serialisation_leaves_file_untouched(self, tmp_path):
+        """A value TOML cannot represent fails the save before the file is opened."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        original = b'# hand written\nexclude_paths = ["build/**"]\n[zz_custom]\nkeep = "me"\n'
+        (repo / ".zeppelin.toml").write_bytes(original)
+
+        def _edit(screen):
+            screen.config.plugin_configs.setdefault("thirdparty", {})["x"] = None
+            screen._mark_dirty()
+
+        notifications, screen = _save_via_screen(repo, None, edit=_edit)
+        assert (repo / ".zeppelin.toml").read_bytes() == original
+        assert screen._dirty
+        assert any(sev == "error" and "Failed to save" in msg for msg, sev in notifications)
+        assert [p.name for p in repo.iterdir()] == [".zeppelin.toml"]
+
+    @pytest.mark.parametrize(
+        ("org_toml", "repo_toml"),
+        [
+            (
+                "[context_adjustment]\nfile_type_adjustment_enabled = false\n",
+                "[context_adjustment]\nfile_type_adjustment_enabled = true\n",
+            ),
+            ("scan_history = true\n", "scan_history = false\n"),
+            ("[thresholds]\nlow = 0.5\n", "[thresholds]\nlow = 0.4\n"),
+            (
+                "[plugins.infrastructure]\nflag_common_defaults = true\n",
+                "[plugins.infrastructure]\nflag_common_defaults = false\n",
+            ),
+            ('[plugins]\nenabled = ["regex_pii"]\n', None),
+        ],
+        ids=["context_adjustment", "scalar", "threshold", "plugin_option", "plugins_enabled"],
+    )
+    def test_noop_save_without_org_keeps_explicit_default_pins(
+        self, tmp_path, org_toml, repo_toml
+    ):
+        """A repo value equal to the built-in default survives a save made without the org layer.
+
+        The org layer (used by the central scan) sets a different value; the
+        repo's explicit default is what keeps it out. Dropping it on a no-op
+        save in a session started without ``--org-config`` silently changes
+        what the central scan does.
+        """
+        import json
+
+        from zeppelin.config import load_config
+
+        if repo_toml is None:
+            repo_toml = f"[plugins]\nenabled = {json.dumps(sorted(_org_enabled_plugins_all()))}\n"
+        org = tmp_path / "org"
+        org.mkdir()
+        (org / ".zeppelin.toml").write_text(org_toml, encoding="utf-8")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(repo_toml, encoding="utf-8")
+        original = _read_repo_toml(repo)
+        with_org_before = load_config(repo, org_config_dir=org)
+
+        _save_via_screen(repo, None)  # session without the org layer, no edits
+
+        assert _read_repo_toml(repo) == original
+        assert load_config(repo, org_config_dir=org) == with_org_before
+
+    def test_resetting_untouched_explicit_default_still_removes_key(self, tmp_path):
+        """No org layer: toggling an explicit value back to the default removes the key."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(
+            'scan_history = true\nexclude_paths = ["build/**"]\n', encoding="utf-8"
+        )
+
+        def _edit(screen):
+            screen._edit_global_setting("global_scan_history")
+
+        _save_via_screen(repo, None, edit=_edit)
+        assert _read_repo_toml(repo) == {"exclude_paths": ["build/**"]}
+
+    @pytest.mark.parametrize("kind", ["threshold", "plugin_int", "plugins_enabled"])
+    def test_changing_override_to_org_value_removes_it(self, tmp_path, kind):
+        """Repo overrides the org; the user sets the org's value; later org changes arrive."""
+        import json
+
+        from zeppelin.config import load_config
+
+        org_set = _org_enabled_plugins()
+        cases = {
+            "threshold": (
+                "[thresholds]\nlow = 0.5\n",
+                "[thresholds]\nlow = 0.45\n",
+                lambda s: s._on_threshold_edited("low", 0.5),
+                "[thresholds]\nlow = 0.55\n",
+                lambda c: c.thresholds.low == 0.55,
+            ),
+            "plugin_int": (
+                "[plugins.structured_pii]\npii_dataset_threshold = 5\n",
+                "[plugins.structured_pii]\npii_dataset_threshold = 7\n",
+                lambda s: s._on_plugin_number_edited(
+                    "structured_pii",
+                    next(
+                        o
+                        for o in s._plugin_schemas["structured_pii"]
+                        if o.key == "pii_dataset_threshold"
+                    ),
+                    5,
+                ),
+                "[plugins.structured_pii]\npii_dataset_threshold = 9\n",
+                lambda c: c.plugin_config("structured_pii")["pii_dataset_threshold"] == 9,
+            ),
+            "plugins_enabled": (
+                f"[plugins]\nenabled = {json.dumps(org_set)}\n",
+                f"[plugins]\nenabled = {json.dumps([*org_set, 'gitleaks'])}\n",
+                lambda s: s._toggle_plugin("gitleaks"),
+                f"[plugins]\nenabled = {json.dumps([n for n in org_set if n != 'regex_pii'])}\n",
+                lambda c: "regex_pii" not in c.plugins_enabled,
+            ),
+        }
+        org_toml, repo_toml, edit, org_after, arrived = cases[kind]
+        org = tmp_path / "org"
+        org.mkdir()
+        (org / ".zeppelin.toml").write_text(org_toml, encoding="utf-8")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(repo_toml, encoding="utf-8")
+
+        _save_via_screen(repo, org, edit=edit)
+        assert _read_repo_toml(repo) == {}
+
+        (org / ".zeppelin.toml").write_text(org_after, encoding="utf-8")
+        assert arrived(load_config(repo, org_config_dir=org))
+
+    def test_emptying_list_of_single_inherited_entry_warns(self, tmp_path):
+        """The editor removes the key when the list becomes empty; the warning must still show."""
+        org = tmp_path / "org"
+        org.mkdir()
+        (org / ".zeppelin.toml").write_text(
+            'false_positive_hints = ["exampleco"]\n', encoding="utf-8"
+        )
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text('exclude_paths = ["build/**"]\n', encoding="utf-8")
+
+        def _edit(screen):
+            opt = next(
+                o
+                for o in screen._plugin_schemas["presidio_pii"]
+                if o.key == "false_positive_hints"
+            )
+            screen._on_plugin_list_edited("presidio_pii", opt, [])
+            assert "false_positive_hints" not in screen.config.plugin_configs["presidio_pii"]
+
+        notifications, _ = _save_via_screen(repo, org, edit=_edit)
+        assert any(
+            sev == "warning" and "presidio_pii.false_positive_hints: exampleco" in msg
+            for msg, sev in notifications
+        )
+
+    def test_non_utf8_repo_file_is_refused_not_crashed(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text('exclude_paths = ["build/**"]\n', encoding="utf-8")
+        latin1 = b'# caf\xe9\nexclude_paths = ["build/**"]\n'
+
+        def _edit(screen):
+            screen.config.cache = "off"
+            screen._mark_dirty()
+
+        def _break_file():
+            (repo / ".zeppelin.toml").write_bytes(latin1)
+
+        notifications, screen = _save_via_screen(repo, None, edit=_edit, before_save=_break_file)
+        assert (repo / ".zeppelin.toml").read_bytes() == latin1
+        assert screen._dirty
+        assert any(sev == "error" and "Not saved" in msg for msg, sev in notifications)
+
+
+def _org_enabled_plugins_all() -> list[str]:
+    from zeppelin.plugins.base import discover_plugins, registry
+
+    discover_plugins()
+    return list(registry.default_names)
+
+
 class TestRepoLayerSerialiser:
     """Textual-free tests for the repo-layer serialiser and merge helpers."""
 

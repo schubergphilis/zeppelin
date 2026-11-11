@@ -153,13 +153,16 @@ A configuration change saved via `SettingsScreen` SHALL take effect for the rema
 
 The repository layer SHALL be determined against the inherited configuration (built-in defaults plus the org layer, without the repository file) and the repository file as it is on disk at save time, per merge kind:
 
-- An overriding value (global scalar, threshold, context-adjustment field, `plugins.enabled`, plugin option) SHALL be written when it differs from the inherited value. When it equals the inherited value it SHALL be written only if the repository file already sets that key explicitly and the value is not the built-in default.
+- An overriding value (global scalar, threshold, context-adjustment field, `plugins.enabled`, plugin option) that the repository file sets and that the screen still holds unchanged SHALL be kept, whatever it equals (the inherited value or the built-in default): an explicit repository value can be the only thing keeping an org value out. Otherwise the value SHALL be written when it differs from the inherited value; a value the user changed in this session to equal the inherited value SHALL remove the repository override, so later org changes reach the repository again.
+- A detectors option set to "all detectors" that overrides an inherited restriction SHALL be written as the full list of detector IDs.
 - An additive list (`exclude_paths` and the additive plugin list fields) SHALL be written as the entries the inherited layers do not contribute, plus the entries the repository file already lists explicitly. Entries contributed by the repository's own top-level `false_positive_hints` SHALL NOT be repeated in the plugin tables.
 - Keys the screen does not manage SHALL be preserved unchanged.
 
 After a save, loading the configuration again with the same org layer SHALL give the same effective configuration as the screen saved, and saving again without changes SHALL leave the file unchanged. When the user removes an inherited entry from an additive list, the save SHALL warn that the entry still applies, since a repository file cannot remove it.
 
-If the existing repository `.zeppelin.toml` cannot be parsed at save time, the save SHALL be refused with an error message and the file SHALL be left untouched.
+If the existing repository `.zeppelin.toml` cannot be read or parsed at save time (including content that is not valid UTF-8), the save SHALL be refused with an error message and the file SHALL be left untouched.
+
+The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file.
 
 #### Scenario: save without changes under an org layer
 
@@ -175,6 +178,27 @@ If the existing repository `.zeppelin.toml` cannot be parsed at save time, the s
 - **GIVEN** the org layer sets `thresholds.low = 0.5`
 - **WHEN** the user changes `thresholds.low` to `0.45` and saves
 - **THEN** the repository file gains `[thresholds] low = 0.45` and no other org value
+
+#### Scenario: untouched explicit default is kept on a save without the org layer
+
+- **GIVEN** the org layer sets `[context_adjustment] file_type_adjustment_enabled = false`
+- **AND** the repository file explicitly sets `file_type_adjustment_enabled = true` (the built-in default)
+- **WHEN** the user opens Settings in a session started without `--org-config` and saves without changes
+- **THEN** the repository file still contains `file_type_adjustment_enabled = true`
+- **AND** a scan with the org layer still applies the repository's value
+
+#### Scenario: changing an override to the org value removes it
+
+- **GIVEN** the org layer sets `thresholds.low = 0.5` and the repository file sets `thresholds.low = 0.45`
+- **WHEN** the user changes `thresholds.low` to `0.5` and saves
+- **THEN** the repository file no longer sets `thresholds.low`
+- **AND** after the org changes `thresholds.low` to `0.55`, the effective value is `0.55`
+
+#### Scenario: selecting all detectors over an org restriction
+
+- **GIVEN** the org layer restricts a plugin's detectors to a subset
+- **WHEN** the user selects all detectors for that plugin and saves
+- **THEN** the repository file sets that option to the full list of detector IDs, and every other key in the file is preserved
 
 #### Scenario: overriding an org value with the built-in default
 
@@ -195,9 +219,15 @@ If the existing repository `.zeppelin.toml` cannot be parsed at save time, the s
 - **WHEN** the user saves without changing them
 - **THEN** the repository file still contains them
 
+#### Scenario: removing the only inherited entry of a list warns
+
+- **GIVEN** the org layer sets `false_positive_hints = ["exampleco"]`
+- **WHEN** the user deletes `exampleco` in a hint list editor, leaving it empty, and saves
+- **THEN** the save shows a warning that the entry still applies
+
 #### Scenario: unparseable repository file is not overwritten
 
-- **GIVEN** the repository `.zeppelin.toml` became unparseable while the settings screen was open
+- **GIVEN** the repository `.zeppelin.toml` became unparseable (invalid TOML or invalid UTF-8) while the settings screen was open
 - **WHEN** the user saves
 - **THEN** an error is shown, the file content is unchanged, and the screen keeps its unsaved changes
 

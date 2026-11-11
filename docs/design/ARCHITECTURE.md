@@ -1003,10 +1003,10 @@ final technical_terms = (shipped ∪ {"customercodename"} ∪ {"mytool"}) − {"
 
 The settings screen edits the merged configuration, but saving writes only the repository layer back to the repo `.zeppelin.toml`. It compares against what the repository inherits — `load_inherited_config(org_config_dir)`, which is built-in defaults plus the org layer, without the repo file — and against the repo file as it is on disk, using the merge kind of each key:
 
-- Overriding values (scalars, `thresholds`, `context_adjustment`, `plugins.enabled`, plugin options): written when they differ from the inherited value, or when the repo file already set them explicitly (unless they are back at the built-in default).
+- Overriding values (scalars, `thresholds`, `context_adjustment`, `plugins.enabled`, plugin options): a key the repo file sets is kept as long as the screen still holds the file's value, whatever it equals — an explicit repo value, even one equal to the built-in default, can be the only thing keeping an org value out. Otherwise a value is written only when it differs from the inherited value, so changing an override to the inherited value removes it and later org changes arrive. "All detectors" over an inherited restriction is written as the full detector list.
 - Additive lists (`exclude_paths` and the additive plugin fields above): only the entries the inherited layers do not contribute are written, plus entries the repo file already listed explicitly. Entries supplied by the repo's own top-level `false_positive_hints` shorthand are not copied into the plugin tables. An inherited entry cannot be removed from the repo file; the screen warns when one was deleted in an editor.
 
-Keys the screen does not manage (`[tui]`, the `false_positive_hints` shorthand, unknown keys) are carried over unchanged. If the existing repo file cannot be parsed at save time, nothing is written. As a result, an org change keeps reaching a repository after a TUI save, and saving the same state twice leaves the file unchanged.
+Keys the screen does not manage (`[tui]`, the `false_positive_hints` shorthand, unknown keys) are carried over unchanged. If the existing repo file cannot be read or parsed at save time, nothing is written. The new content is serialised before the file is touched and replaces it atomically (temporary file in the same directory, then rename). As a result, an org change keeps reaching a repository after a TUI save, and saving the same state twice leaves the file unchanged.
 
 ### What's Configurable
 

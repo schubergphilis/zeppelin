@@ -8,6 +8,8 @@ from plugin ``config_schema()`` metadata.
 from __future__ import annotations
 
 import copy
+import os
+import shutil
 import tomllib
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
@@ -114,19 +116,23 @@ def _string_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _scalar_belongs_to_repo(current: Any, inherited: Any, default: Any, explicit: bool) -> bool:
+def _override_belongs_to_repo(current: Any, inherited: Any, file_value: Any = _MISSING) -> bool:
     """Whether an overriding (non-additive) value must be written to the repo file.
 
-    A value that differs from what the repository inherits can only come from
-    the repository layer (or an edit in this session), so it is written. A
-    value equal to the inherited one is written only when the repository file
-    already set it explicitly, so a deliberate repo pin of an org value
-    survives; a value that is also the built-in default is dropped then, which
-    keeps "reset to default" removing the key as before.
+    *file_value* is what the repository file on disk says for the key
+    (``_MISSING`` when it does not set it).
+
+    - The file sets the key and the screen still has that value: the user did
+      not touch it, so it is kept, whatever it equals. An explicit repo value
+      can be the only thing holding an org value out (also when it equals the
+      built-in default), and dropping it would change the effective config.
+    - Otherwise the value is written only when it differs from what the
+      repository inherits. A value the user changed to equal the inherited one
+      removes the override, so later org changes reach the repository again.
     """
-    if current != inherited:
+    if file_value is not _MISSING and current == file_value:
         return True
-    return explicit and (default is _MISSING or current != default)
+    return current != inherited
 
 
 def _repo_list_entries(
@@ -171,7 +177,7 @@ def _config_to_toml_dict(
     repository set explicitly. Rules per merge kind:
 
     - Overriding values (global scalars, thresholds, context adjustment,
-      ``plugins.enabled``, plugin options): see ``_scalar_belongs_to_repo``.
+      ``plugins.enabled``, plugin options): see ``_override_belongs_to_repo``.
     - Additive lists (``exclude_paths`` and the plugin fields in
       ``_ADDITIVE_LIST_FIELDS``): see ``_repo_list_entries``.
 
@@ -191,9 +197,7 @@ def _config_to_toml_dict(
         out["exclude_paths"] = exclude
     for name in ("scan_history", "use_default_excludes", "cache"):
         current = getattr(config, name)
-        if _scalar_belongs_to_repo(
-            current, getattr(base, name), getattr(builtin, name), name in existing
-        ):
+        if _override_belongs_to_repo(current, getattr(base, name), existing.get(name, _MISSING)):
             out[name] = current
 
     # --- thresholds ---
@@ -201,11 +205,8 @@ def _config_to_toml_dict(
     thr: dict[str, Any] = {}
     for name in _THRESHOLD_FIELDS:
         current = getattr(config.thresholds, name)
-        if _scalar_belongs_to_repo(
-            current,
-            getattr(base.thresholds, name),
-            getattr(ThresholdConfig(), name),
-            name in existing_thr,
+        if _override_belongs_to_repo(
+            current, getattr(base.thresholds, name), existing_thr.get(name, _MISSING)
         ):
             thr[name] = current
     if thr:
@@ -213,15 +214,13 @@ def _config_to_toml_dict(
 
     # --- context_adjustment (3 toggles edited here, numeric values hand-edited) ---
     existing_ca = _table(existing.get("context_adjustment"))
-    ca_defaults = ContextAdjustmentConfig()
     ca: dict[str, Any] = {}
     for f in dataclass_fields(ContextAdjustmentConfig):
         current = getattr(config.context_adjustment, f.name)
-        if _scalar_belongs_to_repo(
+        if _override_belongs_to_repo(
             current,
             getattr(base.context_adjustment, f.name),
-            getattr(ca_defaults, f.name),
-            f.name in existing_ca,
+            existing_ca.get(f.name, _MISSING),
         ):
             ca[f.name] = current
     if ca:
@@ -236,11 +235,11 @@ def _config_to_toml_dict(
         return set(registry.default_names) if value is None else set(value)
 
     current_enabled = _enabled_set(config.plugins_enabled)
-    if _scalar_belongs_to_repo(
+    file_enabled = existing_plugins.get("enabled", _MISSING)
+    if _override_belongs_to_repo(
         current_enabled,
         _enabled_set(base.plugins_enabled),
-        _enabled_set(None),
-        "enabled" in existing_plugins,
+        set(file_enabled) if isinstance(file_enabled, list) else file_enabled,
     ):
         plugins_section["enabled"] = sorted(current_enabled)
 
@@ -268,7 +267,13 @@ def _config_to_toml_dict(
                 )
                 if entries:
                     section[key] = entries
-            elif _scalar_belongs_to_repo(current, inherited_value, default, key in rconf):
+            elif _override_belongs_to_repo(current, inherited_value, rconf.get(key, _MISSING)):
+                opt = schema.get(key)
+                if current is None and opt is not None and opt.type == "detectors":
+                    # ``None`` means "all detectors" and cannot be written to
+                    # TOML; it is written here only to override an inherited
+                    # restriction, so spell "all" out as the full choice list.
+                    current = list(opt.choices or [])
                 section[key] = current
         if section:
             plugins_section[plugin_name] = section
@@ -326,6 +331,28 @@ def _merge_into_existing(
     return doc
 
 
+def _write_file_atomically(path: Path, data: bytes) -> None:
+    """Write *data* to *path* via a temporary file in the same directory.
+
+    The temporary file is created with ``open(..., "xb")`` so it gets the
+    usual umask-derived mode; an existing file's mode is copied over. The
+    final ``os.replace`` is atomic on the same filesystem, so readers see
+    either the old file or the complete new one.
+    """
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if path.exists():
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _uncleared_inherited_entries(
     config: ZeppelinConfig,
     inherited: ZeppelinConfig,
@@ -348,7 +375,9 @@ def _uncleared_inherited_entries(
     for plugin_name, key in sorted(_ADDITIVE_LIST_FIELDS):
         if (plugin_name, key) == ("presidio_pii", "technical_terms"):
             continue
-        current = config.plugin_configs.get(plugin_name, {}).get(key)
+        # A list editor that empties a list removes the key, so a missing key
+        # means "no entries" here.
+        current = config.plugin_configs.get(plugin_name, {}).get(key, [])
         if not isinstance(current, list):
             continue
         sources = _string_list(inherited.plugin_configs.get(plugin_name, {}).get(key))
@@ -2046,7 +2075,8 @@ class SettingsScreen(ZeppelinScreen):
             try:
                 with open(toml_path, "rb") as f:
                     existing = tomllib.load(f)
-            except (OSError, tomllib.TOMLDecodeError) as exc:
+            except (OSError, ValueError) as exc:
+                # ValueError covers TOMLDecodeError and UnicodeDecodeError.
                 self.notify(
                     f"Not saved: {toml_path.name} could not be read ({exc}). "
                     "Fix the file, then save again.",
@@ -2069,8 +2099,9 @@ class SettingsScreen(ZeppelinScreen):
         toml_dict = _merge_into_existing(existing, managed, self._plugin_schemas)
 
         try:
-            with open(toml_path, "wb") as f:
-                tomli_w.dump(toml_dict, f)
+            # Serialise before touching the file, and replace it atomically, so
+            # a failure can never leave a truncated or partial file behind.
+            _write_file_atomically(toml_path, tomli_w.dumps(toml_dict).encode("utf-8"))
         except Exception as exc:
             self.notify(f"Failed to save: {exc}", severity="error")
             return

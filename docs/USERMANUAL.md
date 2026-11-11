@@ -2447,11 +2447,11 @@ The screen has two panels: a navigation tree on the left and a settings panel on
 
 **Plugin settings** — select "Plugins" to see all registered plugins with enable/disable toggles. Select a specific plugin to see its configurable options, rendered dynamically from the plugin's own schema. Options include detector selection (checkbox lists), file size limits, confidence thresholds, and plugin-specific parameters.
 
-Default values are shown dimmed with a "(default)" label. Only values that differ from the default are written to `.zeppelin.toml` when you save, keeping the file minimal.
+Default values are shown dimmed with a "(default)" label. When you save, only values that differ from the default are added to `.zeppelin.toml`, keeping the file minimal; values the file already sets are kept unless you change them.
 
-When the TUI was started with `--org-config`, the screen shows the merged configuration, but saving writes only the repository's own values to the repository `.zeppelin.toml`. Values that come from the org configuration are not copied into it, so later changes to the org configuration keep applying. If you change an org value, your override is written; if you add an entry to a list such as exclude paths, only your entry is written. Values your `.zeppelin.toml` already set explicitly are kept, even when they equal the org value. List entries from the org configuration cannot be removed from the repository file: if you delete one in a list editor, the save shows a warning that it still applies.
+When the TUI was started with `--org-config`, the screen shows the merged configuration, but saving writes only the repository's own values to the repository `.zeppelin.toml`. Values that come from the org configuration are not copied into it, so later changes to the org configuration keep applying. If you change an org value, your override is written; if you add an entry to a list such as exclude paths, only your entry is written. Values your `.zeppelin.toml` already sets are kept as long as you do not change them, even when they equal the org value or the built-in default. If you change such a value to what the org configuration (or the default) would give, the override is removed from the file, so later org changes apply again. List entries from the org configuration cannot be removed from the repository file: if you delete one in a list editor, the save shows a warning that it still applies.
 
-If `.zeppelin.toml` cannot be parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched.
+If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was.
 
 #### Keybindings
 

@@ -288,7 +288,7 @@ Values are styled to communicate whether they come from the defaults or from exp
 
 This reinforces the mental model that `.zeppelin.toml` only contains overrides. The user can see at a glance which settings they have actively chosen vs which are running on defaults.
 
-When a user changes a value back to its default, it reverts to the dimmed style and the "(default)" label reappears immediately. On save, the key is removed from the TOML file -- it is not written as a redundant explicit entry -- unless an org layer sets a different value, in which case the default is written so it overrides the org value. This keeps the config file minimal and consistent with section 4.5 ("only repository-layer values are written").
+When a user changes a value back to its default, it reverts to the dimmed style and the "(default)" label reappears immediately. On save, the key is removed from the TOML file -- it is not written as a redundant explicit entry -- unless an org layer sets a different value, in which case the default is written so it overrides the org value. A default value the file already sets explicitly and the user did not touch is kept. This keeps the config file minimal and consistent with section 4.5 ("only repository-layer values are written").
 
 ---
 
@@ -362,9 +362,9 @@ Use `tomli-w` for writing. It produces clean, readable TOML. Add it as a depende
 
 Writing strategy:
 
-1. Read the current `.zeppelin.toml` (if it exists) with `tomllib`. If it cannot be parsed (for example it was hand-edited into an invalid state while the screen was open), show an error and write nothing — never treat it as empty and overwrite it.
+1. Read the current `.zeppelin.toml` (if it exists) with `tomllib`. If it cannot be read or parsed (for example it was hand-edited into invalid TOML or non-UTF-8 content while the screen was open), show an error and write nothing — never treat it as empty and overwrite it.
 2. Compute the repository-layer values of the in-memory config (section 4.5) and merge them into the parsed dict. Keys the screen does not manage (`[tui]`, the top-level `false_positive_hints` shorthand, unknown keys) are kept as they are.
-3. Write the full dict back with `tomli-w`.
+3. Serialise the full dict with `tomli-w` first, then write it to a temporary file in the same directory and rename it over `.zeppelin.toml`. A value that cannot be serialised fails the save before the file is touched, and no failure leaves a partial file.
 
 This means a round-trip through the TOML parser. Comments in the original file are lost. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
 
@@ -383,12 +383,12 @@ Only repository-layer values. The screen edits the merged configuration (built-i
 
 On save the screen loads what the repository inherits — built-in defaults plus the org layer, without the repository file (`load_inherited_config`) — and compares against that, using the merge kind of each key:
 
-- **Overriding values** (global scalars, thresholds, context adjustment, `plugins.enabled`, plugin options): written when the value differs from the inherited value. A value equal to the inherited one is written only if the repository file already set it explicitly, so a deliberate repository pin of an org value survives a save. Overriding an org value with the built-in default is written explicitly, because omitting it would bring the org value back.
+- **Overriding values** (global scalars, thresholds, context adjustment, `plugins.enabled`, plugin options): a key the repository file sets is kept as long as the screen still holds the file's value — whatever it equals. An explicit repository value, even one equal to the built-in default, can be the only thing keeping an org value out (the org layer may not even be loaded in this session), so the screen never drops a key the user did not change. Any other value is written when it differs from the inherited value: overriding an org value with the built-in default is written explicitly, and a value the user changed to equal the inherited value removes the override, so later org changes reach the repository again. Selecting all detectors over an inherited restriction is written as the full list of detector IDs (`None`, "all", has no TOML form).
 - **Additive lists** (`exclude_paths`, `technical_terms`, `technical_terms_exclude`, `false_positive_hints`, `false_positive_hints_exclude`): only the entries the inherited layers do not contribute are written, plus entries the repository file already listed explicitly. Entries contributed by the repository's own top-level `false_positive_hints` shorthand are not repeated in the plugin tables. An inherited entry cannot be removed by the repository file; if the user deletes one in a list editor, the save shows a warning that it still applies after reload.
 
-Without an org layer the inherited configuration is the built-in defaults, so this reduces to "only non-default values". The settings screen knows the default for every field (from `ConfigOption.default` for plugin options, from the `ZeppelinConfig`/`ThresholdConfig`/`ContextAdjustmentConfig` dataclass defaults for global options).
+Without an org layer the inherited configuration is the built-in defaults, so this reduces to "only non-default values, plus untouched values the file already sets". The settings screen knows the default for every field (from `ConfigOption.default` for plugin options, from the `ZeppelinConfig`/`ThresholdConfig`/`ContextAdjustmentConfig` dataclass defaults for global options).
 
-When a value is changed back to its inherited value and that is also the built-in default, it is removed from the TOML output on next save (not left as an explicit redundant entry).
+When the user changes a value back to its inherited value, it is removed from the TOML output on next save (not left as an explicit redundant entry).
 
 Saving is idempotent: reloading with the same org layer gives the same effective configuration, and saving again without changes leaves the file byte-for-byte unchanged.
 
