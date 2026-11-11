@@ -91,7 +91,7 @@ The system SHALL emit an INFRASTRUCTURE finding with rule_id "docker-auth-regist
 
 The system SHALL set line_number to None on all Docker config findings (JSON has no meaningful line number).
 
-The system SHALL include `format` and nothing else in the SECRET finding metadata, and `host_class`, `registry_key` and `format` in the INFRASTRUCTURE finding metadata. A credential finding carries no host: the registry is reported by the docker-auth-registry finding, as its match, which every report masks. Metadata is printed in reports and the `auths` key is scanned text that can carry credentials (`user:password@host`, with or without a scheme, or a token in its path or query), so `registry_key` SHALL be the key's `host[:port]` as reduced by `credential_free_host` (`shared-data-models` / `finding-report-projection`), never the key as written, and SHALL be omitted when the host is not certain. Which findings are emitted, their match and their confidence do not depend on this.
+The system SHALL include `format` and nothing else in the SECRET finding metadata, and `host_class` and `format` and nothing else in the INFRASTRUCTURE finding metadata. A credential finding carries no host: the registry is reported by the docker-auth-registry finding, as its match, which every report masks. Metadata is printed in reports and the `auths` key is scanned text that can carry credentials (`user:password@host`, with or without a scheme, a token in its path or query, or a "port" that is not one), so nothing of the key SHALL be stored in metadata — not the key as written, and not a host or port taken from it. Which findings are emitted, their match and their confidence do not depend on this.
 
 The system SHALL strip protocol prefixes ("https://", "http://"), path components, and port suffixes from the registry key before classifying the hostname.
 
@@ -140,7 +140,7 @@ The registry hostname produces an INFRASTRUCTURE finding with confidence from th
 #### Boundary: metadata completeness
 
 - SECRET finding metadata: format ("docker-config") and nothing else
-- INFRASTRUCTURE finding metadata: host_class (string classification), registry_key (host[:port] of the registry key), format ("docker-config")
+- INFRASTRUCTURE finding metadata: host_class (string classification), format ("docker-config") and nothing else
 
 #### Scenario: credential findings carry no host
 
@@ -153,14 +153,14 @@ The registry hostname produces an INFRASTRUCTURE finding with confidence from th
 
 - GIVEN `auths` keys "https://registry.corp.exampleco.internal:5000/v2/Zq8SyntheticPw3x/" and "registry.corp.exampleco.internal/?token=Zq8SyntheticPw3x"
 - WHEN the plugin scans the file
-- THEN the docker-auth-registry findings' `registry_key` is "registry.corp.exampleco.internal:5000" and "registry.corp.exampleco.internal" respectively
+- THEN each docker-auth-registry finding has "registry.corp.exampleco.internal" as its match and {"host_class": "internal", "format": "docker-config"} as its metadata
 - AND "Zq8SyntheticPw3x" does not occur in any metadata value
 
-#### Scenario: registry key whose host is not certain
+#### Scenario: registry key with an "@" in its path
 
 - GIVEN an `auths` key "registry.corp.exampleco.internal:5000/v2/svc@exampleco/" (an "@" after the authority)
 - WHEN the plugin scans the file
-- THEN the docker-auth-registry finding is still produced with "registry.corp.exampleco.internal" as its match, and its metadata is {"host_class": "internal", "format": "docker-config"}
+- THEN the docker-auth-registry finding is produced with "registry.corp.exampleco.internal" as its match, and its metadata is {"host_class": "internal", "format": "docker-config"}
 
 #### Scenario: registry key written with credentials
 

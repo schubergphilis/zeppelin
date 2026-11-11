@@ -14,7 +14,7 @@ No output of the `scan` command SHALL carry a finding's own raw match, or plugin
 
 #### Rule: a credential finding carries no host
 
-This requirement is about a finding's *own* match, and one value is the match of two findings: the host of a credentialed connection is reported as an INFRASTRUCTURE finding of its own. For that case the rule is: **a credential finding carries no host; the host is reported by its INFRASTRUCTURE sibling.** No `Category.SECRET` finding SHALL carry a host, or a value derived from one, in its metadata, in any output. A host name therefore appears in output only on the INFRASTRUCTURE finding whose match it is — masked, as `match_redacted` and inside that finding's own metadata.
+This requirement is about a finding's *own* match, and one value is the match of two findings: the host of a credentialed connection is reported as an INFRASTRUCTURE finding of its own. For that case the rule is: **a credential finding carries no host; the host is reported by its INFRASTRUCTURE sibling.** No `Category.SECRET` finding SHALL carry a host, or a value derived from one, in its metadata, in any output. Nor SHALL an INFRASTRUCTURE finding carry anything positional in its metadata — no copy of the host, no port, no source. A host name therefore appears in output only as the `match_redacted` of the INFRASTRUCTURE finding whose match it is.
 
 #### Rule: TUI finding inspector
 
@@ -36,7 +36,14 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - GIVEN a file containing "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"
 - WHEN the user runs `zeppelin scan --format json`
 - THEN the `connection-string` finding's metadata contains no `hostname`, `host`, `host_class`, `registry` or source key, and "db-01.corp.exampleco.internal" does not occur in anything printed for that finding
-- AND the `connection-string-host` finding, whose match is that host, shows it only as "db-0*************************", in `match_redacted` and inside its own `source_url`
+- AND the `connection-string-host` finding, whose match is that host, shows it only as "db-0*************************" in `match_redacted`, and its metadata is the scheme and the host class
+
+#### Scenario: characters of a password split across lines are not printed as a port
+
+- GIVEN a credentialed URL literal split across two lines inside its password, after an "@", where the first line ends in a host-shaped fragment followed by ":" and digits
+- WHEN the user runs `zeppelin scan` with any format
+- THEN the fragment is reported as an INFRASTRUCTURE finding whose match is masked
+- AND no run of five consecutive characters of the password, and no "port" made of its digits, occurs anywhere in stdout, stderr or the summary file
 
 #### Scenario: match fields are unaffected by what metadata a finding carries
 
@@ -91,8 +98,8 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - THEN those files are rescanned by the current plugin versions
 - AND none of the cached credentials or hosts occurs anywhere in the output, no credential finding carries a host key, and the cache is rewritten without them
 
-#### Scenario: a replayed finding with a credentialed URL is still scrubbed
+#### Scenario: a replayed finding with a key that is no longer declared
 
-- GIVEN a `connection-string-host` finding whose metadata holds the full credentialed URL under `source_url`
+- GIVEN a `connection-string-host` finding replayed from a cache whose metadata still holds a `source_url` (the matched URL, or `scheme://host:port`)
 - WHEN the finding is rendered with `--format json`
-- THEN the URL's userinfo is replaced by `***` and the password does not occur in the output
+- THEN the entry is printed as "[redacted-key-1]": "[redacted]" and nothing of its value occurs in the output

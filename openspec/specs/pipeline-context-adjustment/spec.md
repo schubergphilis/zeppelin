@@ -142,7 +142,7 @@ The system SHALL NOT boost a finding when its category does not match the key's 
 
 The system SHALL cap all boosts at the configured boost cap (default 0.95).
 
-The system SHALL record metadata: file_type_adjustment=True, file_type="env", file_type_context with the key name (see `recorded-names`).
+The system SHALL record metadata: file_type_adjustment=True, file_type="env", file_type_context with the key name.
 
 Boosts findings in .env files when the KEY name on the same line matches the finding's category through segment-based keyword matching.
 

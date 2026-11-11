@@ -45,17 +45,18 @@ instance of a class:
   `public_metadata_keys`, or the pipeline wrote it. Any other entry is printed
   as `"[redacted-key-N]": "[redacted]"`. Declared values and descriptions are
   additionally scrubbed of the finding's own match and of URL credentials.
-- **A credential finding carries no host.** The host of a credentialed
-  connection (URI or ODBC connection string, `.pgpass` line, Docker registry
-  entry) is reported by the INFRASTRUCTURE finding emitted for the same input,
-  where it is the match and therefore masked. The SECRET finding no longer
-  stores the host or anything derived from it. **BREAKING** for a consumer that
-  read those keys — see Impact.
-- **Plugins reduce what they store.** The host findings store
-  `scheme://host[:port]` / `Server=<host>` / `host[:port]` instead of the
-  matched URL, connection string or registry key; JWT `alg` / `typ` are stored
-  only when they are a known JOSE name; context adjustment records a key name
-  only when it looks like a name.
+- **A host is reported as the match of an INFRASTRUCTURE finding, and stored
+  nowhere else.** The host of a credentialed connection (URI or ODBC connection
+  string, `.pgpass` line, Docker registry entry) is reported by the
+  INFRASTRUCTURE finding emitted for the same input, where it is the match and
+  therefore masked. The SECRET finding no longer stores the host or anything
+  derived from it, and the INFRASTRUCTURE finding no longer stores a source, a
+  port or a copy of the host: its metadata is the scheme or format and, for a
+  certain host, a class word. **BREAKING** for a consumer that read those keys
+  — see Impact.
+- **Plugins reduce what else they store.** JWT `alg` / `typ` are stored only
+  when they are a known JOSE name; context adjustment records a key name only
+  when it looks like a name.
 - **Pipeline-owned metadata keys are reserved.** The scanner discards what a
   plugin stored under the keys the pipeline writes, so a plugin cannot get a
   string printed by naming it `boost_reason`.
@@ -78,7 +79,7 @@ None — this extends six existing capabilities.
 
 - `shared-data-models`: ADDS `finding-report-projection` (the projection, its
   default-deny rule, the scrub and its stated limits, reserved pipeline keys,
-  and the host-reduction helpers).
+  and the host-certainty helpers).
 - `shared-plugin-system`: ADDS `plugin-public-metadata-keys` (the optional
   class attribute, what a declared value may be, the built-in declarations key
   by key, and the rule that a credential finding carries no host).
@@ -89,16 +90,17 @@ None — this extends six existing capabilities.
   `jwt-detection` (header fields are a vocabulary).
 - `plugins-credential-files`: MODIFIES `pgpass-detection` and
   `docker-config-detection` (credential findings carry `format` only; the
-  registry finding stores `host[:port]`).
+  registry finding stores nothing of the Docker key).
 - `pipeline-context-adjustment`: ADDS `recorded-names`. MODIFIES
-  `env-file-adjustment` and `json-yaml-adjustment` to refer to it.
+  `json-yaml-adjustment`, whose statement about the key name would otherwise
+  no longer be true.
 
 ## Impact
 
 **Affected components**
 
 - `src/zeppelin/redaction.py` (new) — the projection, the scrub, the reserved
-  pipeline keys and the host-reduction helpers.
+  pipeline keys and the host-certainty helpers.
 - `src/zeppelin/plugins/base.py` — `public_metadata_keys` documented on the
   plugin protocol; `PluginRegistry.public_metadata_keys()`.
 - `src/zeppelin/plugins/secrets_regex.py`, `credential_files.py` — metadata of
@@ -121,9 +123,9 @@ cache correctness (stored metadata changed), not because detection did.
 
 **False negatives.** None introduced: an INFRASTRUCTURE finding is still
 emitted for every host it was emitted for before, including a "host" that is
-really a piece of a password. In that case the finding now says less about it
-(no host class, no source), which is a loss of context on a finding whose match
-is wrong anyway, not a loss of a finding. The pre-existing false negatives found
+really a piece of a password. A finding whose host is not certain now says less
+about it (no host class), which is a loss of context on a finding whose match
+may be wrong anyway, not a loss of a finding. The pre-existing false negatives found
 while tracing — a URI password containing an unencoded `/`, a bracket in a
 password, an ODBC `tcp:` server prefix — are not addressed here.
 
@@ -136,10 +138,10 @@ password, an ODBC `tcp:` server prefix — are not addressed here.
 | `connection-string`, `odbc-connection-string` (SECRET) | `hostname`, `host_class` | present | removed |
 | `pgpass-password` (SECRET) | `host` | field 1 of the line | removed |
 | `docker-auth-password` (SECRET) | `registry` | the `auths` key as written | removed |
-| `connection-string-host` | `source_url` | the full matched URL | `scheme://host[:port]`, host masked |
-| `odbc-connection-string-host` | `source_connection_string` | the full matched string | `Server=<host>`, host masked |
-| `docker-auth-registry` | `registry_key` | the `auths` key as written | `host[:port]`, host masked |
-| host findings | `host_class`, `source_url`, `source_connection_string` | always present | omitted when the host is not certain |
+| `connection-string-host` | `source_url` | the full matched URL | removed |
+| `odbc-connection-string-host` | `source_connection_string` | the full matched string | removed |
+| `docker-auth-registry` | `registry_key` | the `auths` key as written | removed |
+| `connection-string-host`, `odbc-connection-string-host` | `host_class` | always present | omitted when the host is not certain |
 | `jwt` | `alg`, `typ` | the header value | a known JOSE name, else `other` |
 | any | `file_type_context` | `key=<key as written>` | unchanged for ordinary names, else `key_match` |
 | any | an entry the plugin has not declared | key and value | `"[redacted-key-N]": "[redacted]"` (none for the built-in plugins) |

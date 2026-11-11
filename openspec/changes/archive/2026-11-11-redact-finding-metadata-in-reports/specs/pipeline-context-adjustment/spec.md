@@ -37,62 +37,6 @@ A key name that is an ordinary identifier is recorded as written even if a secre
 
 ## MODIFIED Requirements
 
-### Requirement: env-file-adjustment
-
-The system SHALL treat files named exactly `.env` or matching `.env.*` (e.g., `.env.local`, `.env.production`) as .env files.
-
-The system SHALL parse KEY=value lines (with optional `export` prefix) and classify keys using segment-based keyword matching.
-
-The system SHALL boost SECRET findings on SECRET-classified key lines by +0.10 (configurable).
-
-The system SHALL boost INFRASTRUCTURE or PII findings on matching key lines by +0.08 (configurable).
-
-The system SHALL NOT boost a finding when its category does not match the key's category.
-
-The system SHALL cap all boosts at the configured boost cap (default 0.95).
-
-The system SHALL record metadata: file_type_adjustment=True, file_type="env", file_type_context with the key name (see `recorded-names`).
-
-Boosts findings in .env files when the KEY name on the same line matches the finding's category through segment-based keyword matching.
-
-#### Scenario: DATABASE_URL boosts SECRET finding
-
-- GIVEN a SECRET finding at confidence 0.70 on a line with key DATABASE_URL in a .env file
-- WHEN file-type adjustment runs
-- THEN confidence becomes 0.80 (0.70 + 0.10)
-
-#### Scenario: DB_HOST boosts INFRASTRUCTURE finding
-
-- GIVEN an INFRASTRUCTURE finding at confidence 0.70 on a line with key DB_HOST in a .env file
-- WHEN file-type adjustment runs
-- THEN confidence becomes 0.78 (0.70 + 0.08)
-
-#### Scenario: category mismatch no boost
-
-- GIVEN an INFRASTRUCTURE finding on a line with key DATABASE_URL (SECRET keyword) in a .env file
-- WHEN file-type adjustment runs
-- THEN confidence is unchanged
-
-#### Scenario: only matching line boosted
-
-- GIVEN two SECRET findings on different lines in a .env file, one on a classified key line and one on an unclassified key line
-- WHEN file-type adjustment runs
-- THEN only the finding on the classified key line is boosted
-
-#### Scenario: boost capped at 0.95
-
-- GIVEN a SECRET finding at confidence 0.92 on a DATABASE_URL line in a .env file
-- WHEN file-type adjustment runs
-- THEN confidence becomes 0.95, not 1.02
-
-#### Boundary: segment-based matching prevents false positives
-
-- true positive: DB_PASSWORD matches PASSWORD keyword (contiguous segment)
-- true positive: MY_APP_DATABASE_URL matches DATABASE_URL keyword (contiguous segment slice)
-- true negative: PASSPORT_NUMBER does not match PASS (PASSPORT is a single segment)
-- true negative: GHOST_CONFIG does not match HOST (GHOST is a single segment)
-- true negative: FILENAME does not match NAME (FILENAME is a single segment)
-
 ### Requirement: json-yaml-adjustment
 
 The system SHALL detect JSON files by .json extension and YAML files by .yaml or .yml extension.

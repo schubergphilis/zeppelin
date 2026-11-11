@@ -230,31 +230,58 @@ nothing in the pipeline reads it from a SECRET finding.
 The cost is context: a reader of JSON output no longer sees, on the credential
 finding itself, which system it is for. They see it on the INFRASTRUCTURE
 finding on the same file and line (masked), or in the TUI (unmasked on request).
+Decision 8 takes the same step for the host finding's own metadata.
 
-### Decision 8: what the INFRASTRUCTURE finding records about its host
+### Decision 8: a host finding stores nothing positional
 
-Its match is the host. Its metadata adds a classification and a credential-free
-pointer to where the host came from: `source_url` as `scheme://host[:port]`,
-`source_connection_string` as `Server=<host>`, `registry_key` as `host[:port]`.
-The host inside those values is the finding's own match, so the scrub masks it.
+The host finding's match is the host. Earlier versions of this change let its
+metadata keep a credential-free pointer to where the host came from —
+`source_url` as `scheme://host[:port]`, `source_connection_string` as
+`Server=<host>`, `registry_key` as `host[:port]` — on the argument that the host
+inside those values is the finding's own match and is masked by the scrub.
 
-The finding is always emitted — detection does not depend on any of this. But
-when the host is not certain (the three shapes of Decision 7, a host that is not
-a plain name or a bracketed IPv6 literal, an invalid port, an ODBC server value
-that carries credentials) the match may be a piece of a password, and the
-finding records only the scheme: no class, and no source whose "port" could be
-password digits.
+The final review pass showed what that argument missed. In the split-literal
+case of Decision 7, when the fragment of the password is host-shaped and is
+followed by `:` and digits, the first line reads as a complete URL with a host
+*and a port*. The fragment became the match of a host finding — masked, as every
+match is — and `source_url` printed the "port" in clear: four characters of the
+password. No rule about one line can tell that port from a real one.
 
-The reduction lives in two helpers, `credential_free_host()` and
-`is_plain_host()`, so that the next plugin that parses a host out of a location
-string does not re-derive it. The host is taken after the *last* `@` of the
-authority, which keeps it correct for an unencoded `@` in a password.
+So the host finding stores nothing positional: no source URL, no connection
+string, no registry key, no port, no copy of the host. What remains — `scheme`
+or `format`, and `host_class` — are words from fixed vocabularies and cannot
+contain password characters whatever the match turns out to be. This follows the
+maintainer's position that unmasked metadata is not something consumers rely on,
+and it means no rule has to guess whether a port is really a port. Nothing in
+the pipeline, the scripts or the TUI read the removed keys.
 
-Alternative considered: with the host gone from the SECRET finding, drop the
-certainty rules altogether and always record class and source on the host
-finding. Not done here, because it would change the INFRASTRUCTURE findings'
-metadata for the ambiguous shapes while this change promises to leave those
-findings as they are. See Open Questions.
+The same reasoning removed `registry_key` from the Docker registry finding. A
+JSON key cannot be cut off the way a matched URL can, but it embeds whatever
+follows the host in the key, and a key of the form `name:digits` is not always
+host and port.
+
+**Why the certainty rules remain.** They no longer protect anything from being
+printed in clear — a class is a fixed word. They decide whether the host finding
+*claims* a class for its match: when an `@` occurs anywhere after the authority
+(inside the match or on the rest of the line), when the host is not a plain name
+or a bracketed IPv6 literal, when the port is invalid, or when an ODBC server
+value carries credentials, the match may be a piece of a password, and the
+finding records the scheme only. Removing the rules would make the finding
+assert "internal" or "public" about text that is not a host, and would change
+the INFRASTRUCTURE findings' metadata, which the decision to drop hosts from
+credential findings did not ask for. The finding itself is always emitted;
+detection does not depend on any of this.
+
+`credential_free_host()` and `is_plain_host()` are the two helpers behind that
+decision. The host is taken after the *last* `@` of the authority, which keeps
+the answer correct for an unencoded `@` in a password. Their result is a test,
+not something to store.
+
+The split-literal case with a host-shaped fragment still gets a class: its first
+line contains nothing that makes the host uncertain. That misidentification is
+part of the detection problem of passwords that contain URL delimiters, and is
+recorded as a known limit in the plugin spec. What it prints is a masked match
+and a class word.
 
 ### Decision 9: reduce other scanned text at the source
 
@@ -297,11 +324,15 @@ source-context section are unchanged.
 ### Decision 12: plugin versions, and what the cache replays
 
 Stored metadata changed for `secrets_regex` and `credential_files`, so both
-versions are bumped: a cache entry written by an earlier version is rescanned,
-not replayed. A test rewrites a real cache to the earlier versions with the old
+versions are bumped once, relative to the last release: a cache entry written by
+a released version is rescanned, not replayed. (Intermediate versions of this
+change were never released; a cache written by one of them is replayed, and the
+keys it still carries are no longer declared, so the boundary withholds them.
+A test covers that too.) A test rewrites a real cache to the earlier versions with the old
 keys and raw values injected and checks that none of it reaches the output and
-that the cache is rewritten without it. The scrub is a second line here: a
-replayed `source_url` holding a credentialed URL would still be masked.
+that the cache is rewritten without it. The boundary is a second line here: a
+replayed `source_url` is no longer a declared key, so it is printed as a
+withheld entry, whatever it holds.
 
 ## Risks / Trade-offs
 
@@ -316,10 +347,13 @@ replayed `source_url` holding a credentialed URL would still be masked.
   sets are pinned by a test and listed in the spec, so the declaration is
   visible in review; the scrub catches the two commonest mistakes; the limits
   are written down.
-- **A host finding with an uncertain host says less than before** (no class, no
-  source), including for a harmless URL with an `@` in its path or an e-mail
-  address later on the line. → Accepted: the finding is still emitted with the
-  same match and confidence.
+- **A host finding no longer points at where its host came from** (no source
+  URL, no connection string, no registry key). → Accepted: nothing read those
+  keys, the finding's file and line say where it is, and the alternative printed
+  password characters.
+- **A host finding with an uncertain host carries no class**, including for a
+  harmless URL with an `@` in its path or an e-mail address later on the line.
+  → Accepted: the finding is still emitted with the same match and confidence.
 - **Own-match masking can mangle a declared value** when a short match happens
   to occur in it. → Cosmetic, and in the safe direction. Not observed on the
   sample corpus.
@@ -336,10 +370,10 @@ What a consumer of JSON output sees change:
 | `connection-string`, `odbc-connection-string` (SECRET) | `hostname`, `host_class` | present | removed |
 | `pgpass-password` (SECRET) | `host` | field 1 of the line | removed |
 | `docker-auth-password` (SECRET) | `registry` | the `auths` key as written | removed |
-| `connection-string-host` | `source_url` | the full matched URL | `scheme://host[:port]`, host masked |
-| `odbc-connection-string-host` | `source_connection_string` | the full matched string | `Server=<host>`, host masked |
-| `docker-auth-registry` | `registry_key` | the `auths` key as written | `host[:port]`, host masked |
-| host findings | `host_class`, `source_url`, `source_connection_string` | always present | omitted when the host is not certain |
+| `connection-string-host` | `source_url` | the full matched URL | removed |
+| `odbc-connection-string-host` | `source_connection_string` | the full matched string | removed |
+| `docker-auth-registry` | `registry_key` | the `auths` key as written | removed |
+| `connection-string-host`, `odbc-connection-string-host` | `host_class` | always present | omitted when the host is not certain |
 | `jwt` | `alg`, `typ` | the header value | a known JOSE name, else `other` |
 | any | `file_type_context` | `key=<key as written>` | unchanged for ordinary names, else `key_match` |
 | any | an entry the plugin has not declared | key and value | `"[redacted-key-N]": "[redacted]"` |
@@ -351,17 +385,14 @@ instead; its match is masked there as every match is.
 
 ## Open Questions
 
-- **Drop the certainty rules on the host finding?** With no host on the
-  credential finding they only decide whether the host finding records a class
-  and a source. Always recording them would be simpler; it would change that
-  finding's metadata for ambiguous shapes.
 - **Default-deny for descriptions?** See Decision 6.
 - **The scan cache** stores raw matches and metadata in a world-readable file in
   the scanned root. Out of scope here; it has its own requirement.
 - **Exception text** from a failing plugin is logged at ERROR level and written
   to the crash report as raised.
-- **Detection gaps found while tracing**, none addressed here: a URI password
-  containing an unencoded `/` produces no SECRET finding; a bracket in a
+- **Detection gaps found while tracing**, none addressed here: a host-shaped
+  fragment of a password in a URL literal split across lines is reported as a
+  host; a URI password containing an unencoded `/` produces no SECRET finding; a bracket in a
   password makes the URL unparseable; IPv6 unique-local addresses are classified
   public; an ODBC `tcp:` server prefix is taken for the host; a Docker registry
   key written with credentials yields no registry finding.
