@@ -2460,6 +2460,12 @@ reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8CutHeadSynth@CutMidSynth{stopper}CutTailSynth7x@{_HOST}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
 match = 'postgres://svc_app:Zq8Head@MidSynthFragment#Tail9@{_H}:5432/app'
 path = 'tests/'
 reason = 'Synthetic connection string in documentation example or test fixture'
@@ -2508,6 +2514,12 @@ reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8PlainSynthPw3x@{_HOST.upper()}:05432/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
 match = 'postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app'
 path = 'tests/'
 reason = 'Synthetic connection string in documentation example or test fixture'
@@ -2527,6 +2539,18 @@ reason = 'Synthetic connection string in documentation example or test fixture'
 [[allow]]
 rule_id = 'connection-string'
 match = 'postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:port/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8PlainSynthPw3x@{authority}/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_ro:Zq8ReplicaSynthPw3x@db-02.corp.exampleco.internal/app'
 path = 'tests/'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
@@ -2646,7 +2670,25 @@ reason = 'Host from synthetic connection string in documentation example or test
 
 [[allow]]
 rule_id = 'connection-string-host'
+match = 'db-11.{host}'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
 match = 'fd00:10::5'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'fe80::1%eth0'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'fe80::1%{SECRET}'
 path = 'tests/'
 reason = 'Host from synthetic connection string in documentation example or test fixture'
 
@@ -2699,6 +2741,12 @@ path = 'tests/'
 reason = 'Host from synthetic connection string in documentation example or test fixture'
 
 [[allow]]
+rule_id = 'connection-string-host'
+match = '{_host.upper()}'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
 rule_id = 'email'
 match = 'Zq8AmbHeadSynth@ambmidsynth.corp.exampleco.internal'
 path = 'tests/'
@@ -2725,6 +2773,12 @@ reason = 'Password and host of a synthetic connection string misdetected as an e
 [[allow]]
 rule_id = 'email'
 match = 'Zq8RegKey@midsynth.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zq8ReplicaSynthPw3x@db-02.corp.exampleco.internal'
 path = 'tests/'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
@@ -2797,6 +2851,12 @@ reason = 'Synthetic secret value in documentation example or test fixture'
 [[allow]]
 rule_id = 'hardcoded-secret'
 match = 'DATABASE_URL={url}\n",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL={url}{suffix}\n",'
 path = 'tests/'
 reason = 'Synthetic secret value in documentation example or test fixture'
 
@@ -3000,6 +3060,12 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'internal-hostname'
+match = 'cutmidsynth.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
 match = 'db-01.corp.exampleco.internal'
 path = 'tests/'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
@@ -3156,37 +3222,25 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'postgres://app:p@ss/word@db.exampleco.internal/app'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app'
 path = 'docs/design/ARCHITECTURE.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
-rule_id = 'email'
-match = 's3cr3t@db.exampleco.internal'
+rule_id = 'connection-string-host'
+match = 'db-01.corp.exampleco.internal'
 path = 'docs/design/ARCHITECTURE.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'email'
-match = 's3cr3t@registry.exampleco.internal'
-path = 'docs/design/ARCHITECTURE.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
-
-[[allow]]
-rule_id = 'email'
-match = 'word@db.exampleco.internal'
+match = 'Zq8SyntheticPw3x@db-01.corp.exampleco.internal'
 path = 'docs/design/ARCHITECTURE.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
 [[allow]]
 rule_id = 'internal-hostname'
-match = 'db.exampleco.internal'
-path = 'docs/design/ARCHITECTURE.md'
-reason = 'Synthetic internal hostname in documentation example or test fixture'
-
-[[allow]]
-rule_id = 'internal-hostname'
-match = 'registry.exampleco.internal'
+match = 'db-01.corp.exampleco.internal'
 path = 'docs/design/ARCHITECTURE.md'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
 
@@ -3246,19 +3300,25 @@ reason = 'Password and host of a synthetic connection string misdetected as an e
 
 [[allow]]
 rule_id = 'email'
-match = 'Tail9@registry.corp.exampleco.internal'
+match = 'Pw3x@registry.corp.exampleco.internal'
 path = 'openspec/specs/plugins-credential-files/spec.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
 [[allow]]
 rule_id = 'email'
-match = 'Zq8RegistrySynthPw3x@registry.corp.exampleco.internal'
+match = 'Zq8SyntheticPw3x@registry.corp.exampleco.internal'
 path = 'openspec/specs/plugins-credential-files/spec.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
 [[allow]]
+rule_id = 'generic-api-key'
+match = 'Zq8SyntheticPw3x'
+path = 'openspec/specs/plugins-credential-files/spec.md'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
 rule_id = 'hardcoded-secret'
-match = 'token=Zq8TokenSynthPw3x"'
+match = 'token=Zq8SyntheticPw3x"'
 path = 'openspec/specs/plugins-credential-files/spec.md'
 reason = 'Synthetic secret value in documentation example or test fixture'
 
@@ -3270,19 +3330,25 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'mongodb://svc_app:Zq8Head@midsynth.corp.exampleco.internal/Tail@db-01.corp.exampleco.internal:27017/app'
+match = 'mongodb://svc_app:Zq8Synthetic@midsynth.corp.exampleco.internal/Pw3x@db-01.corp.exampleco.internal:27017/app'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'mysql://svc_app:Zq8Head@Tail7x@db-01.corp.exampleco.internal:3306/app'
+match = 'mysql://svc_app:Zq8Synthetic@Pw3x@db-01.corp.exampleco.internal:3306/app'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'postgres://svc_app:Zq8Head@MidSynthFragment#Tail9@db-01.corp.exampleco.internal:5432/app'
+match = 'postgres://svc_app:Zq8Synthetic@MidSynthFragment'
+path = 'openspec/specs/plugins-secrets-regex/spec.md'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8Synthetic@MidSynthFragment#Pw3x@db-01.corp.exampleco.internal:5432/app'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
@@ -3294,13 +3360,13 @@ reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'sftp://Zq8UserTokenSynth7x:x-oauth-basic@db-01.corp.exampleco.internal/drop'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@fd00:10::5/app'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'sftp://deploy:pw@files.exampleco.internal/home/svc@exampleco/drop'
+match = 'sftp://Zq8SyntheticPw3x:x-oauth-basic@db-01.corp.exampleco.internal/drop'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
@@ -3312,55 +3378,25 @@ reason = 'Host from synthetic connection string in documentation example or test
 
 [[allow]]
 rule_id = 'connection-string-host'
-match = 'files.exampleco.internal'
-path = 'openspec/specs/plugins-secrets-regex/spec.md'
-reason = 'Host from synthetic connection string in documentation example or test fixture'
-
-[[allow]]
-rule_id = 'connection-string-host'
 match = 'midsynth.corp.exampleco.internal'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Host from synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'email'
-match = 'Tail7x@db-01.corp.exampleco.internal'
+match = 'Pw3x@db-01.corp.exampleco.internal'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
 [[allow]]
 rule_id = 'email'
-match = 'Tail9@db-01.corp.exampleco.internal'
-path = 'openspec/specs/plugins-secrets-regex/spec.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
-
-[[allow]]
-rule_id = 'email'
-match = 'Tail@db-01.corp.exampleco.internal'
-path = 'openspec/specs/plugins-secrets-regex/spec.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
-
-[[allow]]
-rule_id = 'email'
-match = 'Zq8EzSynthPw3x@db-01.corp.exampleco.internal'
-path = 'openspec/specs/plugins-secrets-regex/spec.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
-
-[[allow]]
-rule_id = 'email'
-match = 'Zq8Head@midsynth.corp.exampleco.internal'
+match = 'Zq8Synthetic@midsynth.corp.exampleco.internal'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
 [[allow]]
 rule_id = 'email'
 match = 'Zq8SyntheticPw3x@db-01.corp.exampleco.internal'
-path = 'openspec/specs/plugins-secrets-regex/spec.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
-
-[[allow]]
-rule_id = 'email'
-match = 'pw@files.exampleco.internal'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
@@ -3402,7 +3438,7 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'odbc-connection-string'
-match = 'Data Source=svc_app/Zq8EzSynthPw3x@db-01.corp.exampleco.internal:1521/ORCL;Password=Zq8SyntheticPw3x;'
+match = 'Data Source=svc_app/Zq8SyntheticPw3x@db-01.corp.exampleco.internal:1521/ORCL;Password=Zq8SyntheticPw3x;'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Synthetic ODBC connection string example in documentation or test fixture'
 
@@ -3414,61 +3450,37 @@ reason = 'Synthetic ODBC connection string example in documentation or test fixt
 
 [[allow]]
 rule_id = 'odbc-connection-string-host'
-match = 'svc_app/Zq8EzSynthPw3x@db-01.corp.exampleco.internal'
+match = 'svc_app/Zq8SyntheticPw3x@db-01.corp.exampleco.internal'
 path = 'openspec/specs/plugins-secrets-regex/spec.md'
 reason = 'Host from synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'mongodb://svc_app:Zq8Synth@etic/Pw3x@mongo-01.corp.exampleco.internal:27017/app'
+match = 'mongodb://svc_app:Zq8Synthetic@MidSynthFragment/Pw3x@db-01.corp.exampleco.internal:27017/app'
 path = 'openspec/specs/shared-data-models/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'postgres://svc_app:Zq8Head@MidSynthFragment#Tail9@db-01.corp.exampleco.internal:5432/app'
-path = 'openspec/specs/shared-data-models/spec.md'
-reason = 'Synthetic connection string in documentation example or test fixture'
-
-[[allow]]
-rule_id = 'connection-string'
-match = 'postgres://svc_app:Zq8SyntheticPw3x@db-02.corp.exampleco.internal/app?sslmode=require'
+match = 'postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/app?sslmode=require'
 path = 'openspec/specs/shared-data-models/spec.md'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string-host'
-match = 'db-02.corp.exampleco.internal'
-path = 'openspec/specs/shared-data-models/spec.md'
-reason = 'Host from synthetic connection string in documentation example or test fixture'
-
-[[allow]]
-rule_id = 'connection-string-host'
-match = 'mongo-01.corp.exampleco.internal'
+match = 'db-01.corp.exampleco.internal'
 path = 'openspec/specs/shared-data-models/spec.md'
 reason = 'Host from synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'email'
-match = 'Pw3x@mongo-01.corp.exampleco.internal'
+match = 'Pw3x@db-01.corp.exampleco.internal'
 path = 'openspec/specs/shared-data-models/spec.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
 [[allow]]
 rule_id = 'email'
-match = 'Tail9@db-01.corp.exampleco.internal'
-path = 'openspec/specs/shared-data-models/spec.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
-
-[[allow]]
-rule_id = 'email'
-match = 'Zq8SyntheticPw3x@db-02.corp.exampleco.internal'
-path = 'openspec/specs/shared-data-models/spec.md'
-reason = 'Password and host of a synthetic connection string misdetected as an email address'
-
-[[allow]]
-rule_id = 'email'
-match = 'Zq8SyntheticPw3x@registry.corp.exampleco.internal'
+match = 'Zq8SyntheticPw3x@db-01.corp.exampleco.internal'
 path = 'openspec/specs/shared-data-models/spec.md'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
@@ -3487,17 +3499,5 @@ reason = 'Synthetic secret value in documentation example or test fixture'
 [[allow]]
 rule_id = 'internal-hostname'
 match = 'db-01.corp.exampleco.internal'
-path = 'openspec/specs/shared-data-models/spec.md'
-reason = 'Synthetic internal hostname in documentation example or test fixture'
-
-[[allow]]
-rule_id = 'internal-hostname'
-match = 'mongo-01.corp.exampleco.internal'
-path = 'openspec/specs/shared-data-models/spec.md'
-reason = 'Synthetic internal hostname in documentation example or test fixture'
-
-[[allow]]
-rule_id = 'internal-hostname'
-match = 'registry.corp.exampleco.internal'
 path = 'openspec/specs/shared-data-models/spec.md'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
