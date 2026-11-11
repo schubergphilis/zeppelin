@@ -25,12 +25,12 @@ def _crash_dir() -> Path:
 
 
 def _get_version() -> str:
-    try:
-        from zeppelin import __version__
+    # Cannot fail: this module is part of the ``zeppelin`` package, so the
+    # package's __init__ has already run, and it always binds __version__
+    # (falling back to FALLBACK_VERSION when distribution metadata is absent).
+    import zeppelin
 
-        return __version__
-    except Exception:
-        return "unknown"
+    return zeppelin.__version__
 
 
 def write_crash_file(exc: BaseException, context: str) -> Path:

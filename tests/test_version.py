@@ -55,12 +55,38 @@ def test_distribution_name_matches_pyproject() -> None:
     assert _PYPROJECT["project"]["name"] == zeppelin.DISTRIBUTION_NAME
 
 
-def _string_literals_in_metadata_calls(tree: ast.AST) -> list[tuple[int, str]]:
-    """Return (line, literal) for string literals passed to version lookups.
+def _normalise_dist_name(name: str) -> str:
+    """PEP 503 normalisation: ``Zeppelin_Scanner`` and ``zeppelin-scanner`` are equal."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
-    Catches ``version("x")``, ``pkg_version("x")``,
-    ``importlib.metadata.version("x")``, ``metadata("x")``,
-    ``distribution("x")`` and ``click.version_option(package_name="x")``.
+
+def _names_zeppelin(literal: str) -> bool:
+    """True if ``literal`` names Zeppelin's own distribution, current or former.
+
+    Matches the import/command name ``zeppelin``, the published
+    ``DISTRIBUTION_NAME``, ``[project].name`` from pyproject.toml, and any
+    ``zeppelin-*`` name (so a literal left behind after a future rename is
+    still caught). Third-party names such as ``presidio-analyzer`` do not match.
+    """
+    norm = _normalise_dist_name(literal)
+    own = {
+        "zeppelin",
+        _normalise_dist_name(zeppelin.DISTRIBUTION_NAME),
+        _normalise_dist_name(_PYPROJECT["project"]["name"]),
+    }
+    return norm in own or norm.startswith("zeppelin-")
+
+
+def _string_literals_in_metadata_calls(tree: ast.AST) -> list[tuple[int, str]]:
+    """Return (line, literal) for hardcoded self-lookups of Zeppelin's version.
+
+    Flags string literals naming Zeppelin itself passed to ``version("x")``,
+    ``pkg_version("x")``, ``importlib.metadata.version("x")``,
+    ``metadata("x")`` or ``distribution("x")``, and *any* string literal
+    passed as ``click.version_option(package_name="x")`` (that option only
+    ever reports this CLI's own version). Lookups of third-party
+    distributions, e.g. ``version("presidio-analyzer")``, are legitimate and
+    not flagged.
     """
     lookup_names = {"version", "pkg_version", "metadata", "distribution"}
     hits: list[tuple[int, str]] = []
@@ -69,16 +95,22 @@ def _string_literals_in_metadata_calls(tree: ast.AST) -> list[tuple[int, str]]:
             continue
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-        args: list[ast.expr] = []
         if name in lookup_names:
-            args.extend(node.args[:1])
+            hits.extend(
+                (node.lineno, a.value)
+                for a in node.args[:1]
+                if isinstance(a, ast.Constant)
+                and isinstance(a.value, str)
+                and _names_zeppelin(a.value)
+            )
         if name == "version_option":
-            args.extend(kw.value for kw in node.keywords if kw.arg == "package_name")
-        hits.extend(
-            (node.lineno, a.value)
-            for a in args
-            if isinstance(a, ast.Constant) and isinstance(a.value, str)
-        )
+            hits.extend(
+                (node.lineno, kw.value.value)
+                for kw in node.keywords
+                if kw.arg == "package_name"
+                and isinstance(kw.value, ast.Constant)
+                and isinstance(kw.value.value, str)
+            )
     return hits
 
 
@@ -110,6 +142,31 @@ def test_lookup_scanner_detects_the_original_defect() -> None:
     assert _string_literals_in_metadata_calls(tree) == [
         (2, "zeppelin"),
         (4, "zeppelin-scanner"),
+    ]
+
+
+def test_lookup_scanner_accepts_third_party_lookups() -> None:
+    """Looking up another distribution's version is legitimate and not flagged.
+
+    Plugins may record the version of the tool or library they wrap; only
+    hardcoded lookups of Zeppelin's own distribution are a second source of
+    truth.
+    """
+    tree = ast.parse(
+        "import importlib.metadata\n"
+        "from importlib.metadata import version as pkg_version\n"
+        'a = importlib.metadata.version("presidio-analyzer")\n'
+        'b = pkg_version("spacy")\n'
+        'c = importlib.metadata.metadata("acme-scanner")\n'
+        'd = importlib.metadata.version("Zeppelin_Scanner")\n'
+        'e = importlib.metadata.version("zeppelin-legacy-name")\n'
+        "@click.version_option(package_name='acme-cli')\n"
+        "def main(): ...\n"
+    )
+    assert _string_literals_in_metadata_calls(tree) == [
+        (6, "Zeppelin_Scanner"),
+        (7, "zeppelin-legacy-name"),
+        (8, "acme-cli"),
     ]
 
 
