@@ -70,6 +70,10 @@ PW_BARE_V6 = "Zq8BareV6SynthPw3x"
 # A URL literal split across two lines inside its password, after an "@": the
 # first line reads as a complete URL whose host is the middle part.
 PW_SPLIT = ("Zq8SplitHeadSynth@SplitMidSynth", "SplitTailSynth7x")
+# The same, with a *host-shaped* fragment followed by digits: the first line
+# reads as a complete URL with a host and a port, so the fragment is reported
+# as a host finding. Its two parts are joined to give the real password.
+PW_URL2 = ("Zq8Url2HeadSynth@frag2.zq9synthhost.lan:64999", "77Url2TailSynth7x")
 # Oracle easy-connect: credentials inside the ODBC server value.
 PW_EZ = "Zq8EzHeadSynth7x"
 PW_EZ_PASSWORD = "Zq8EzPwSynth7x"
@@ -233,6 +237,8 @@ def _write_repo(root: Path) -> None:
         f'    "postgres://svc_app:{PW_SPLIT[0]}"\n'
         f'    "{PW_SPLIT[1]}@db-12.{host}:5432/app"\n'
         ")\n"
+        f'URL2 = ("postgres://svc_app:{PW_URL2[0]}"\n'
+        f'        "{PW_URL2[1]}@db-22.{host}:5432/app")\n'
     )
     (root / ".docker").mkdir()
     (root / ".docker" / "config.json").write_text(
@@ -287,6 +293,16 @@ def _files_under(root: Path) -> set[Path]:
     return {p for p in root.rglob("*") if p.is_file()}
 
 
+# Metadata keys that held a host, a port or a source. No finding has them.
+POSITIONAL_KEYS = {
+    "hostname",
+    "host",
+    "source_url",
+    "source_connection_string",
+    "registry",
+    "registry_key",
+}
+
 # Metadata keys that say where a host is. A credential finding has none of them.
 HOST_DERIVED_KEYS = {
     "hostname",
@@ -305,6 +321,32 @@ def _assert_no_needle(label: str, text: str, needles: list[str] = NEEDLES) -> No
     haystack = text.lower()
     found = [n for n in needles if n.lower() in haystack]
     assert not found, f"{label} carries unmasked credential material: {found}"
+
+
+def _assert_no_run_of(secret: str, label: str, text: str, length: int = 5) -> None:
+    """No run of ``secret`` longer than the masked prefix occurs in ``text``.
+
+    A masked value shows four characters, so every window of five is checked:
+    this catches a few characters of a password surfacing in an unexpected
+    position, which a hand-picked needle would miss. Windows made of digits
+    alone are left to ``_assert_no_port_like`` — five digits in a row also
+    occur by chance in a timing figure.
+    """
+    low = secret.lower()
+    windows = {low[i : i + length] for i in range(len(low) - length + 1)}
+    windows = {w for w in windows if not w.isdigit()}
+    found = sorted(windows & _windows(text.lower(), length))
+    assert not found, f"{label} carries runs of a password: {found}"
+
+
+def _assert_no_port_like(digits: str, label: str, text: str) -> None:
+    """The digits of a password that look like a port are not printed as one."""
+    for shape in (f":{digits}", f'"{digits}"', f" {digits} "):
+        assert shape not in text, f"{label} carries password digits as {shape!r}"
+
+
+def _windows(text: str, length: int) -> set[str]:
+    return {text[i : i + length] for i in range(len(text) - length + 1)}
 
 
 def _masked(value: str) -> str:
@@ -376,6 +418,15 @@ class TestCredentialedUrlsNeverReachOutput:
         assert written, "--summary-json-out wrote nothing"
         _assert_run_is_clean(result, written)
 
+        # The split literal with a host-shaped fragment and digits after it:
+        # not even five consecutive characters of that password, anywhere.
+        password = "".join(PW_URL2)
+        outputs = {"stdout": result.stdout, "stderr": result.stderr}
+        outputs.update({f"written file {path.name}": path.read_text() for path in written})
+        for label, text in outputs.items():
+            _assert_no_run_of(password, label, text)
+            _assert_no_port_like("64999", label, text)
+
     def test_the_fixture_exercises_the_leaking_detectors(self, repo, tmp_path):
         """Guard against the fixture rotting into a scan that finds nothing."""
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
@@ -410,36 +461,56 @@ class TestCredentialedUrlsNeverReachOutput:
         assert secret["metadata"]["scheme"] == "postgres"
         assert secret["metadata"]["file_type_context"] == "key=DATABASE_URL"
 
-        # Host findings with a certain host (the ambiguous ones are checked in
-        # the next test) point at their origin without credentials.
-        hosts = [
+        # Host findings carry the scheme and, for a certain host, its class —
+        # and nothing positional (checked for every finding in the test below).
+        hosts = [f for f in findings if f["rule_id"] == "connection-string-host"]
+        assert len([f for f in hosts if "host_class" in f["metadata"]]) >= 5
+        for host in hosts:
+            assert host["metadata"]["scheme"]
+            assert host["metadata"].get("host_class", "internal") in (
+                "internal",
+                "private",
+                "public",
+            )
+
+    def test_no_finding_stores_a_host_a_port_or_a_source(self, repo, tmp_path):
+        """A host is reported as the match of an INFRASTRUCTURE finding and
+        nowhere else: no finding of any category has a positional key."""
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json-show-suppressed"])
+        payload = json.loads(result.stdout)
+        findings = payload["findings"] + payload["suppressed"]
+        assert {f["rule_id"] for f in findings} >= {
+            "connection-string-host",
+            "odbc-connection-string-host",
+            "pgpass-host",
+            "docker-auth-registry",
+        }
+        for f in findings:
+            assert not POSITIONAL_KEYS & set(f["metadata"]), (f["rule_id"], f["metadata"])
+
+    def test_split_literal_fragment_is_a_masked_host_finding_and_nothing_more(
+        self, repo, tmp_path
+    ):
+        """The host-shaped piece of a password split across lines.
+
+        It is reported as a host — a detection problem of passwords containing
+        URL delimiters — but all that is printed for it is its masked match,
+        the scheme and a class word.
+        """
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
+        findings = json.loads(result.stdout)["findings"]
+        fragment = "frag2.zq9synthhost.lan"
+        (host,) = [
             f
             for f in findings
-            if f["rule_id"] == "connection-string-host" and "source_url" in f["metadata"]
+            if f["rule_id"] == "connection-string-host"
+            and f["file_path"] == "settings.py"
+            and f["match_length"] == len(fragment)
         ]
-        assert len(hosts) >= 5
-        for host in hosts:
-            source = host["metadata"]["source_url"]
-            # scheme://<masked host>:port — the host is this finding's own
-            # match, so it is masked here exactly as in match_redacted.
-            assert source.startswith(f"{host['metadata']['scheme']}://")
-            assert host["match_redacted"] in source
-            assert "@" not in source and "?" not in source and "/" not in source.split("://")[1]
-            assert host["metadata"]["host_class"] in ("internal", "private", "public")
-
-        # Docker: the registry finding names its registry as host[:port] —
-        # masked, because that host is its own match — and never the key.
-        registry_keys = sorted(
-            f["metadata"]["registry_key"]
-            for f in findings
-            if f["rule_id"] == "docker-auth-registry"
-        )
-        assert registry_keys == sorted(
-            [
-                _masked("registry3.corp.exampleco.internal") + ":5000",
-                _masked("registry4.corp.exampleco.internal"),
-            ]
-        )
+        assert host["match_redacted"] == _masked(fragment)
+        own = {k: v for k, v in host["metadata"].items() if k in ("scheme", "host_class")}
+        assert own == {"scheme": "postgres", "host_class": "internal"}
+        assert "64999" not in json.dumps(host)
 
     def test_no_credential_finding_carries_a_host(self, repo, tmp_path):
         """SPEC cli-interface/no-unmasked-finding-data-in-output — hosts.
@@ -928,13 +999,14 @@ class TestFuturePluginCannotLeak:
 
 
 class TestStaleCachedMetadata:
-    """A cache written before the fix still holds the raw ``source_url``.
+    """A finding that still carries metadata of an earlier version.
 
-    The plugin version bump stops such entries from being replayed; this is
-    the second line: even a replayed one is not printed in clear.
+    Earlier versions stored the matched URL under ``source_url``. The version
+    bumps stop such cache entries from being replayed; this is the second
+    line: the key is no longer declared, so even a replayed one is withheld.
     """
 
-    def test_raw_source_url_from_an_old_cache_entry_is_scrubbed(self, capsys):
+    def test_raw_source_url_from_an_old_cache_entry_is_withheld(self, capsys):
         raw = f"postgres://svc_app:{PW_PLAIN}@db-01.corp.exampleco.internal:5432/app"
         finding = Finding(
             rule_id="connection-string-host",
@@ -952,9 +1024,11 @@ class TestStaleCachedMetadata:
         _output_json(ScanResult(tlp_level=TLPLevel.AMBER, findings=[finding]), False)
         out = capsys.readouterr().out
         _assert_no_needle("stdout", out)
-        assert json.loads(out)["findings"][0]["metadata"]["source_url"] == (
-            f"postgres://***@{_masked('db-01.corp.exampleco.internal')}:5432/app"
-        )
+        assert json.loads(out)["findings"][0]["metadata"] == {
+            "scheme": "postgres",
+            "host_class": "internal",
+            "[redacted-key-1]": "[redacted]",
+        }
 
 
 class TestStaleCacheIsNotReplayed:
@@ -1039,6 +1113,54 @@ class TestStaleCacheIsNotReplayed:
                     assert plugins[plugin]["plugin_version"] != old
         assert self.STALE not in cache_path.read_text()
         assert "stalecachehost" not in cache_path.read_text()
+
+    def test_entries_of_the_same_version_with_positional_keys_are_withheld(self, repo):
+        """A cache written earlier on this branch, by the *current* versions.
+
+        Those versions briefly stored a source on host findings (``source_url``
+        with a port, ``source_connection_string``, ``registry_key``). The
+        versions were never released, so they were not bumped again and such
+        an entry *is* replayed — and the keys, no longer declared, are
+        withheld at the boundary.
+        """
+        first = self._scan_with_cache(repo)
+        cache_path = repo / ".zeppelin-cache.json"
+        cache = json.loads(cache_path.read_text())
+        old_metadata = {
+            "source_url": f"postgres://stalecachehost.corp.exampleco.internal:{self.STALE}",
+            "source_connection_string": f"Server=stalecachehost;Password={self.STALE}",
+            "registry_key": f"stalecachehost.corp.exampleco.internal:{self.STALE}",
+        }
+        poisoned = set()
+        for plugins in cache["entries"].values():
+            for plugin in ("secrets_regex", "credential_files"):
+                for finding in plugins.get(plugin, {}).get("findings", []):
+                    if finding["category"] == "infrastructure":
+                        finding["metadata"].update(old_metadata)
+                        poisoned.add(
+                            (finding["file_path"], finding["line_number"], finding["rule_id"])
+                        )
+        assert len(poisoned) >= 5
+        cache_path.write_text(json.dumps(cache))
+
+        second = self._scan_with_cache(repo)
+        assert second.exit_code == first.exit_code
+        for needle in (self.STALE[4:], "stalecachehost"):
+            _assert_no_needle("stdout", second.stdout, [needle])
+            _assert_no_needle("stderr", second.stderr, [needle])
+        payload = json.loads(second.stdout)
+        replayed = [
+            f
+            for f in payload["findings"] + payload["suppressed"]
+            if any(k.startswith("[redacted-key-") for k in f["metadata"])
+        ]
+        # The entries really were replayed (that is the point of the test)...
+        assert replayed
+        # ...and all that is left of the old keys is three placeholders.
+        for f in replayed:
+            withheld = {k: v for k, v in f["metadata"].items() if k.startswith("[redacted-key-")}
+            assert withheld == {f"[redacted-key-{n}]": "[redacted]" for n in (1, 2, 3)}
+            assert not POSITIONAL_KEYS & set(f["metadata"])
 
 
 # ---------------------------------------------------------------------------

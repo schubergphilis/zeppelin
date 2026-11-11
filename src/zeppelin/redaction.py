@@ -25,11 +25,12 @@ reads flags from it (``co_occurrence_applied``, ``test_context``,
 ``pii_dataset``) and the scan cache round-trips it.
 
 The projection is the last line. The first is that a plugin does not store
-credential-bearing text in the first place. Two rules do most of that work:
-a credential finding carries no host (the host is a finding of its own, an
-INFRASTRUCTURE one, where it is the match and therefore masked), and what an
-INFRASTRUCTURE finding records about its host is reduced with
-``credential_free_host`` / ``is_plain_host``.
+credential-bearing text in the first place. One rule does most of that work:
+a host is reported as the match of an INFRASTRUCTURE finding — masked like
+every match — and nowhere else. A credential finding carries no host, and a
+host finding's metadata carries no host, port or source: only a scheme or
+format and, when the host is certain (``credential_free_host`` /
+``is_plain_host``), its class.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from collections.abc import Collection, Iterable
-from typing import Any, NamedTuple
+from typing import Any
 
 from zeppelin.models import Finding
 
@@ -126,31 +127,12 @@ def is_plain_host(host: str) -> bool:
     return False
 
 
-class HostPort(NamedTuple):
-    """A host that is safe to keep, and its port.
-
-    ``host`` is a bare name or IP literal as written (no brackets); ``port``
-    is decimal digits or empty. ``str()`` gives ``host[:port]``, with an IPv6
-    literal bracketed.
-    """
-
-    host: str
-    port: str
-
-    def __str__(self) -> str:
-        host = f"[{self.host}]" if ":" in self.host else self.host
-        return f"{host}:{self.port}" if self.port else host
-
-
-def parse_credential_free_host(location: str) -> HostPort | None:
-    """Reduce a URL-like location to its host and port, or ``None`` if unsure.
+def credential_free_host(location: str) -> str | None:
+    """Reduce a URL-like location to ``host[:port]``, or ``None`` if unsure.
 
     ``location`` is a URL or a scheme-less ``[user[:password]@]host[:port][/path]``
-    string as found in scanned content. The result is the only part of it that
-    is safe to keep in finding metadata — on an INFRASTRUCTURE finding; a
-    credential finding carries no host at all. ``None`` means the host cannot
-    be determined unambiguously, and the caller must then keep nothing derived
-    from it:
+    string as found in scanned content. ``None`` means the host cannot be
+    determined unambiguously:
 
     - an ``@`` after the authority (in the path, query or fragment) means a
       password with an unencoded ``/``, ``?`` or ``#`` may have ended the
@@ -161,12 +143,16 @@ def parse_credential_free_host(location: str) -> HostPort | None:
     - an IPv6 literal without brackets cannot be told from ``host:port``.
 
     Within the authority the host is what follows the *last* ``@``, so an
-    unencoded ``@`` in the password cannot move it.
+    unencoded ``@`` in the password cannot move it. An IPv6 host is returned
+    in brackets.
 
-    This sees only the string it is given. A caller that cut ``location`` out
-    of a larger text must also make sure the cut did not fall inside the
-    userinfo — see ``secrets_regex``, which refuses any ``@`` in the rest of
-    the line.
+    The built-in plugins use this as a test — is the host of this location
+    certain? — and store nothing of the result: a host is reported as the
+    match of an INFRASTRUCTURE finding, and its metadata carries no host, no
+    port and no source. It sees only the string it is given; a caller that
+    cut ``location`` out of a larger text must also make sure the cut did not
+    fall inside the userinfo — see ``secrets_regex``, which refuses any ``@``
+    in the rest of the line.
     """
     rest = location.partition("://")[2] if "://" in location else location
     cut = min((i for i in (rest.find(c) for c in "/?#") if i >= 0), default=len(rest))
@@ -190,13 +176,7 @@ def parse_credential_free_host(location: str) -> HostPort | None:
         return None
     if not is_plain_host(host):
         return None
-    return HostPort(host, port)
-
-
-def credential_free_host(location: str) -> str | None:
-    """``parse_credential_free_host`` as a ``host[:port]`` string, or ``None``."""
-    parsed = parse_credential_free_host(location)
-    return None if parsed is None else str(parsed)
+    return hostport
 
 
 def discard_reserved(findings: Iterable[Finding]) -> None:

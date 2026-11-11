@@ -134,18 +134,7 @@ class MyPlugin:
 
 **Rule for plugin authors:** declare a key only when its value can never be, or contain, a credential or personal data taken from the scanned content. Concretely, the value must be a boolean or number you computed, a word from a fixed vocabulary, or scanned text you have *reduced* to a form that cannot hold a credential. Text copied from the file as written does not qualify, whatever you expect it to contain: a Docker registry key is "a host" until someone writes `user:password@host` there, a JWT `alg` is "an algorithm name" until a header says otherwise.
 
-For the commonest case, a host, `zeppelin.redaction` has the reduction:
-
-```python
-from zeppelin.redaction import credential_free_host, is_plain_host
-
-credential_free_host("postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app")  # "db-01.corp.exampleco.internal:5432"
-is_plain_host("svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal")                             # False
-```
-
-`credential_free_host` returns `None` when it cannot be sure which part is the host: when an `@` follows the authority (what a password containing an unencoded `/`, `?` or `#` looks like), when the host is an IPv6 literal without brackets, or when the port is not a port number. Store nothing derived from the host in that case. The helper only sees the string it is given: if you cut that string out of a larger text with a pattern, the cut can fall inside a password, so `secrets_regex` also treats the host as uncertain whenever an `@` occurs anywhere on the rest of the line after its match.
-
-And whatever the helper says, keep host-derived values on the INFRASTRUCTURE finding — never on the credential finding (see below).
+A host is the commonest case, and the rule for it is stricter than "reduce it": **a host is reported as the match of an INFRASTRUCTURE finding, and stored nowhere else** (see below). Metadata carries no host, no port and no source.
 
 The declaration is the first of two layers, both implemented in `src/zeppelin/redaction.py` and applied by every renderer through `public_metadata(finding)` and `public_description(finding)`:
 
@@ -156,7 +145,14 @@ The scrub is a safety net, not a secret detector. Under a declared key (and in a
 
 The same care applies to the names the pipeline records in `file_type_context`: a key name is copied only when it looks like a name (no URL, path, key-value or quoting characters, at most 64 characters); otherwise the generic label is recorded.
 
-**A credential finding carries no host.** When a plugin reports a credential together with the system it belongs to (a connection string, a `.pgpass` line, a Docker registry entry), the host is a finding of its own: an INFRASTRUCTURE finding whose match is the host, masked like every match. The SECRET finding stores no host and nothing derived from one — no `hostname`, no `host_class`, no source. Host-derived keys (`host_class`, `source_url`, `source_connection_string`, `registry_key`) exist on the INFRASTRUCTURE finding only, where the host inside them is the finding's own match and is masked by the scrub. This is a rule about what is stored, not about parsing: a host taken out of a URL whose password contains reserved characters can be a piece of that password, and no amount of care in the parser decides every such case (a URL literal split across lines inside its password cannot be decided from one line at all). Not storing a host on the credential finding leaves nothing to decide.
+**A host is the match of an INFRASTRUCTURE finding, and nothing else.** When a plugin reports a credential together with the system it belongs to (a connection string, a `.pgpass` line, a Docker registry entry), the host is a finding of its own: an INFRASTRUCTURE finding whose match is the host, masked like every match.
+
+- *A credential finding carries no host.* The SECRET finding stores no host and nothing derived from one — no `hostname`, no `host_class`, no source.
+- *A host finding stores nothing positional.* No `source_url`, no port, no registry key, no copy of the host: its metadata is the scheme or format and, when the host is certain, its class — words from fixed vocabularies.
+
+Both are rules about what is stored, not about parsing, and they exist because parsing cannot be made safe. A host taken out of a URL whose password contains reserved characters can be a piece of that password: review found a new shape of that three times, and one shape — a URL literal split across lines inside its password — cannot be decided from one line at all. Its first line is a complete URL, so a host-shaped piece of the password is reported as a host, and the digits after it look like a port. With nothing positional stored, what such a finding prints is a masked match and a class word; with a `source_url` it printed four characters of the password as a port.
+
+`credential_free_host()` and `is_plain_host()` in `zeppelin.redaction` are how a plugin decides whether a host is certain (an `@` after the authority, an IPv6 literal without brackets or an invalid port make it uncertain). `secrets_regex` records the host class only for a certain host, and — because its pattern can cut a URL off inside a password — also treats the host as uncertain whenever an `@` occurs anywhere on the rest of the line after its match.
 
 ### Fatal Plugin Error Contract
 
@@ -355,7 +351,7 @@ Connection strings (URI format and ODBC/ADO.NET key-value format) produce two in
 1. **SECRET finding** — the embedded password (e.g., `rule_id: connection-string`, category SECRET, severity CRITICAL).
 2. **INFRASTRUCTURE finding** — the host, when the host is classified as private (RFC 1918), internal (known organizational suffix), or public (routable). Private/internal hosts emit at 0.85–0.90 confidence; public hosts emit at 0.70 (REVIEW). Localhost, documentation IP ranges, and well-known DNS resolvers do not produce an INFRASTRUCTURE finding.
 
-Neither finding stores the connection string in `metadata`, and the SECRET finding stores nothing about the host: its metadata is the `scheme` (URI) or empty (ODBC). The INFRASTRUCTURE finding has the host as its match and keeps a credential-free pointer to its origin — `host_class`, and `source_url` as `scheme://host[:port]` or `source_connection_string` as `Server=<host>`. It records those only when the host is certain; it is not when an `@` occurs anywhere after the URL's authority — inside the match or on the rest of its line — which is what a password containing `/`, `?`, `#`, a quote or a blank leaves behind, nor for an ODBC server value that is not a plain host. The finding is emitted either way; an uncertain host just gets no class and no source.
+Neither finding stores the connection string in `metadata`. The SECRET finding stores nothing about the host: its metadata is the `scheme` (URI) or empty (ODBC). The INFRASTRUCTURE finding has the host as its match and stores the `scheme` and, when the host is certain, its `host_class` — no source URL, no port. The host is not certain when an `@` occurs anywhere after the URL's authority — inside the match or on the rest of its line — which is what a password containing `/`, `?`, `#`, a quote or a blank leaves behind, nor for an ODBC server value that is not a plain host. The finding is emitted either way; an uncertain host just gets no class.
 
 Both findings are emitted at the same line number and can be allow-listed independently. This is intentional: a password might be a placeholder (`${DB_PASSWORD}`) while the host is still a real internal address worth flagging — or vice versa. In gitleaks, this pattern is architecturally impossible because gitleaks operates on the whole match and produces a single finding.
 

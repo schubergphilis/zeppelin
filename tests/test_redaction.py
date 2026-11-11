@@ -18,13 +18,11 @@ from zeppelin.redaction import (
     PIPELINE_METADATA_KEYS,
     PIPELINE_RESERVED_KEYS,
     REDACTED_VALUE,
-    HostPort,
     credential_free_host,
     declared_public_keys,
     discard_reserved,
     is_plain_host,
     mask,
-    parse_credential_free_host,
     public_description,
     public_metadata,
     scrub_text,
@@ -414,7 +412,7 @@ class TestDeclaredPublicKeys:
     @pytest.mark.parametrize(
         ("plugin", "keys"),
         [
-            ("credential_files", {"format", "host_class", "registry_key"}),
+            ("credential_files", {"format", "host_class"}),
             ("gitleaks", {"entropy", "fingerprint", "gitleaks_rule"}),
             ("structured_pii", {"co_occurrence_applied", "pii_dataset"}),
             (
@@ -438,8 +436,6 @@ class TestDeclaredPublicKeys:
                     "has_sub",
                     "host_class",
                     "scheme",
-                    "source_connection_string",
-                    "source_url",
                     "typ",
                 },
             ),
@@ -605,29 +601,6 @@ class TestCredentialFreeHost:
     def test_result_never_contains_userinfo_path_or_query(self):
         location = f"https://deploy:{SECRET}@{_H}:8443/v2/{SECRET}/?token={SECRET}#{SECRET}"
         assert credential_free_host(location) == f"{_H}:8443"
-
-
-class TestParseCredentialFreeHost:
-    """One source of truth for a host: callers keep these parts, nothing else."""
-
-    def test_host_and_port_are_returned_separately(self):
-        parsed = parse_credential_free_host(f"postgres://svc_app:{SECRET}@{_H}:5432/app")
-        assert parsed == HostPort(_H, "5432")
-        assert str(parsed) == f"{_H}:5432"
-
-    def test_ipv6_host_is_returned_without_brackets_and_printed_with_them(self):
-        parsed = parse_credential_free_host(f"postgres://svc_app:{SECRET}@[fd00:10::5]:5432/app")
-        assert parsed == HostPort("fd00:10::5", "5432")
-        assert str(parsed) == "[fd00:10::5]:5432"
-
-    def test_no_port(self):
-        parsed = parse_credential_free_host(f"deploy:{SECRET}@{_H}")
-        assert parsed == HostPort(_H, "")
-        assert str(parsed) == _H
-
-    def test_string_form_is_what_credential_free_host_returns(self):
-        location = f"https://deploy:{SECRET}@{_H}:8443/v2/"
-        assert credential_free_host(location) == str(parse_credential_free_host(location))
 
 
 class TestScrubUrlCredentialsScan:

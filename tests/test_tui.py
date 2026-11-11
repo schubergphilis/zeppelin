@@ -2303,10 +2303,13 @@ class TestFindingInspectorMetadataProjection:
                 metadata = str(app.screen.query_one("#inspector-metadata", Static).render())
                 assert "scheme: postgres" in metadata
                 assert "host_class: internal" in metadata
-                # Shown literally — not swallowed as a Textual style tag.
+                # Neither key is declared: the stale source and the copy are
+                # withheld, name and value. Shown literally — not swallowed
+                # as a Textual style tag.
                 assert "[redacted-key-1]: [redacted]" in metadata
+                assert "[redacted-key-2]: [redacted]" in metadata
                 assert "undeclared_copy" not in metadata
-                assert "source_url: postgres://***@" in metadata
+                assert "source_url" not in metadata
 
         _run(_test())
 
@@ -2415,11 +2418,11 @@ class TestCredentialedUrlInResultsAndInspector:
                 # section, masked inside its own metadata.
                 assert f"  {self.HOST}" in texts
                 metadata = str(inspector.query_one("#inspector-metadata", Static).render())
+                assert "scheme: postgres" in metadata
                 assert "host_class: internal" in metadata
-                assert (
-                    "source_url: postgres://db-0" + "*" * (len(self.HOST) - 4) + ":5432"
-                    in metadata
-                )
+                # No source and no port: nothing positional on a host finding.
+                assert "source_url" not in metadata
+                assert "5432" not in metadata
                 assert self.HOST not in metadata
                 # (The Source Context section shows the file's lines, as it
                 # always has; metadata and details carry no credential.)

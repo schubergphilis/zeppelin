@@ -595,9 +595,9 @@ File-type context adjustments also record their reason in `metadata`:
 
 A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
 
-> **Where host names appear.** A finding for a credential carries no host: not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `docker-auth-registry`), whose match is the host — so it is masked there, in `match_redacted` and inside that finding's own metadata (`source_url`, `source_connection_string`, `registry_key`). A host reported by these detectors is therefore printed in masked form only. To see it in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
+> **Where host names appear.** Only as the match of an INFRASTRUCTURE finding, which is masked like every match. A finding for a credential carries no host — not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `docker-auth-registry`), and that finding's metadata holds no copy of the host, no port and no source either: only the scheme or format and a host class. To see the host in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
 
-For a connection string this means the password finding carries the scheme and nothing about the host, and the host finding points at its origin without the credentials:
+For a connection string this means the password finding carries the scheme and nothing about the host, and the host finding carries the scheme and the host's class:
 
 ```json
 {
@@ -613,11 +613,11 @@ For a connection string this means the password finding carries the scheme and n
   "rule_id": "connection-string-host",
   "match_redacted": "db-0*************************",
   "match_length": 29,
-  "metadata": { "scheme": "postgres", "host_class": "internal", "source_url": "postgres://db-0*************************:5432" }
+  "metadata": { "scheme": "postgres", "host_class": "internal" }
 }
 ```
 
-`source_url` is `scheme://host:port` only — no user name, password, path or query — and because the host is that finding's own match, it is masked there too. The same holds for `source_connection_string` on `odbc-connection-string-host` (`Server=<host>`).
+`host_class` is one of `internal`, `private` or `public`. It is omitted when the host is not certain — for instance when the URL's password contains characters that make it impossible to tell where the host starts — in which case the host finding carries the scheme only.
 
 Pass `--show-suppressed` to also include a `"suppressed"` array.
 
@@ -2671,7 +2671,7 @@ Press `Enter` on any finding to open the full-screen finding inspector. It shows
 - 5+ lines of source context with the matching line highlighted
 - Full (unmasked) match value
 - All details: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin, description
-- Plugin metadata, in the same form as in JSON output: entries the plugin has not declared printable are shown as `[redacted-key-N]: [redacted]`, and the match and URL credentials are masked inside the others. A credential finding shows no host; the host is on its INFRASTRUCTURE sibling, where the inspector shows it in full as that finding's match. The inspector shows the match once, in full, in its own section — not a second time through metadata
+- Plugin metadata, in the same form as in JSON output: entries the plugin has not declared printable are shown as `[redacted-key-N]: [redacted]`, and the match and URL credentials are masked inside the others. A credential finding shows no host; the host is on its INFRASTRUCTURE sibling, where the inspector shows it in full as that finding's match and nowhere in its metadata. The inspector shows the match once, in full, in its own section — not a second time through metadata
 - Allow-list status and reason (if accepted)
 
 Press `a` from the inspector to open the allow-list dialog for that finding. Press `Esc` to return to the results table.

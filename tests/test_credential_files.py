@@ -919,40 +919,41 @@ class TestCredentialFindingCarriesNoHost:
 
 
 class TestDockerRegistryFindingMetadata:
-    """The registry (INFRASTRUCTURE) finding stores host[:port], never the key.
+    """The registry (INFRASTRUCTURE) finding stores nothing of the Docker key.
 
     Spec: docker-config-detection (metadata)
+
+    Its match is the registry host. Its metadata is a class word and the
+    format: the key as written can carry credentials, a token, or a "port"
+    that is not one, so none of it is copied.
     """
 
     @pytest.mark.parametrize(
-        ("key", "expected"),
+        "key",
         [
-            (_REG, _REG),
-            (f"{_REG}:5000", f"{_REG}:5000"),
-            (f"https://{_REG}/v2/", _REG),
-            ("https://index.docker.io/v1/", "index.docker.io"),
-            # A token in the path or the query string of the key.
-            (
-                f"https://{_REG}:5000/v2/Zq8RegKeySynthPw3x/?token=Zq8RegKeySynthPw3x",
-                f"{_REG}:5000",
-            ),
-            (f"{_REG}/?token=Zq8RegKeySynthPw3x", _REG),
+            _REG,
+            f"{_REG}:5000",
+            f"https://{_REG}/v2/",
+            f"https://{_REG}:5000/v2/Zq8RegKeySynthPw3x/?token=Zq8RegKeySynthPw3x",
+            f"{_REG}/?token=Zq8RegKeySynthPw3x",
+            f"{_REG}:5000/v2/Zq8RegKey@SynthPw3x/",
+            # A "port" that is the numeric head of something else.
+            f"{_REG}:65432",
         ],
     )
-    def test_registry_key_is_host_and_port(self, tmp_path, key, expected):
-        content = _docker_config({key: {"auth": _b64_auth("deploy", "Str0ng!Pass#1")}})
-        findings = _scan_files(tmp_path, {".docker/config.json": content})
-        registry = next(f for f in findings if f.rule_id == "docker-auth-registry")
-        assert registry.metadata["registry_key"] == expected
-        assert registry.metadata["format"] == "docker-config"
-        assert "regkey" not in _metadata_text(findings)
-
-    def test_registry_key_is_omitted_when_the_host_is_not_certain(self, tmp_path):
-        # "@" after the authority: the host cannot be told from a piece of a
-        # password. The finding is still emitted; it just says no more.
-        key = f"{_REG}:5000/v2/Zq8RegKey@SynthPw3x/"
+    def test_registry_finding_metadata_is_class_and_format(self, tmp_path, key):
         content = _docker_config({key: {"auth": _b64_auth("deploy", "Str0ng!Pass#1")}})
         findings = _scan_files(tmp_path, {".docker/config.json": content})
         registry = next(f for f in findings if f.rule_id == "docker-auth-registry")
         assert registry.match == _REG
         assert registry.metadata == {"host_class": "internal", "format": "docker-config"}
+        text = _metadata_text(findings)
+        for needle in ("regkey", "5000", "65432", _REG):
+            assert needle not in text
+
+    def test_pgpass_host_finding_metadata_is_class_and_format(self, tmp_path):
+        findings = _scan_files(tmp_path, {".pgpass": f"{_REG}:6543:app:svc_app:Str0ng!Pass#1\n"})
+        host = next(f for f in findings if f.rule_id == "pgpass-host")
+        assert host.match == _REG
+        assert host.metadata == {"host_class": "internal", "format": "pgpass"}
+        assert "6543" not in _metadata_text(findings)

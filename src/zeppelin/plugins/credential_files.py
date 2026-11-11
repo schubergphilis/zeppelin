@@ -55,7 +55,6 @@ from zeppelin.fileutil import read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.net_classify import HostClass, classify_host
 from zeppelin.plugins.base import ConfigOption, registry
-from zeppelin.redaction import credential_free_host
 
 logger = logging.getLogger(__name__)
 
@@ -221,14 +220,6 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
         if not isinstance(entry, dict):
             continue
 
-        # The key as written can carry credentials ("user:password@host", a
-        # token in the path or query). Metadata is printed in reports, so the
-        # registry finding keeps only its host[:port] — or nothing, when that
-        # is not certain. The password finding keeps nothing about the host.
-        registry_location = (
-            credential_free_host(registry_host) if isinstance(registry_host, str) else None
-        )
-
         auth_value = entry.get("auth")
         if not isinstance(auth_value, str) or not auth_value:
             continue
@@ -289,13 +280,11 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
                             match=hostname,
                             description=f"Docker registry host ({host_class})",
                             plugin=plugin_name,
+                            # The registry is this finding's match. Nothing
+                            # of the key as written is stored: it can carry
+                            # credentials, a token, or a port that is not one.
                             metadata={
                                 "host_class": str(host_class),
-                                **(
-                                    {"registry_key": registry_location}
-                                    if registry_location
-                                    else {}
-                                ),
                                 "format": "docker-config",
                             },
                         )
@@ -358,18 +347,16 @@ class CredentialFilesPlugin:
 
     name = "credential_files"
     # 0.1.2: the SECRET findings carry no host (``host``, ``registry``), and
-    # the registry finding stores host[:port] instead of the Docker ``auths``
-    # key as written (``registry_key``). Bumped so cached findings with the
-    # old metadata are not replayed. Detection is unchanged.
+    # the registry finding no longer stores the Docker ``auths`` key
+    # (``registry_key``). Bumped so cached findings with the old metadata are
+    # not replayed. Detection is unchanged.
     version = "0.1.2"
     categories: ClassVar[list[Category]] = [Category.SECRET, Category.INFRASTRUCTURE]
-    # Values printed in reports (see zeppelin.redaction). ``format`` and
-    # ``host_class`` are fixed vocabularies; ``registry_key``, on the registry
-    # (INFRASTRUCTURE) finding only, is the host[:port] of the Docker key,
-    # never the key as written. A SECRET finding carries no host.
-    public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
-        {"format", "host_class", "registry_key"}
-    )
+    # Values printed in reports (see zeppelin.redaction): two fixed
+    # vocabularies. ``host_class`` is on the host / registry (INFRASTRUCTURE)
+    # findings only; a SECRET finding carries no host, and no finding stores
+    # the host, the key or anything else as written.
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset({"format", "host_class"})
 
     def __init__(self) -> None:
         self._max_file_size = _DEFAULT_MAX_FILE_SIZE
