@@ -24,7 +24,12 @@ from zeppelin.models import (
     TLPLevel,
     TrustLevel,
 )
-from zeppelin.pathutil import escape_undecodable, excludes_whole_tree, match_glob
+from zeppelin.pathutil import (
+    escape_undecodable,
+    excludes_whole_tree,
+    match_glob,
+    printable_path,
+)
 from zeppelin.plugins.base import (
     FatalPluginError,
     PluginExecutionError,
@@ -335,7 +340,10 @@ class Scanner:
         for target in targets:
             candidate = (target if target.is_absolute() else root / target).resolve()
             if candidate != root and root not in candidate.parents:
-                raise TargetOutsideRootError(f"target {target} is outside the scan root {root}")
+                raise TargetOutsideRootError(
+                    f"target {printable_path(target)} is outside the scan root "
+                    f"{printable_path(root)}"
+                )
             resolved.append(candidate)
         return resolved
 

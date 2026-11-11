@@ -25,7 +25,7 @@ from zeppelin.allow_entries import AllowEntry
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.config import ZeppelinConfig
 from zeppelin.models import Finding, ScanResult, TLPLevel, TrustLevel, format_skipped_plugins
-from zeppelin.pathutil import escape_undecodable
+from zeppelin.pathutil import escape_undecodable, printable_path
 from zeppelin.plugins.base import discover_plugins
 from zeppelin.scanner import FatalPluginError, Scanner, is_red
 from zeppelin.tui.allowlist_ops import InlineAllowEntry, OrgAllowEntry
@@ -726,6 +726,8 @@ class ResultsScreen(ZeppelinScreen):
             rule += " [dim]\\[test][/dim]"
         if finding.metadata.get("pii_dataset"):
             rule += " [dim]\\[pii-dataset][/dim]"
+        if finding.metadata.get("file_attribution"):
+            rule += " [yellow]\\[ambiguous-file][/yellow]"
 
         # File:Line — truncated or full
         if self._truncate_paths:
@@ -1887,7 +1889,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         for header_idx, file_rel in enumerate(seen_files):
             file_entries = groups[file_rel]
             stale_in_group = sum(1 for e in file_entries if e.is_stale)
-            group_label = file_rel
+            group_label = printable_path(file_rel)
             if file_rel == ".zeppelin-allow":
                 group_label = ".zeppelin-allow  (project root)"
             group_suffix = f"  ({len(file_entries)} entries)"
@@ -2115,7 +2117,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             f"  affects {entry.affected_count} finding{'s' if entry.affected_count != 1 else ''}"
         )
         line1 = f'Entry: {entry.rule_id} "{match_display}" \u2014 reason: "{reason}"{scope}'
-        line2 = f"Source: {entry.source_file_rel}{affected}"
+        line2 = f"Source: {printable_path(entry.source_file_rel)}{affected}"
         detail.update(f"{line1}\n{line2}")
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -2228,7 +2230,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         body = (
             f"  Remove this allow entry?\n\n"
             f'  {entry.rule_id} "{match_display}"\n'
-            f"  from {entry.source_file_rel}\n"
+            f"  from {printable_path(entry.source_file_rel)}\n"
             f"  Currently covers {entry.affected_count} finding"
             f"{'s' if entry.affected_count != 1 else ''}."
         )
@@ -2283,7 +2285,9 @@ class AllowListManagementScreen(ZeppelinScreen):
         cap = self._DIALOG_LIST_CAP
         for entry in selected_entries[:cap]:
             match_display = _redact(entry.match)
-            lines.append(f'    {entry.rule_id} "{match_display}" in {entry.source_file_rel}')
+            lines.append(
+                f'    {entry.rule_id} "{match_display}" in {printable_path(entry.source_file_rel)}'
+            )
         if n > cap:
             lines.append(f"    \u2026 and {n - cap} more")
         body = "\n".join(lines)

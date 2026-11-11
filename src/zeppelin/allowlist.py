@@ -81,10 +81,12 @@ def apply_allow_list(
     for finding in findings:
         if finding.allowed:
             continue
+        # Printable spellings, once per finding rather than once per entry.
+        shown = (escape_undecodable(finding.match), finding.display_path)
 
         # Org matches take precedence over repo matches — check org first.
         if org_entries:
-            reason = _match_org_entry(finding, org_entries)
+            reason = _match_org_entry(finding, org_entries, shown)
             if reason is not None:
                 finding.allowed = True
                 finding.allow_reason = reason
@@ -92,7 +94,7 @@ def apply_allow_list(
                 continue
 
         # Check repo-level .zeppelin-allow files
-        reason = _match_allow_entry(finding, repo_entries)
+        reason = _match_allow_entry(finding, repo_entries, shown)
         if reason is not None:
             finding.allowed = True
             finding.allow_reason = reason
@@ -132,19 +134,33 @@ def entry_covers(entry: dict, finding: Finding, allow_dir: Path | None = None) -
     entries cover one finding they all cover it, and only the first in
     resolution order supplies the reported reason.
     """
+    return _covers(
+        entry, finding, allow_dir, escape_undecodable(finding.match), finding.display_path
+    )
+
+
+def _covers(
+    entry: dict, finding: Finding, allow_dir: Path | None, shown_match: str, shown_path: str
+) -> bool:
+    """``entry_covers`` with the finding's printable spellings computed by the caller.
+
+    An allow file is UTF-8 TOML, so an entry can only name a file (or a match)
+    whose name is not valid UTF-8 by its printable spelling — the one every
+    report shows — and that spelling is what an entry is compared with. For
+    any other value it is the value itself, so this is the same single string
+    comparison as before. Resolution computes the spellings once per finding
+    and checks that finding against every entry with them.
+    """
     if entry.get("rule_id", "") != finding.rule_id:
         return False
 
-    # An allow file is UTF-8 TOML, so an entry can only name a file (or a
-    # match) whose name is not valid UTF-8 by its printable spelling — the
-    # one every report shows. For any other name the spelling is the name.
     match = entry.get("match", "")
-    if match and match != escape_undecodable(finding.match):
+    if match and match != shown_match:
         return False
 
     entry_path = entry.get("path", "")
     if entry_path:
-        file_path = finding.display_path
+        file_path = shown_path
         if entry_path.endswith("/"):
             # Directory scope: the finding must live under this directory.
             if not file_path.startswith(entry_path):
@@ -218,7 +234,9 @@ def _load_org_allow_file(
     return _validate_entries(raw, allow_file), []
 
 
-def _match_allow_entry(finding: Finding, entries: dict[Path, list[dict]]) -> str | None:
+def _match_allow_entry(
+    finding: Finding, entries: dict[Path, list[dict]], shown: tuple[str, str]
+) -> str | None:
     """Check if a finding matches any .zeppelin-allow entry.
 
     A .zeppelin-allow file applies to findings in its directory and all
@@ -226,16 +244,17 @@ def _match_allow_entry(finding: Finding, entries: dict[Path, list[dict]]) -> str
     file's directory, which is the key of *entries*. The first covering
     entry in iteration order supplies the reason.
     """
+    shown_match, shown_path = shown
     for allow_dir, allow_list in entries.items():
         for entry in allow_list:
-            reason = _entry_matches(entry, finding, allow_dir)
+            reason = _entry_matches(entry, finding, shown_match, shown_path, allow_dir)
             if reason is not None:
                 return reason
 
     return None
 
 
-def _match_org_entry(finding: Finding, entries: list[dict]) -> str | None:
+def _match_org_entry(finding: Finding, entries: list[dict], shown: tuple[str, str]) -> str | None:
     """Check if a finding matches any org-level allow entry.
 
     Org entries always apply across the whole scanned repo — there is no
@@ -243,8 +262,9 @@ def _match_org_entry(finding: Finding, entries: list[dict]) -> str | None:
     hence no ``allow_dir``. Path scoping on individual entries resolves
     relative to the repo root.
     """
+    shown_match, shown_path = shown
     for entry in entries:
-        reason = _entry_matches(entry, finding)
+        reason = _entry_matches(entry, finding, shown_match, shown_path)
         if reason is not None:
             return reason
     return None
@@ -295,13 +315,19 @@ def _validate_entries(entries: list, source: Path) -> list[dict]:
     return valid
 
 
-def _entry_matches(entry: dict, finding: Finding, allow_dir: Path | None = None) -> str | None:
+def _entry_matches(
+    entry: dict,
+    finding: Finding,
+    shown_match: str,
+    shown_path: str,
+    allow_dir: Path | None = None,
+) -> str | None:
     """Return the entry's reason when it covers the finding, else ``None``.
 
     Only called with entries that have already passed ``_validate_entries``,
     so the reason is non-empty.
     """
-    if not entry_covers(entry, finding, allow_dir):
+    if not _covers(entry, finding, allow_dir, shown_match, shown_path):
         return None
     return entry.get("reason", "")
 

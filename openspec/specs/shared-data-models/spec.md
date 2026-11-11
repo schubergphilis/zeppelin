@@ -483,7 +483,9 @@ On POSIX a file name is a byte string, and Python presents a name whose bytes ar
 
 The system SHALL define one printable spelling of any text (`zeppelin.pathutil.escape_undecodable`): each surrogate escape U+DC80..U+DCFF becomes `\xNN` (the original byte, two lowercase hex digits), any other surrogate becomes `\uNNNN`, and every other character is kept. Text that is valid Unicode SHALL be returned unchanged — a literal backslash is not escaped and a name is never Unicode-normalised (an NFD name stays NFD) — so nothing changes for a validly named file. `Finding.display_path` SHALL be the printable spelling of `file_path`.
 
-Every place a person reads a file name or writes one into a UTF-8 file SHALL use the printable spelling, so the name shown in a report can be copied verbatim into configuration: terminal and non-interactive output, `--format json` (`file_path`), SARIF (`artifactLocation.uri`), baseline output and the entries it writes, the TUI (labels, scope options and the entries it writes), allow-list matching of `path` and `match`, and `exclude_paths` matching. Nothing SHALL write invalid UTF-8 to a report, allow file or cache file.
+Every place a person reads a file name or writes one into a UTF-8 file SHALL use the printable spelling, so the name shown in a report can be copied verbatim into configuration: terminal and non-interactive output, `--format json` (`file_path`), SARIF (`artifactLocation.uri`), baseline output and the entries it writes, `clean` output, warnings and error messages, the TUI (labels, scope options and the entries it writes), allow-list matching of `path` and `match`, and `exclude_paths` matching. Nothing SHALL write invalid UTF-8 to a report, allow file or cache file.
+
+The CLI entry point SHALL also install the printable spelling as the encoding error handler of stdout and stderr, so that text reaching them without passing through it first — log messages and exception text quoting a path — is written in the same spelling and the CLI's output streams are always valid UTF-8.
 
 A file whose name is not valid UTF-8 SHALL be scanned and reported, never skipped.
 

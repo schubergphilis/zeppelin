@@ -45,14 +45,16 @@ import contextlib
 import dataclasses
 import json
 import logging
+import mmap
+import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, ClassVar
 
-from zeppelin.fileutil import read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
+from zeppelin.pathutil import escape_undecodable
 from zeppelin.plugins.base import (
     ConfigOption,
     PluginExecutionError,
@@ -71,6 +73,16 @@ _DISABLE_HINT = (
 )
 
 
+_LOST_BYTE = "\ufffd"
+
+# Metadata flag on a finding gitleaks reported under a name several files
+# share, when the secret could not be found in any of them (see
+# _map_lossy_name); the value names the reason.
+ATTRIBUTION_KEY = "file_attribution"
+ATTRIBUTION_AMBIGUOUS = "ambiguous-file-name"
+ATTRIBUTION_CANDIDATES_KEY = "file_attribution_candidates"
+
+
 def _report_spelling(name: str) -> str:
     """Spell a file name the way gitleaks writes it into its JSON report.
 
@@ -79,7 +91,132 @@ def _report_spelling(name: str) -> str:
     surrogate escape (byte 0xNN is U+DCNN), so the report spelling replaces
     each surrogate escape with U+FFFD. A valid name is spelled as itself.
     """
-    return "".join("\ufffd" if 0xDC80 <= ord(char) <= 0xDCFF else char for char in name)
+    return "".join(_LOST_BYTE if 0xDC80 <= ord(char) <= 0xDCFF else char for char in name)
+
+
+def _names_on_disk(root: Path, reported: str) -> list[str]:
+    """Every path under *root*, in scope or not, whose report spelling is *reported*.
+
+    Walks the reported path one component at a time; only a component that
+    contains U+FFFD needs a directory listing.
+    """
+    prefixes = [""]
+    for part in reported.split("/"):
+        found: list[str] = []
+        for prefix in prefixes:
+            base = root / prefix if prefix else root
+            if _LOST_BYTE in part:
+                try:
+                    entries = os.listdir(base)
+                except OSError:
+                    continue
+                matches = [entry for entry in entries if _report_spelling(entry) == part]
+            else:
+                matches = [part] if os.path.lexists(base / part) else []
+            found.extend(f"{prefix}/{match}" if prefix else match for match in matches)
+        prefixes = found
+    return sorted(prefixes)
+
+
+def _holds_secret(path: Path, secret: bytes, line: int | None) -> tuple[bool, bool]:
+    """Whether the file's raw bytes contain *secret* anywhere, and starting on *line*.
+
+    Raw bytes, memory-mapped: neither size nor binary content limits the check
+    (the text reader gives up on both). A secret gitleaks decoded from an
+    encoding (base64, say) is not in the raw bytes and is not confirmed.
+    """
+    try:
+        with open(path, "rb") as fh:
+            if os.fstat(fh.fileno()).st_size == 0:
+                return False, False
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                if data.find(secret) < 0:
+                    return False, False
+                if line is None or line < 1:
+                    return True, False
+                start = 0
+                for _ in range(line - 1):
+                    start = data.find(b"\n", start) + 1
+                    if start == 0:
+                        return True, False
+                end = data.find(b"\n", start)
+                hit = data.find(secret, start)
+                return True, hit >= 0 and (end < 0 or hit < end)
+    except (OSError, ValueError):
+        return False, False
+
+
+def _map_lossy_name(finding: Finding, allowed: set[str], root: Path) -> list[Finding]:
+    r"""Attribute a finding reported under a lossy name to the in-scope file(s) it is in.
+
+    gitleaks writes each byte of a file name that is not valid UTF-8 as
+    U+FFFD, so several files can share one reported name (``confé.env``
+    and ``confè.env`` both read ``conf�.env``, as does a file
+    literally named with U+FFFD). Every file on disk with that spelling is a
+    candidate, in scope or not — the secret of an excluded file must not be
+    pinned on a clean in-scope twin:
+
+    1. one candidate: it is the file;
+    2. otherwise the candidates whose raw bytes hold the secret, narrowed to
+       those holding it on the reported line when several do;
+    3. if none holds it, every in-scope candidate, flagged in ``description``
+       and ``metadata`` — a finding reported against one file too many is
+       reviewable, a dropped secret is not.
+
+    Only in-scope files are returned, so an empty list means the secret
+    belongs to a file this scan does not cover.
+    """
+    reported = finding.file_path
+    candidates = sorted(
+        set(_names_on_disk(root, reported))
+        | {
+            name
+            for name in allowed
+            if _LOST_BYTE in reported and _report_spelling(name) == reported
+        }
+    )
+    if len(candidates) <= 1:
+        return [
+            dataclasses.replace(finding, file_path=name) for name in candidates if name in allowed
+        ]
+
+    secret = finding.match.encode("utf-8", "surrogatepass")
+    anywhere: list[str] = []
+    on_line: list[str] = []
+    if secret:
+        for name in candidates:
+            found, found_on_line = _holds_secret(root / name, secret, finding.line_number)
+            if found:
+                anywhere.append(name)
+            if found_on_line:
+                on_line.append(name)
+    confirmed = on_line if len(anywhere) > 1 and on_line else anywhere
+    if confirmed:
+        return [
+            dataclasses.replace(finding, file_path=name) for name in confirmed if name in allowed
+        ]
+
+    shown = [escape_undecodable(name) for name in candidates]
+    note = (
+        f"gitleaks reports {len(candidates)} files under the same name ({reported}) because "
+        "their names are not valid UTF-8, and the secret could not be found in any of them; "
+        "it is reported against each one in scope"
+    )
+    description = f"{finding.description} [{note}]" if finding.description else note
+    return [
+        dataclasses.replace(
+            finding,
+            file_path=name,
+            description=description,
+            metadata={
+                **finding.metadata,
+                ATTRIBUTION_KEY: ATTRIBUTION_AMBIGUOUS,
+                ATTRIBUTION_CANDIDATES_KEY: shown,
+            },
+        )
+        for name in candidates
+        if name in allowed
+    ]
 
 
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
@@ -362,53 +499,23 @@ class GitleaksPlugin:
         secrets) — the old short-circuit surfaced all of them as a false RED.
         """
         allowed = {str(p) for p in context.files}
-        # gitleaks reports a file name that is not valid UTF-8 with U+FFFD in
-        # place of each undecodable byte (see _report_spelling), a name that is
-        # in no file list. Without mapping it back, the filter below would drop
-        # a real secret as "out of scope".
-        lossy: dict[str, list[str]] = {}
-        for name in allowed:
-            spelled = _report_spelling(name)
-            if spelled != name:
-                lossy.setdefault(spelled, []).append(name)
-
         filtered: list[Finding] = []
         dropped = 0
         for finding in findings:
-            candidates = sorted(lossy.get(finding.file_path, []))
-            if finding.file_path in allowed:
-                candidates.append(finding.file_path)
-            if not candidates:
+            if _LOST_BYTE not in finding.file_path:
+                # No byte was lost: the reported name is the file's own name.
+                if finding.file_path in allowed:
+                    filtered.append(finding)
+                else:
+                    dropped += 1
+                continue
+            mapped = _map_lossy_name(finding, allowed, context.root)
+            if not mapped:
                 dropped += 1
-            elif candidates == [finding.file_path]:
-                filtered.append(finding)
-            else:
-                filtered.extend(
-                    dataclasses.replace(finding, file_path=name)
-                    for name in self._attribute(finding, candidates, context.root)
-                )
+            filtered.extend(mapped)
         if dropped:
             logger.debug("Filtered %d gitleaks findings in excluded paths", dropped)
         return filtered
-
-    @staticmethod
-    def _attribute(finding: Finding, candidates: list[str], root: Path) -> list[str]:
-        r"""Pick the in-scope file(s) a report name that lost bytes refers to.
-
-        Several files can share one report spelling (``conf\xe9.env`` and
-        ``conf\xe8.env`` both read ``conf\ufffd.env``). Keep the candidates
-        whose content contains the reported secret; if none can be confirmed,
-        keep every candidate — a finding reported against one file too many
-        is reviewable, a dropped secret is not.
-        """
-        if len(candidates) == 1:
-            return candidates
-        confirmed = []
-        for name in candidates:
-            text = read_text(root / name) if finding.match else None
-            if text is not None and finding.match in text:
-                confirmed.append(name)
-        return confirmed or candidates
 
     def _is_placeholder_value(self, value: str) -> bool:
         """Check if a matched value is a known placeholder.

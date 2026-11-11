@@ -1,7 +1,9 @@
 """Path helpers: segment-aware glob matching and the printable spelling of file names."""
 
+import codecs
 from collections.abc import Iterable
 from fnmatch import fnmatch as _fnmatch_segment
+from os import PathLike, fspath
 
 # Python decodes each file-name byte that is not valid UTF-8 to a "surrogate
 # escape", one code point in this range (byte 0xNN -> U+DCNN).
@@ -30,22 +32,58 @@ def escape_undecodable(text: str) -> str:
     lossless name stays in ``Finding.file_path`` and in the finding id, so the
     two are still scanned, cached and deduplicated as two files.
     """
+    if text.isascii():  # constant time in CPython: the common case costs nothing
+        return text
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
         pass
     else:
         return text
-    out: list[str] = []
-    for char in text:
-        code = ord(char)
-        if code in _SURROGATE_ESCAPES:
-            out.append(f"\\x{code - 0xDC00:02x}")
-        elif code in _SURROGATES:
-            out.append(f"\\u{code:04x}")
-        else:
-            out.append(char)
-    return "".join(out)
+    return "".join(_escape_char(char) for char in text)
+
+
+def _escape_char(char: str) -> str:
+    code = ord(char)
+    if code in _SURROGATE_ESCAPES:
+        return f"\\x{code - 0xDC00:02x}"
+    if code in _SURROGATES:
+        return f"\\u{code:04x}"
+    return char
+
+
+def printable_path(path: str | PathLike[str]) -> str:
+    """The printable spelling (see :func:`escape_undecodable`) of a path object or string."""
+    return escape_undecodable(fspath(path))
+
+
+# Name of a codec error handler that writes what an output stream cannot
+# encode in the printable spelling, registered on import.
+STREAM_ERRORS = "zeppelin-printable"
+
+
+def _stream_error_handler(exc: UnicodeError) -> tuple[str, int]:
+    """Codec error handler: spell unencodable characters like escape_undecodable.
+
+    Installed on the CLI's stdout and stderr as a safety net, so anything that
+    reaches them without passing through :func:`escape_undecodable` first — a
+    log message quoting a path, say — is still written as valid output in the
+    same spelling. A surrogate is escaped exactly as escape_undecodable does; any
+    other character the stream's encoding cannot represent (only possible on a
+    non-UTF-8 stream) is written as a Python backslash escape.
+    """
+    if not isinstance(exc, UnicodeEncodeError):
+        raise exc
+    pieces = []
+    for char in exc.object[exc.start : exc.end]:
+        escaped = _escape_char(char)
+        if escaped == char:
+            escaped = char.encode("ascii", "backslashreplace").decode("ascii")
+        pieces.append(escaped)
+    return "".join(pieces), exc.end
+
+
+codecs.register_error(STREAM_ERRORS, _stream_error_handler)
 
 
 def match_glob(path_str: str, pattern: str) -> bool:

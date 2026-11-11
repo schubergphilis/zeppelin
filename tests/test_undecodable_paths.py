@@ -17,6 +17,8 @@ real byte stream: an in-process runner would hide encoding failures behind
 its own error handling.
 """
 
+import base64
+import dataclasses
 import json
 import os
 import shutil
@@ -97,7 +99,9 @@ def _stdout(proc: subprocess.CompletedProcess[bytes], xdg: Path) -> str:
         f"{proc.stderr.decode('utf-8', 'replace')}"
     )
     text = proc.stdout.decode("utf-8")  # strict: raises on invalid UTF-8
-    assert "\\udc" not in text.lower(), "a lone-surrogate escape leaked into the output"
+    errors = proc.stderr.decode("utf-8")
+    for stream in (text, errors):
+        assert "\\udc" not in stream.lower(), "a second spelling (\\udcNN) leaked into the output"
     return text
 
 
@@ -308,6 +312,78 @@ class TestGitleaksNameMapping:
         kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
         assert sorted(f.file_path for f in kept) == sorted(files)
         assert len({f.id for f in kept}) == 2
+        # ... and says why, so a reader can tell these copies from a confirmed hit.
+        for finding in kept:
+            assert finding.metadata["file_attribution"] == "ambiguous-file-name"
+            assert finding.metadata["file_attribution_candidates"] == [
+                "conf\\xe8.env",
+                "conf\\xe9.env",
+            ]
+            assert "could not be found in any of them" in finding.description
+
+    def test_confirmed_finding_carries_no_ambiguity_flag(self, tmp_path: Path) -> None:
+        _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
+        _make_file(tmp_path, b"conf\xe8.env", b"nothing here\n")
+        files = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env")]
+        (kept,) = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert "file_attribution" not in kept.metadata
+        assert kept.description == ""
+
+    def test_secret_of_an_out_of_scope_twin_is_not_pinned_on_a_clean_file(
+        self, tmp_path: Path
+    ) -> None:
+        # The twin holding the secret is excluded (or unchanged in a diff
+        # scan): the finding belongs to it, so it is dropped, not moved.
+        _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
+        _make_file(tmp_path, b"conf\xe8.env", b"nothing here\n")
+        kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], [os.fsdecode(b"conf\xe8.env")])
+        assert kept == []
+
+    def test_single_twin_on_disk_out_of_scope_is_dropped(self, tmp_path: Path) -> None:
+        _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
+        assert self._filter(tmp_path, [_finding("conf\ufffd.env")], ["other.env"]) == []
+
+    def test_reported_line_picks_the_twin(self, tmp_path: Path) -> None:
+        # The same secret in both twins on different lines: gitleaks reports
+        # it twice, and each report item belongs to the twin holding it on
+        # that line, not to both.
+        _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
+        _make_file(tmp_path, b"conf\xe8.env", b"# a\n# b\n# c\n# d\ntoken = example-match\n")
+        files = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env")]
+        on_line_1 = _finding("conf\ufffd.env")
+        on_line_5 = dataclasses.replace(on_line_1, line_number=5)
+        kept = self._filter(tmp_path, [on_line_1, on_line_5], files)
+        assert sorted((f.file_path, f.line_number) for f in kept) == [
+            (os.fsdecode(b"conf\xe8.env"), 5),
+            (os.fsdecode(b"conf\xe9.env"), 1),
+        ]
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b"token = example-match\n" + b"# filler filler filler\n" * 60_000,  # over 1 MB
+            b"\x00\x01header\ntoken = example-match\n",  # binary: NUL up front
+            b"\xff\xfe" + b"x" * 100 + b"\ntoken = example-match\n",  # not UTF-8 at all
+        ],
+        ids=["large", "nul", "invalid-utf8"],
+    )
+    def test_confirmation_reads_raw_bytes(self, tmp_path: Path, content: bytes) -> None:
+        _make_file(tmp_path, b"conf\xe9.env", content)
+        _make_file(tmp_path, b"conf\xe8.env", b"nothing here\n")
+        files = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env")]
+        line = content[: content.index(b"token")].count(b"\n") + 1
+        reported = dataclasses.replace(_finding("conf\ufffd.env"), line_number=line)
+        kept = self._filter(tmp_path, [reported], files)
+        assert [f.file_path for f in kept] == [os.fsdecode(b"conf\xe9.env")]
+        assert "file_attribution" not in kept[0].metadata
+
+    def test_undecodable_directory_twins(self, tmp_path: Path) -> None:
+        for name, body in ((b"d\xe9", b"token = example-match\n"), (b"d\xe8", b"clean\n")):
+            os.mkdir(os.path.join(os.fsencode(tmp_path), name))
+            _make_file(tmp_path / os.fsdecode(name), b"app.env", body)
+        files = [os.fsdecode(b"d\xe9/app.env"), os.fsdecode(b"d\xe8/app.env")]
+        kept = self._filter(tmp_path, [_finding("d\ufffd/app.env")], files)
+        assert [f.file_path for f in kept] == [os.fsdecode(b"d\xe9/app.env")]
 
     def test_absolute_report_path_under_undecodable_root(self, tmp_path: Path) -> None:
         from zeppelin.plugins.gitleaks import GitleaksPlugin
@@ -529,3 +605,152 @@ def test_gitleaks_finding_in_undecodable_file_is_reported(tmp_path: Path, xdg: P
     assert code == 2, payload
     found = [(f["plugin"], f["file_path"]) for f in payload["findings"]]
     assert found == [("gitleaks", "conf\\xe9.env")]
+
+
+@pytest.mark.real_gitleaks
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
+def test_gitleaks_secret_of_excluded_twin_is_not_reported(tmp_path: Path, xdg: Path) -> None:
+    """The secret is in an excluded file; its clean twin must not inherit it."""
+    config = 'exclude_paths = ["conf\\\\xe9.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
+    repo = _repo(tmp_path, config)
+    _make_file(repo, b"conf\xe9.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+    _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
+    code, payload = _scan_json(repo, xdg, "--no-cache")
+    assert (code, payload["findings"]) == (0, [])
+
+
+@pytest.mark.real_gitleaks
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
+def test_gitleaks_unconfirmable_secret_is_reported_for_each_twin_and_flagged(
+    tmp_path: Path, xdg: Path
+) -> None:
+    """gitleaks decodes a base64 blob, so the raw bytes cannot confirm which twin it is in."""
+    repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
+    blob = base64.b64encode(f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+    _make_file(repo, b"conf\xe9.env", b"blob: " + blob + b"\n")
+    _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
+
+    code, payload = _scan_json(repo, xdg, "--no-cache")
+    assert code == 2
+    findings = payload["findings"]
+    assert sorted(f["file_path"] for f in findings) == ["conf\\xe8.env", "conf\\xe9.env"]
+    for finding in findings:
+        assert finding["metadata"]["file_attribution"] == "ambiguous-file-name"
+        assert "could not be found in any of them" in finding["description"]
+
+    proc = _zeppelin("scan", ".", "--non-interactive", "--no-cache", cwd=repo, xdg=xdg)
+    assert _stdout(proc, xdg).count("[ambiguous-file]") == 2
+
+
+_TOKEN = "ghp_" + "".join("q7Wz2Kx9Lm"[(i * 7) % 10] for i in range(36))
+
+
+class TestEveryCommandWritesValidUtf8:
+    """Every CLI command that prints paths, on a tree with undecodable names.
+
+    ``d\\xe9cor/`` holds a keystore finding and an allow file with a stale
+    entry; ``b\\xe8d/`` holds an allow file that does not parse, so its path
+    is printed in a warning. stdout and stderr must decode as strict UTF-8 and
+    spell every such name the one printable way.
+    """
+
+    @pytest.fixture
+    def tree(self, tmp_path: Path) -> Path:
+        repo = _repo(tmp_path)
+        _require_bytes_names()
+        try:
+            os.mkdir(os.path.join(os.fsencode(repo), b"d\xe9cor"))
+            os.mkdir(os.path.join(os.fsencode(repo), b"b\xe8d"))
+        except OSError as exc:
+            pytest.skip(f"the file system refuses undecodable directory names: {exc}")
+        decor = repo / os.fsdecode(b"d\xe9cor")
+        _make_file(decor, KEYSTORE_BYTES)
+        _make_file(
+            decor,
+            b".zeppelin-allow",
+            b'[[allow]]\nrule_id = "binary-keystore"\n'
+            b'match = "retired.jks"\nreason = "synthetic"\n',
+        )
+        _make_file(repo / os.fsdecode(b"b\xe8d"), b".zeppelin-allow", b"[[allow]\n")
+        return repo
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ("scan", ".", "--no-cache"),
+            ("scan", ".", "--no-cache", "--non-interactive", "-v"),
+            ("scan", ".", "--no-cache", "--format", "json"),
+            ("scan", ".", "--no-cache", "--format", "sarif"),
+            ("scan", ".", "--no-cache", "--format", "result-json"),
+        ],
+        ids=["terminal", "plain-verbose", "json", "sarif", "result-json"],
+    )
+    def test_scan(self, tree: Path, xdg: Path, args: tuple[str, ...]) -> None:
+        proc = _zeppelin(*args, cwd=tree, xdg=xdg)
+        out = _stdout(proc, xdg)
+        assert proc.returncode == 2
+        assert "b\\xe8d/.zeppelin-allow" in proc.stderr.decode("utf-8")
+        if "result-json" not in args:  # the summary payload carries no paths
+            shown = "d\\xe9cor/" + KEYSTORE_SHOWN
+            assert shown in out or json.dumps(shown)[1:-1] in out  # JSON doubles "\\"
+
+    def test_baseline(self, tree: Path, xdg: Path) -> None:
+        proc = _zeppelin("baseline", ".", "--reason", "synthetic", cwd=tree, xdg=xdg)
+        assert "d\\xe9cor/" + KEYSTORE_SHOWN in _stdout(proc, xdg)
+        assert "b\\xe8d/.zeppelin-allow" in proc.stderr.decode("utf-8")
+
+    def test_clean(self, tree: Path, xdg: Path) -> None:
+        proc = _zeppelin("clean", ".", "--dry-run", cwd=tree, xdg=xdg)
+        out = _stdout(proc, xdg)
+        assert proc.returncode == 0, out
+        assert "in d\\xe9cor/.zeppelin-allow (entry 1)" in out
+        assert "b\\xe8d/.zeppelin-allow" in out
+
+
+class TestSurrogateInsideAValue:
+    """A JSON or YAML ``\\ud83d`` escape decodes to a lone surrogate inside a match.
+
+    Not a file name at all, but the same mechanism: before undecodable names
+    were supported, ``Finding.id`` crashed the whole scan on it.
+    """
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        repo = _repo(tmp_path, '[plugins]\nenabled = ["structured_pii"]\n')
+        (repo / "people.json").write_text(
+            '{"customer": {"full_name": "Klaus \\ud83d Mueller"}}\n', encoding="utf-8"
+        )
+        (repo / "people.yaml").write_text(
+            'customer:\n  full_name: "Klaus \\ud83d Mueller"\n', encoding="utf-8"
+        )
+        return repo
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ("--non-interactive",),
+            (),
+            ("--format", "json"),
+            ("--format", "sarif"),
+            ("--format", "result-json"),
+        ],
+        ids=["plain", "terminal", "json", "sarif", "result-json"],
+    )
+    def test_scan_in_each_format(self, repo: Path, xdg: Path, args: tuple[str, ...]) -> None:
+        proc = _zeppelin("scan", ".", "--no-cache", *args, cwd=repo, xdg=xdg)
+        _stdout(proc, xdg)
+        assert proc.returncode == 1  # AMBER: two names
+
+    def test_cache_and_baseline(self, repo: Path, xdg: Path) -> None:
+        code, first = _scan_json(repo, xdg)
+        assert code == 1 and len(first["findings"]) == 2
+        (repo / ".zeppelin-cache.json").read_bytes().decode("utf-8")  # strict
+        code, second = _scan_json(repo, xdg)
+        assert (code, second["findings"]) == (1, first["findings"])
+
+        proc = _zeppelin("baseline", ".", "--reason", "synthetic", cwd=repo, xdg=xdg)
+        _stdout(proc, xdg)
+        entries = tomllib.loads((repo / ".zeppelin-allow").read_bytes().decode("utf-8"))["allow"]
+        assert {e["match"] for e in entries} == {"Klaus \\ud83d Mueller"}
+        code, payload = _scan_json(repo, xdg)
+        assert (code, payload["tlp_level"]) == (0, "green")

@@ -1,5 +1,6 @@
 """CLI interface for Zeppelin."""
 
+import contextlib
 import json
 import logging
 import os
@@ -50,7 +51,7 @@ from zeppelin.models import (
     format_plugin_errors,
     format_skipped_plugins,
 )
-from zeppelin.pathutil import escape_undecodable
+from zeppelin.pathutil import STREAM_ERRORS, escape_undecodable, printable_path
 from zeppelin.plugins.base import discover_plugins, registry
 from zeppelin.result_json import build_result_json, write_result_json
 from zeppelin.scanner import (
@@ -107,9 +108,9 @@ def _preflight_summary_json_out(path: Path) -> None:
     try:
         if not parent.is_dir():
             missing = "is not a directory" if parent.exists() else "does not exist"
-            reason = f"parent path {parent} {missing}"
+            reason = f"parent path {printable_path(parent)} {missing}"
         elif not os.access(parent, os.W_OK):
-            reason = f"parent directory {parent} is not writable"
+            reason = f"parent directory {printable_path(parent)} is not writable"
         elif path.is_dir():
             reason = "path is a directory, not a file"
         elif path.exists() and not os.access(path, os.W_OK):
@@ -121,7 +122,9 @@ def _preflight_summary_json_out(path: Path) -> None:
         # encoding) makes stat raise instead of answering.
         reason = str(e)
 
-    click.echo(f"Error: cannot write --summary-json-out {path}: {reason}", err=True)
+    click.echo(
+        f"Error: cannot write --summary-json-out {printable_path(path)}: {reason}", err=True
+    )
     raise SystemExit(255)
 
 
@@ -400,7 +403,7 @@ def scan(
         if toplevel is not None and diff_path != Path(toplevel).resolve():
             raise click.UsageError(
                 f"--changed-since must run from the repository root, not a "
-                f"subdirectory ({diff_path}); the changed-file set is computed "
+                f"subdirectory ({printable_path(diff_path)}); the changed-file set is computed "
                 "relative to the repository root."
             )
 
@@ -500,7 +503,7 @@ def scan(
 
     if result.allow_errors:
         for err_path, err_msg in result.allow_errors:
-            click.echo(f"Warning: Failed to parse {err_path}: {err_msg}", err=True)
+            click.echo(f"Warning: Failed to parse {printable_path(err_path)}: {err_msg}", err=True)
 
     # One stderr line covers every output format — keeps stdout (JSON) parseable.
     if result.plugins_skipped:
@@ -607,7 +610,8 @@ def scan(
                 write_result_json(summary_payload, fh)
         except OSError as e:
             click.echo(
-                f"Error: failed to write --summary-json-out {summary_json_out}: {e}",
+                "Error: failed to write --summary-json-out "
+                f"{printable_path(summary_json_out)}: {e}",
                 err=True,
             )
             raise SystemExit(255) from None
@@ -723,6 +727,8 @@ def _output_rich(
                 flags += " [dim]\\[test][/]"
             if finding.metadata.get("pii_dataset"):
                 flags += " [dim]\\[pii-dataset][/]"
+            if finding.metadata.get("file_attribution"):
+                flags += " [yellow]\\[ambiguous-file][/]"
             row = [
                 f"[{cat_style}]{finding.category.value.upper()}[/]",
                 f"{finding.rule_id}{flags}",
@@ -803,6 +809,8 @@ def _output_plain(
             flags += " [test]"
         if finding.metadata.get("pii_dataset"):
             flags += " [pii-dataset]"
+        if finding.metadata.get("file_attribution"):
+            flags += " [ambiguous-file]"
         line = (
             f"  {finding.category.value.upper()} {finding.rule_id}{flags} "
             f"{finding.display_path}:{finding.line_number or '?'} "
@@ -1306,7 +1314,7 @@ def clean(
     root = _clean_root(path)
     # Named before the scan, so the user sees which tree is at stake before any
     # write — PATH locates the repository, it does not bound the operation.
-    print(f"Root: {root}")
+    print(f"Root: {printable_path(root)}")
 
     discover_plugins()
     try:
@@ -1604,7 +1612,7 @@ def _clean_report(
         files = _plural(len(applied.deleted), "allow file", "allow files")
         print(f"Deleted {files} left with no entries:")
         for file in applied.deleted:
-            print(f"  - {file.path}")
+            print(f"  - {printable_path(file.path)}")
 
     _clean_report_notices(plan, applied)
 
@@ -1659,7 +1667,7 @@ def _print_org_parse_error(plan: CleanupPlan) -> None:
     file, message = plan.org_parse_error
     print()
     print("Could not parse the org allow file — no org entry was used as a subsumer:")
-    print(f"  - {file} — {message}")
+    print(f"  - {printable_path(file)} — {message}")
 
 
 def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> None:
@@ -1678,7 +1686,7 @@ def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> Non
         errors = _plural(len(plan.parse_errors), "allow file", "allow files")
         print(f"Could not parse {errors} — left unchanged:")
         for file, message in plan.parse_errors:
-            print(f"  - {file} — {message}")
+            print(f"  - {printable_path(file)} — {message}")
 
     _print_org_parse_error(plan)
 
@@ -1690,14 +1698,14 @@ def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> Non
         files = _plural(len(applied.skipped), "allow file", "allow files")
         print(f"Skipped {files} — edited since classification, nothing removed:")
         for file in applied.skipped:
-            print(f"  - {file.path} — {file.detail}")
+            print(f"  - {printable_path(file.path)} — {file.detail}")
 
     if applied.failed:
         print()
         files = _plural(len(applied.failed), "allow file", "allow files")
         print(f"FAILED to update {files} — the entries below were NOT removed:")
         for file in applied.failed:
-            print(f"  - {file.path} — {file.detail}")
+            print(f"  - {printable_path(file.path)} — {file.detail}")
             for entry in file.entries:
                 print(f"      still present: {_clean_entry_label(entry)}")
 
@@ -1714,7 +1722,7 @@ def _clean_entry_label(entry: AllowEntry) -> str:
     # other respect and often live in the same file.
     return (
         f"{entry.rule_id}  {match}{scope}  "
-        f"in {entry.source_file_rel} (entry {entry.index_in_file + 1})"
+        f"in {printable_path(entry.source_file_rel)} (entry {entry.index_in_file + 1})"
     )
 
 
@@ -1936,8 +1944,24 @@ def _finding_to_dict(finding: Finding) -> dict:
     return d
 
 
+def _printable_std_streams() -> None:
+    """Make stdout and stderr write unencodable text in the printable spelling.
+
+    Report paths are escaped where they are formatted; this is the safety net
+    for anything that is not — a log message or exception text quoting a file
+    name that is not valid UTF-8 — so the CLI never writes invalid UTF-8 or a
+    second spelling of the same name (see ``zeppelin.pathutil``).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(ValueError, OSError):
+                reconfigure(errors=STREAM_ERRORS)
+
+
 def _cli_entry() -> None:
     """Entry point that wraps the Click group with a top-level crash handler."""
+    _printable_std_streams()
     try:
         main()
     except SystemExit:
