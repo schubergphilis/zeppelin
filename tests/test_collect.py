@@ -12,8 +12,10 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -50,6 +52,64 @@ def _make_result_zip(payload: dict) -> bytes:
     with zipfile.ZipFile(buf, mode="w") as zf:
         zf.writestr(collect.RESULT_FILENAME, json.dumps(payload))
     return buf.getvalue()
+
+
+def _make_lying_zip(content: bytes, *, declared_size: int, crc_of: bytes) -> bytes:
+    """Hand-build a one-entry deflate zip whose headers lie about its size.
+
+    ``content`` is what the compressed stream really inflates to;
+    ``declared_size`` is what the local header and central directory claim,
+    and the CRC is computed over ``crc_of``. Whoever builds an artifact
+    controls these fields, so ``ZipInfo.file_size`` is not a trustworthy
+    bound on how much a read will decompress.
+    """
+    name = collect.RESULT_FILENAME.encode()
+    comp = zlib.compressobj(9, zlib.DEFLATED, -15)
+    data = comp.compress(content) + comp.flush()
+    crc = zlib.crc32(crc_of)
+    local = (
+        struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50,  # local file header signature
+            20,  # version needed
+            0,  # flags
+            8,  # method: deflate
+            0,  # mod time
+            0,  # mod date
+            crc,
+            len(data),
+            declared_size,
+            len(name),
+            0,  # extra length
+        )
+        + name
+    )
+    central = (
+        struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50,  # central directory signature
+            20,  # version made by
+            20,  # version needed
+            0,
+            8,
+            0,
+            0,
+            crc,
+            len(data),
+            declared_size,
+            len(name),
+            0,  # extra length
+            0,  # comment length
+            0,  # disk number
+            0,  # internal attrs
+            0,  # external attrs
+            0,  # local header offset
+        )
+        + name
+    )
+    body = local + data
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(body), 0)
+    return body + central + eocd
 
 
 class FakeClient:
@@ -455,8 +515,11 @@ def test_main_picks_latest_artifact(tmp_path: Path) -> None:
 
 
 class _FakeResponse:
-    def __init__(self, body: bytes) -> None:
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
         self._body = body
+        self._pos = 0
+        self.headers = headers or {}
+        self.bytes_read = 0
 
     def __enter__(self):
         return self
@@ -464,8 +527,12 @@ class _FakeResponse:
     def __exit__(self, *_exc):
         return False
 
-    def read(self) -> bytes:
-        return self._body
+    def read(self, amt: int | None = None) -> bytes:
+        end = len(self._body) if amt is None or amt < 0 else self._pos + amt
+        chunk = self._body[self._pos : end]
+        self._pos += len(chunk)
+        self.bytes_read += len(chunk)
+        return chunk
 
 
 def test_list_artifacts_paginates(monkeypatch) -> None:
@@ -545,3 +612,188 @@ def test_get_json_wraps_http_errors() -> None:
         client = collect.GitHubClient(token="t")
         with pytest.raises(collect.CollectionError, match="404"):
             client.get_default_branch("example-org/missing")
+
+
+# ---------------------------------------------------------------------------
+# Artifact size limits -- a hostile artifact must not exhaust collector memory
+# ---------------------------------------------------------------------------
+
+SMALL_RESULT_LIMIT = 1024
+SMALL_ARCHIVE_LIMIT = 4096
+
+
+@pytest.fixture
+def small_limits(monkeypatch):
+    """Shrink the limits so oversize cases stay tiny and fast.
+
+    ``raising=False`` keeps these tests failing on behaviour (not on a missing
+    attribute) against an implementation without the limits;
+    ``test_size_limits_are_module_constants`` pins that the constants exist.
+    """
+    monkeypatch.setattr(collect, "MAX_RESULT_BYTES", SMALL_RESULT_LIMIT, raising=False)
+    monkeypatch.setattr(collect, "MAX_ARCHIVE_BYTES", SMALL_ARCHIVE_LIMIT, raising=False)
+
+
+def test_size_limits_are_module_constants() -> None:
+    # A real result file is about 1 KB; these leave ample headroom.
+    assert collect.MAX_RESULT_BYTES == 1024 * 1024
+    assert collect.MAX_ARCHIVE_BYTES == 4 * 1024 * 1024
+    assert collect.MAX_ARCHIVE_ENTRIES == 16
+
+
+def test_extract_rejects_lying_header_bomb(small_limits) -> None:
+    """Declared size is tiny, real stream is large: must be rejected.
+
+    The first ``declared_size`` bytes are a valid GREEN result with a matching
+    CRC, so an implementation that trusts ``ZipInfo.file_size`` (and lets
+    zipfile truncate to it) accepts this archive -- after decompressing the
+    whole stream into memory.
+    """
+    prefix = b'{"classification": "GREEN"}'
+    archive = _make_lying_zip(
+        prefix + b" " * (64 * 1024),
+        declared_size=len(prefix),
+        crc_of=prefix,
+    )
+    assert zipfile.ZipFile(io.BytesIO(archive)).getinfo(collect.RESULT_FILENAME).file_size == len(
+        prefix
+    )
+    with pytest.raises(collect.CollectionError, match="more than 1024 bytes"):
+        collect._extract_result_json(archive)
+
+
+def test_extract_rejects_entry_shorter_than_declared() -> None:
+    """A header that over-declares the size is not an upload-artifact zip."""
+    content = json.dumps({"classification": "GREEN"}).encode()
+    archive = _make_lying_zip(content, declared_size=len(content) + 50, crc_of=content)
+    with pytest.raises(collect.CollectionError, match="declares"):
+        collect._extract_result_json(archive)
+
+
+def test_extract_still_verifies_crc() -> None:
+    """The bounded read does its own CRC check; a corrupt entry is rejected."""
+    content = json.dumps({"classification": "GREEN"}).encode()
+    archive = _make_lying_zip(content, declared_size=len(content), crc_of=b"something else")
+    with pytest.raises(collect.CollectionError, match="CRC"):
+        collect._extract_result_json(archive)
+
+
+def test_extract_rejects_honest_oversize_entry(small_limits) -> None:
+    payload = {"classification": "GREEN", "pad": "x" * (2 * SMALL_RESULT_LIMIT)}
+    with pytest.raises(collect.CollectionError, match="exceeds"):
+        collect._extract_result_json(_make_result_zip(payload))
+
+
+def test_extract_accepts_entry_exactly_at_limit(small_limits) -> None:
+    base = {"classification": "GREEN", "pad": ""}
+    pad = SMALL_RESULT_LIMIT - len(json.dumps(base))
+    payload = {"classification": "GREEN", "pad": "x" * pad}
+    assert len(json.dumps(payload)) == SMALL_RESULT_LIMIT
+    assert collect._extract_result_json(_make_result_zip(payload)) == payload
+
+
+def test_extract_accepts_normal_artifact() -> None:
+    payload = {"schema_version": 1, "repo": "example-org/foo", "classification": "AMBER"}
+    assert collect._extract_result_json(_make_result_zip(payload)) == payload
+
+
+def test_extract_rejects_archive_with_too_many_entries() -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w") as zf:
+        zf.writestr(collect.RESULT_FILENAME, json.dumps({"classification": "GREEN"}))
+        for i in range(16):
+            zf.writestr(f"extra-{i}.txt", "")
+    with pytest.raises(collect.CollectionError, match="entries"):
+        collect._extract_result_json(buf.getvalue())
+
+
+def test_download_rejects_oversize_content_length(small_limits) -> None:
+    resp = _FakeResponse(b"x" * 10, headers={"Content-Length": str(SMALL_ARCHIVE_LIMIT + 1)})
+    with patch.object(collect.urllib.request, "urlopen", lambda *_a, **_k: resp):
+        client = collect.GitHubClient(token="t")
+        with pytest.raises(collect.CollectionError, match="Content-Length"):
+            client.download_artifact("https://example/archive/42")
+    assert resp.bytes_read == 0
+
+
+def test_download_rejects_oversize_body_without_content_length(small_limits) -> None:
+    resp = _FakeResponse(b"x" * (10 * SMALL_ARCHIVE_LIMIT))
+    with patch.object(collect.urllib.request, "urlopen", lambda *_a, **_k: resp):
+        client = collect.GitHubClient(token="t")
+        with pytest.raises(collect.CollectionError, match="exceeds"):
+            client.download_artifact("https://example/archive/42")
+    # Stops one byte past the limit instead of buffering the whole body.
+    assert resp.bytes_read == SMALL_ARCHIVE_LIMIT + 1
+
+
+def test_download_rejects_body_longer_than_its_content_length(small_limits) -> None:
+    resp = _FakeResponse(b"x" * (2 * SMALL_ARCHIVE_LIMIT), headers={"Content-Length": "10"})
+    with patch.object(collect.urllib.request, "urlopen", lambda *_a, **_k: resp):
+        client = collect.GitHubClient(token="t")
+        with pytest.raises(collect.CollectionError, match="exceeds"):
+            client.download_artifact("https://example/archive/42")
+
+
+def test_download_returns_normal_archive(small_limits) -> None:
+    body = _make_result_zip({"classification": "GREEN"})
+    assert len(body) < SMALL_ARCHIVE_LIMIT
+    resp = _FakeResponse(body, headers={"Content-Length": str(len(body))})
+    with patch.object(collect.urllib.request, "urlopen", lambda *_a, **_k: resp):
+        client = collect.GitHubClient(token="t")
+        assert client.download_artifact("https://example/archive/42") == body
+
+
+def test_main_continues_after_oversize_artifact(tmp_path: Path, small_limits) -> None:
+    """A rejected artifact becomes a null row; the next repo is still collected."""
+    repos_file = tmp_path / "repos.toml"
+    repos_file.write_text(
+        '[[repos]]\nname = "example-org/bomb"\n\n[[repos]]\nname = "example-org/ok"\n'
+    )
+    results_dir = tmp_path / "results"
+
+    prefix = b'{"classification": "GREEN"}'
+    bomb = _make_lying_zip(prefix + b" " * (64 * 1024), declared_size=len(prefix), crc_of=prefix)
+    good_payload = {"schema_version": 1, "repo": "example-org/ok", "classification": "AMBER"}
+
+    class PerRepoClient(FakeClient):
+        def list_artifacts(self, repo: str, *, name: str) -> list:
+            return [_artifact(archive_download_url=f"https://example/archive/{repo}")]
+
+    client = PerRepoClient(
+        workflow_runs={
+            100: {
+                "path": ".github/workflows/zeppelin-scan.yml",
+                "head_sha": "deadbeefcafebabe1234567890abcdef12345678",
+            }
+        },
+        files={
+            (
+                ".github/workflows/zeppelin-scan.yml",
+                "deadbeefcafebabe1234567890abcdef12345678",
+            ): APPROVED_WORKFLOW_YAML
+        },
+        archives={
+            "https://example/archive/example-org/bomb": bomb,
+            "https://example/archive/example-org/ok": _make_result_zip(good_payload),
+        },
+    )
+
+    with patch.object(collect, "GitHubClient", return_value=client):
+        rc = collect.main(
+            [
+                "--repos-file",
+                str(repos_file),
+                "--results-dir",
+                str(results_dir),
+                "--token",
+                "ghp_test",
+                "--max-age-days",
+                "0",
+            ]
+        )
+
+    assert rc == 0
+    bomb_row = json.loads((results_dir / "example-org--bomb.json").read_text())
+    assert bomb_row["classification"] is None
+    assert "more than 1024 bytes" in bomb_row["error"]
+    assert json.loads((results_dir / "example-org--ok.json").read_text()) == good_payload

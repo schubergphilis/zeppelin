@@ -44,6 +44,47 @@ Results from arbitrary workflows SHALL be rejected and logged as a warning.
 - WHEN provenance is checked
 - THEN the artifact is rejected and a warning is logged
 
+### Requirement: artifact-size-limits
+
+The collection workflow SHALL treat artifact bytes as untrusted and SHALL bound the memory it spends on each artifact, so that one repository's artifact cannot exhaust the collector and abort collection for every other repository.
+
+- The downloaded artifact archive SHALL be rejected when it is larger than 4 MiB. A declared `Content-Length` above the limit SHALL be rejected before the body is read; without one, the collector SHALL stop reading one byte past the limit.
+- An archive with more than 16 entries SHALL be rejected. A legitimate artifact contains the single file `zeppelin-result.json`.
+- The decompressed `zeppelin-result.json` entry SHALL be rejected when it is larger than 1 MiB. The limit SHALL be enforced on the bytes actually decompressed, read in a bounded way, and not only on the uncompressed size declared in the zip headers, because whoever builds the archive controls those headers.
+- An entry whose decompressed length differs from its declared size, or whose CRC-32 does not match, SHALL be rejected.
+
+A rejected artifact SHALL be recorded like any other collection failure: a null-classification result whose `error` names the limit that was exceeded, after which collection SHALL continue with the next repository.
+
+A real result file is about 1 KB, so these limits leave roughly a thousandfold headroom.
+
+#### Scenario: decompression bomb with a truthful header is rejected
+
+- GIVEN an artifact whose result entry declares and contains 512 MiB of data
+- WHEN the collector extracts it
+- THEN the artifact is rejected without decompressing the entry
+- AND the repository's result has `classification: null` and an `error` naming the size limit
+
+#### Scenario: decompression bomb with a falsified size header is rejected
+
+- GIVEN an artifact whose result entry declares an uncompressed size of 100 bytes, with a CRC that matches a valid result in the first 100 bytes, but whose compressed stream inflates to 512 MiB
+- WHEN the collector extracts it
+- THEN at most 1 MiB plus one byte is decompressed
+- AND the artifact is rejected rather than accepted as the truncated 100-byte result
+
+#### Scenario: oversized download is rejected
+
+- GIVEN an artifact download larger than 4 MiB, with or without a `Content-Length` header
+- WHEN the collector downloads it
+- THEN no more than the limit plus one byte is read
+- AND the repository's result has `classification: null`
+
+#### Scenario: collection continues after a rejected artifact
+
+- GIVEN two repos in `repos.toml`, the first with an oversized artifact and the second with a normal one
+- WHEN the collection runs
+- THEN the first repo is recorded with `classification: null`
+- AND the second repo's result is stored normally
+
 ### Requirement: result-storage
 
 Accepted results SHALL be written to `results/<repo-name>.json` in the central config repo, where `<repo-name>` is the repo name with `/` replaced by `--` (e.g., `example-org--repo-a.json`).
