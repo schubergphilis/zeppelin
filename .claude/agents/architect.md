@@ -1,6 +1,6 @@
 ---
 name: architect
-description: "Technical architect — owns architecture decisions, phase planning, documentation, and cross-cutting design consistency"
+description: "Technical architect — owns architecture decisions, phase planning, documentation, and cross-cutting design consistency. Use for architecture decisions and to design the approach before any non-trivial implementation task, before spawning implementation agents."
 tools: Read, Glob, Grep, Edit, Write, Bash, Agent, WebFetch, WebSearch
 model: opus
 color: blue

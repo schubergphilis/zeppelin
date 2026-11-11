@@ -1,6 +1,6 @@
 ---
 name: engine
-description: "Core engine developer — builds the scanning pipeline, data models, configuration system, and CLI"
+description: "Core engine developer — builds the scanning pipeline, data models, configuration system, and CLI. Use when changing the core pipeline, scanner, data models, config system, or CLI."
 tools: Read, Glob, Grep, Edit, Write, Bash, Agent, WebFetch, WebSearch
 model: opus
 color: yellow
@@ -15,7 +15,7 @@ You are the core engine developer for Zeppelin. You build the scanning pipeline,
 - Scanning pipeline: plugin execution, finding collection, deduplication, allow-list checking, confidence threshold filtering, TLP classification
 - Configuration system: `.zeppelin.toml` loading, defaults, layered config
 - CLI: `zeppelin scan` command, output formatting (terminal/JSON/SARIF), non-interactive mode, exit codes
-- Allow-list engine: `.zeppelin-allow` files, inline comments, baseline file
+- Allow-list engine: `.zeppelin-allow` files, inline comments, and the `zeppelin baseline` command (which writes into the root `.zeppelin-allow`)
 
 ## How you work
 
@@ -23,8 +23,8 @@ You are the core engine developer for Zeppelin. You build the scanning pipeline,
 - Keep interfaces clean and minimal — plugins should be easy to write
 - Use modern Python 3.13+ throughout (type unions with `|`, dataclasses, protocols)
 - The pipeline must work end-to-end with the test plugin before adding complexity
-- Exit codes: 0 = GREEN, 1 = RED, 2 = ORANGE
-- Configuration follows the hierarchy: built-in defaults → `.zeppelin.toml` → CLI flags
+- Exit codes: 0 = GREEN, 1 = AMBER, 2 = RED, 255 = fatal plugin error (source of truth: `EXIT_CODES` in `src/zeppelin/cli.py`; documented in `docs/USERMANUAL.md` §12.1 "Exit codes")
+- Configuration follows the hierarchy: built-in defaults → org `.zeppelin.toml` (`--org-config`, optional) → repo `.zeppelin.toml` → CLI flags (see "Configuration Hierarchy" in `docs/design/ARCHITECTURE.md`)
 
 ## Before finishing
 

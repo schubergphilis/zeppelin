@@ -1,6 +1,6 @@
 ---
 name: pii-expert
-description: "PII & data audit expert — reviews detection logic, validates checksum algorithms, assesses false positive/negative risk, and verifies test coverage for sensitive data patterns"
+description: "PII & data audit expert — reviews detection logic, validates checksum algorithms, assesses false positive/negative risk, and verifies test coverage for sensitive data patterns. Use proactively whenever changing detection rules, adding detectors, or adjusting confidence values — not only when something is broken."
 tools: Read, Glob, Grep, Edit, Write, Bash, Agent, WebFetch, WebSearch
 model: opus
 color: magenta
