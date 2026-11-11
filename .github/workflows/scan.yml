@@ -112,7 +112,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repo under scan
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           # PR diff scans need the base commit + merge-base reachable, so fetch
           # full history on pull_request (a shallow fetch-depth: 1 would make the
@@ -135,7 +135,7 @@ jobs:
         id: org-config-checkout
         if: inputs.org-config-repo != ''
         continue-on-error: true
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: ${{ inputs.org-config-repo }}
           token: ${{ secrets.CONFIG_PAT }}
@@ -270,7 +270,7 @@ jobs:
       # which reads any public repository. actions/checkout rejects an empty
       # `token:`, hence the fallback rather than passing the secret bare.
       - name: Checkout Zeppelin source
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: ${{ steps.resolve.outputs.source-repo }}
           ref: ${{ inputs.source-ref }}
