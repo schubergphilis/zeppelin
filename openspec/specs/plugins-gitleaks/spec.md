@@ -505,7 +505,7 @@ With several candidates, the system SHALL attribute the finding to the in-scope 
 
 ### Requirement: lossy-name-out-of-scope-absorption
 
-Otherwise, an out-of-scope candidate holding the secret on the reported line SHALL absorb the report item (it is dropped as that file's finding), but only for an item without a commit, and each out-of-scope file SHALL absorb at most one item per (line, rule, secret).
+Otherwise, an out-of-scope candidate holding the secret on the reported line SHALL absorb the report item (it is dropped as that file's finding), but only for an item without a commit, and each out-of-scope file SHALL absorb at most one item per (line, rule, secret). A candidate gitleaks visibly did not report SHALL NOT absorb: one that is, or lies behind, a symbolic link, or whose lines holding the secret contain `gitleaks:allow`.
 
 #### Scenario: an out-of-scope twin's secret is not moved to a clean file
 
@@ -528,6 +528,34 @@ Otherwise, an out-of-scope candidate holding the secret on the reported line SHA
 - WHEN excluded-path filtering runs
 - THEN the item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`
 
+#### Scenario: a twin muted by an inline ignore comment absorbs nothing
+
+- GIVEN in-scope `conf\xe9.env` holds the secret base64-encoded on line 1
+- AND excluded `conf\xe8.env` holds it literally on line 1, on a line that also contains `gitleaks:allow` (so gitleaks reports the secret once, not twice)
+- WHEN excluded-path filtering runs
+- THEN the item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`
+
+#### Scenario: a symbolic-link twin absorbs nothing
+
+- GIVEN in-scope `conf\xe9.env` holds the secret base64-encoded on line 1
+- AND excluded `conf\xe8.env` is a symbolic link to an excluded file holding it literally on line 1 (gitleaks does not follow the link)
+- WHEN excluded-path filtering runs
+- THEN the item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`
+
+#### Scenario: a twin behind a symbolic-link directory absorbs nothing
+
+- GIVEN in-scope `d\xe9/app.env` holds the secret base64-encoded on line 1
+- AND excluded `d\xe8` is a symbolic link to a directory whose `app.env` holds it literally on line 1
+- WHEN excluded-path filtering runs
+- THEN the item is returned for `d\xe9/app.env`, flagged `ambiguous-file-name`
+
+#### Scenario: an ignore comment on another line does not prevent absorption
+
+- GIVEN excluded `conf\xe8.env` holds the secret on line 2 and `gitleaks:allow` only on lines 1 and 3, and the in-scope `conf\xe9.env` is clean
+- AND gitleaks reports the secret under `conf\ufffd.env` on line 2
+- WHEN excluded-path filtering runs
+- THEN no finding is returned
+
 ### Requirement: lossy-name-confirmed-anywhere
 
 Otherwise, the finding SHALL be attributed to the in-scope candidates whose raw bytes hold the secret anywhere.
@@ -538,6 +566,13 @@ Otherwise, the finding SHALL be attributed to the in-scope candidates whose raw 
 - AND no out-of-scope candidate holds it on that line
 - WHEN excluded-path filtering runs
 - THEN the finding is returned for `conf\xe9.env` only
+
+#### Scenario: the value sits on the line after the one gitleaks reports
+
+- GIVEN in-scope `conf\xe9.env` holds only a key name and `=` on line 1 and the quoted value on line 2, and in-scope `conf\xe8.env` is clean
+- AND gitleaks reports the value under `conf\ufffd.env` on line 1 (where its match starts)
+- WHEN excluded-path filtering runs
+- THEN one finding is returned, for `conf\xe9.env`, with no `file_attribution` metadata
 
 ### Requirement: lossy-name-ambiguous-flag
 
@@ -571,7 +606,20 @@ The candidate index and directory listings SHALL be built once per scan, so the 
 
 ### Requirement: lossy-name-never-dropped
 
-The system SHALL NOT drop a finding whose secret could belong to an in-scope file. An absolute reported path SHALL also be made relative when the scan root's own name appears in its report spelling.
+Filtering SHALL drop an item whose lossy name has an in-scope candidate only through `lossy-name-out-of-scope-absorption`. Residual: absorption assumes gitleaks reported the absorbing file; a `.gitleaksignore` entry or gitleaks configuration allow-list muting that file is not evaluated, so an in-scope candidate's item on the same line that raw bytes cannot confirm MAY be dropped. An absolute reported path SHALL also be made relative when the scan root's own name appears in its report spelling.
+
+#### Scenario: every item that is not absorbed reaches an in-scope candidate
+
+- GIVEN in-scope twins `conf\xe9.env` and `conf\xe8.env`, and a report item under `conf\ufffd.env` that no out-of-scope candidate absorbs
+- WHEN excluded-path filtering runs
+- THEN at least one finding is returned for an in-scope twin, whether or not the secret is found in either
+
+#### Scenario: residual case — the out-of-scope holder is muted by a rule that is not evaluated
+
+- GIVEN in-scope `conf\xe9.env` holds the secret base64-encoded on line 1 and excluded `conf\xe8.env` holds it literally on line 1
+- AND an allow-list in the repository's `.gitleaks.toml` makes gitleaks skip the excluded file's line, so gitleaks reports the secret once under `conf\ufffd.env`, on line 1
+- WHEN excluded-path filtering runs
+- THEN the item is absorbed and no finding is returned: a known limitation, not a guarantee
 
 #### Scenario: scan root whose name is not valid UTF-8
 
