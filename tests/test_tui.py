@@ -8,6 +8,7 @@ All test data uses obviously fake values — no real secrets or PII.
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -10067,6 +10068,150 @@ class TestSaveKeepsRepoIntent:
         assert (repo / ".zeppelin.toml").read_bytes() == latin1
         assert screen._dirty
         assert any(sev == "error" and "Not saved" in msg for msg, sev in notifications)
+
+
+class TestSaveDetectorsAndWritePath:
+    """Detector "all" versus a saved full list, the file write path, and shorthand warnings."""
+
+    _ORG = '[plugins.secrets_regex]\nenabled_detectors = ["jwt", "private-key"]\n'
+
+    def _full_list_repo(self, tmp_path: Path) -> tuple[Path, Path, list[str]]:
+        """A repo whose file holds the full detector list (a saved "all" over the org)."""
+        import tomli_w
+
+        from zeppelin.plugins.base import discover_plugins, registry
+
+        discover_plugins()
+        choices = list(
+            next(o for o in registry.get_schema("secrets_regex") if o.type == "detectors").choices
+        )
+        org = tmp_path / "org"
+        org.mkdir()
+        (org / ".zeppelin.toml").write_text(self._ORG, encoding="utf-8")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(
+            tomli_w.dumps({"plugins": {"secrets_regex": {"enabled_detectors": choices}}}),
+            encoding="utf-8",
+        )
+        return repo, org, choices
+
+    @pytest.mark.parametrize("action", ["press_a", "untick_retick"])
+    def test_all_detectors_keeps_saved_full_list_without_org_layer(self, tmp_path, action):
+        """In a session without the org layer, "all" must not delete the saved full list.
+
+        The panel shows "All (default)" either way, so the user sees no loss,
+        but without the list the org restriction is back on the next org scan.
+        """
+        from zeppelin.config import load_config
+
+        repo, org, choices = self._full_list_repo(tmp_path)
+
+        async def _steps(pilot, app):
+            await _open_plugin_panel(pilot, app, "secrets_regex")
+            screen = app.screen
+            if action == "press_a":
+                await pilot.press("a")
+            else:
+                for _ in range(2):
+                    screen._toggle_detector("secrets_regex::jwt")
+            await pilot.pause()
+            assert screen.config.plugin_configs["secrets_regex"].get("enabled_detectors") is None
+            await pilot.press("s")
+            await pilot.pause()
+
+        _cli_session(repo, None, _steps)
+        assert _read_repo_toml(repo) == {
+            "plugins": {"secrets_regex": {"enabled_detectors": choices}}
+        }
+        reloaded = load_config(repo, org_config_dir=org)
+        assert reloaded.plugin_config("secrets_regex")["enabled_detectors"] == choices
+
+    def test_symlinked_settings_file_is_updated_through_the_link(self, tmp_path):
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        (shared / "zeppelin.toml").write_text('exclude_paths = ["build/**"]\n', encoding="utf-8")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").symlink_to("../shared/zeppelin.toml")
+
+        def _edit(screen):
+            screen.config.cache = "off"
+            screen._mark_dirty()
+
+        _save_via_screen(repo, None, edit=_edit)
+        assert (repo / ".zeppelin.toml").is_symlink()
+        assert _read_repo_toml(repo) == {
+            "exclude_paths": ["build/**"],
+            "cache": "off",
+        }
+        assert sorted(p.name for p in shared.iterdir()) == ["zeppelin.toml"]
+        assert sorted(p.name for p in repo.iterdir()) == [".zeppelin.toml"]
+
+    def test_hard_linked_settings_file_updates_every_name(self, tmp_path):
+        """Chosen behaviour: a hard-linked file is written in place so all names see the save."""
+        import os
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text('exclude_paths = ["build/**"]\n', encoding="utf-8")
+        other = tmp_path / "other-name.toml"
+        os.link(repo / ".zeppelin.toml", other)
+
+        def _edit(screen):
+            screen.config.cache = "off"
+            screen._mark_dirty()
+
+        _save_via_screen(repo, None, edit=_edit)
+        assert os.path.samefile(repo / ".zeppelin.toml", other)
+        assert other.read_bytes() == (repo / ".zeppelin.toml").read_bytes()
+        assert _read_repo_toml(repo) == {"exclude_paths": ["build/**"], "cache": "off"}
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can write read-only files")
+    def test_read_only_settings_file_is_refused(self, tmp_path):
+        import stat
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        path = repo / ".zeppelin.toml"
+        original = b'exclude_paths = ["build/**"]\n'
+        path.write_bytes(original)
+        path.chmod(0o444)
+
+        def _edit(screen):
+            screen.config.cache = "off"
+            screen._mark_dirty()
+
+        try:
+            notifications, screen = _save_via_screen(repo, None, edit=_edit)
+            assert path.read_bytes() == original
+            assert stat.S_IMODE(path.stat().st_mode) == 0o444
+            assert screen._dirty
+            assert any(sev == "error" and "Permission denied" in msg for msg, sev in notifications)
+            assert sorted(p.name for p in repo.iterdir()) == [".zeppelin.toml"]
+        finally:
+            path.chmod(0o644)
+
+    def test_deleted_shorthand_hint_points_at_the_top_level_key(self, tmp_path):
+        """A hint from this file's own top-level shorthand is removable here; say where."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text('false_positive_hints = ["acme"]\n', encoding="utf-8")
+
+        def _edit(screen):
+            opt = next(
+                o
+                for o in screen._plugin_schemas["structured_pii"]
+                if o.key == "false_positive_hints"
+            )
+            screen._on_plugin_list_edited("structured_pii", opt, [])
+
+        notifications, _ = _save_via_screen(repo, None, edit=_edit)
+        warnings = [msg for msg, sev in notifications if sev == "warning"]
+        assert len(warnings) == 1, warnings
+        assert "top-level false_positive_hints" in warnings[0]
+        assert "structured_pii.false_positive_hints: acme" in warnings[0]
+        assert "Inherited" not in warnings[0]
 
 
 def _org_enabled_plugins_all() -> list[str]:

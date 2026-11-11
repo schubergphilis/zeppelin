@@ -8,7 +8,9 @@ from plugin ``config_schema()`` metadata.
 from __future__ import annotations
 
 import copy
+import errno
 import os
+import secrets
 import shutil
 import tomllib
 from dataclasses import fields as dataclass_fields
@@ -161,6 +163,19 @@ def _repo_list_entries(
     return out
 
 
+def _detectors_all_value(opt: ConfigOption, file_value: Any) -> Any:
+    """The screen's "all detectors" (``None``) as the file would spell it.
+
+    A file list that already enables every detector (for example one an
+    earlier save wrote to override an org restriction) means the same as
+    "all". Returning it lets the untouched-value rule keep the list; turning
+    it into ``None`` would drop it, and an org restriction would come back.
+    """
+    if isinstance(file_value, list) and set(opt.choices or []) <= set(file_value):
+        return file_value
+    return None
+
+
 def _config_to_toml_dict(
     config: ZeppelinConfig,
     plugin_schemas: dict[str, list[ConfigOption]],
@@ -257,18 +272,22 @@ def _config_to_toml_dict(
             if current is _MISSING:
                 continue
             inherited_value = bconf.get(key, default)
+            file_value = rconf.get(key, _MISSING)
             if (plugin_name, key) in _ADDITIVE_LIST_FIELDS and isinstance(current, list):
                 covered = covered_hints if (plugin_name, key) in _HINT_SHORTHAND_TARGETS else set()
                 entries = _repo_list_entries(
                     current,
                     _string_list(inherited_value),
-                    _string_list(rconf.get(key)),
+                    _string_list(file_value),
                     covered,
                 )
                 if entries:
                     section[key] = entries
-            elif _override_belongs_to_repo(current, inherited_value, rconf.get(key, _MISSING)):
-                opt = schema.get(key)
+                continue
+            opt = schema.get(key)
+            if current is None and opt is not None and opt.type == "detectors":
+                current = _detectors_all_value(opt, file_value)
+            if _override_belongs_to_repo(current, inherited_value, file_value):
                 if current is None and opt is not None and opt.type == "detectors":
                     # ``None`` means "all detectors" and cannot be written to
                     # TOML; it is written here only to override an inherited
@@ -331,23 +350,40 @@ def _merge_into_existing(
     return doc
 
 
-def _write_file_atomically(path: Path, data: bytes) -> None:
-    """Write *data* to *path* via a temporary file in the same directory.
+def _write_settings_file(path: Path, data: bytes) -> None:
+    """Write the already-serialised *data* to the settings file at *path*.
 
-    The temporary file is created with ``open(..., "xb")`` so it gets the
-    usual umask-derived mode; an existing file's mode is copied over. The
-    final ``os.replace`` is atomic on the same filesystem, so readers see
-    either the old file or the complete new one.
+    - A symlink is followed: the real file is updated and the link is kept,
+      so a ``.zeppelin.toml`` that points at a shared file keeps doing so.
+    - An existing file that is not writable is refused with
+      ``PermissionError``, as an in-place write would be.
+    - A file with more than one hard link is written in place, so every
+      name sees the new content (replacing it would silently detach this
+      name from the others).
+    - Otherwise the content goes to a temporary file next to the real file,
+      which then replaces it atomically: readers see the old file or the
+      complete new one, and a failure leaves the old file untouched. The
+      temporary file is created with ``open(..., "xb")`` (umask-derived
+      mode); an existing file's mode is copied over.
     """
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    target = Path(os.path.realpath(path))
+    if target.exists():
+        if not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        if target.is_file() and os.stat(target).st_nlink > 1:
+            with open(target, "r+b") as f:
+                f.write(data)
+                f.truncate()
+            return
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
         with open(tmp, "xb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        if path.exists():
-            shutil.copymode(path, tmp)
-        os.replace(tmp, path)
+        if target.exists():
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -357,17 +393,26 @@ def _uncleared_inherited_entries(
     config: ZeppelinConfig,
     inherited: ZeppelinConfig,
     existing: dict[str, Any],
-) -> list[str]:
-    """Inherited additive-list entries the user removed, which a save cannot remove.
+) -> tuple[list[str], list[str]]:
+    """Additive-list entries the user removed that a save does not remove.
 
-    Additive lists only ever grow across layers, so an org (or shipped, or
-    top-level shorthand) entry deleted in a list editor comes back on the next
-    load. Returned as ``"<field>: <entry>"`` so the screen can say so instead
-    of pretending the removal was saved. ``presidio_pii.technical_terms`` is
-    skipped: its editor shows inherited entries read-only and keeps only the
-    repository's own entries in memory.
+    Additive lists only ever grow across layers, so a deleted entry comes back
+    on the next load when another source still contributes it. Two sources,
+    reported separately because the fix differs:
+
+    - *inherited*: contributed by the org layer or the shipped defaults. The
+      repository file cannot remove these at all.
+    - *shorthand*: contributed only by this file's own top-level
+      ``false_positive_hints``, which the screen preserves as-is. Removing
+      them from that key in this file works.
+
+    Each entry is ``"<field>: <entry>"`` (shorthand entries name the plugin
+    field the user edited). ``presidio_pii.technical_terms`` is skipped: its
+    editor shows inherited entries read-only and keeps only the repository's
+    own entries in memory.
     """
     lost: list[str] = []
+    lost_shorthand: list[str] = []
     for entry in inherited.exclude_paths:
         if entry not in config.exclude_paths:
             lost.append(f"exclude_paths: {entry}")
@@ -381,12 +426,14 @@ def _uncleared_inherited_entries(
         if not isinstance(current, list):
             continue
         sources = _string_list(inherited.plugin_configs.get(plugin_name, {}).get(key))
-        if (plugin_name, key) in _HINT_SHORTHAND_TARGETS:
-            sources = [*sources, *shorthand]
         for entry in dict.fromkeys(sources):
             if entry not in current:
                 lost.append(f"{plugin_name}.{key}: {entry}")
-    return lost
+        if (plugin_name, key) in _HINT_SHORTHAND_TARGETS:
+            for entry in dict.fromkeys(shorthand):
+                if entry not in current and entry not in sources:
+                    lost_shorthand.append(f"{plugin_name}.{key}: {entry}")
+    return lost, lost_shorthand
 
 
 # ---------------------------------------------------------------------------
@@ -2101,7 +2148,7 @@ class SettingsScreen(ZeppelinScreen):
         try:
             # Serialise before touching the file, and replace it atomically, so
             # a failure can never leave a truncated or partial file behind.
-            _write_file_atomically(toml_path, tomli_w.dumps(toml_dict).encode("utf-8"))
+            _write_settings_file(toml_path, tomli_w.dumps(toml_dict).encode("utf-8"))
         except Exception as exc:
             self.notify(f"Failed to save: {exc}", severity="error")
             return
@@ -2111,11 +2158,18 @@ class SettingsScreen(ZeppelinScreen):
         # Flip the Footer back from "Save*" to "Save".
         self.refresh_bindings()
         self.notify(f"Saved to {toml_path.name}")
-        uncleared = _uncleared_inherited_entries(self.config, inherited, existing)
+        uncleared, from_shorthand = _uncleared_inherited_entries(self.config, inherited, existing)
         if uncleared:
             self.notify(
                 "Inherited list entries cannot be removed from the repository file "
                 "and still apply after reload: " + ", ".join(uncleared),
+                severity="warning",
+            )
+        if from_shorthand:
+            self.notify(
+                f"Still listed under the top-level false_positive_hints key in "
+                f"{toml_path.name}, so they still apply after reload; remove them "
+                "there: " + ", ".join(from_shorthand),
                 severity="warning",
             )
 
