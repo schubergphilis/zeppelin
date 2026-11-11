@@ -86,6 +86,7 @@ Field 1 (host) produces an INFRASTRUCTURE finding with confidence delegated to `
 
 - True positive: exactly 5 fields (host:port:db:user:pass)
 - True negative: 3 fields, 4 fields, 6 fields -- all silently skipped
+
 ### Requirement: docker-config-detection
 
 The system SHALL decode the base64 "auth" value and split on the first colon to extract user and password.
@@ -204,6 +205,7 @@ Both .pgpass and .docker/config.json parsers produce a SECRET finding for the pa
 - WHEN the plugin scans the file
 - THEN no docker-auth-password finding is produced (variable reference suppressed)
 - AND a docker-auth-registry finding IS produced for "registry.internal.corp"
+
 ### Requirement: suppression-rules
 
 The system SHALL suppress SECRET findings when the password is empty.
@@ -305,6 +307,7 @@ Docker-specific suppression:
 
 - Suppressed: "", "*", "${DB_PASSWORD}", "$SECRET_KEY", invalid base64, decoded-without-colon
 - Not suppressed: "hunter2", "xK9#mP2$vL5nQ@7wR", "p4ss:w0rd" (colon in password is fine)
+
 ### Requirement: plugin-configuration
 
 The system SHALL accept `max_file_size` (integer, bytes, default 1,000,000) to skip files exceeding the limit.
