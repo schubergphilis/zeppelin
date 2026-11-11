@@ -352,11 +352,14 @@ The system SHALL log the count of filtered findings at DEBUG level.
 
 gitleaks writes its report through Go's JSON encoder, which replaces every byte of a file name that is not valid UTF-8 with U+FFFD, one per byte, so such a reported name is in no file list and several files can share it. A reported name without U+FFFD SHALL be compared with context.files exactly, as above. For a reported name containing U+FFFD the system SHALL attribute the finding as follows:
 
-1. The candidates SHALL be every path under the scan root — in scope or not — whose report spelling (each surrogate escape replaced by U+FFFD) equals the reported name, including a file literally named with U+FFFD.
-2. With one candidate, the finding SHALL be attributed to it.
-3. With several, the system SHALL keep the candidates whose raw bytes contain the reported secret (raw bytes, so file size and binary content do not prevent the check), narrowed to those holding it on the reported line when more than one does.
-4. If no candidate holds it (for example a secret gitleaks decoded from base64), the finding SHALL be reported against every in-scope candidate, with `description` extended by a note saying the secret could not be pinned to one of the N files gitleaks reports under the same name, and `metadata["file_attribution"] = "ambiguous-file-name"` and `metadata["file_attribution_candidates"]` (the printable spellings of all candidates). The finding's confidence SHALL NOT be changed. Terminal and TUI output mark such a finding `[ambiguous-file]`.
-5. Only in-scope candidates SHALL be returned: when the secret is confirmed only in an excluded (or, in a diff scan, unchanged) file, the finding SHALL be dropped rather than moved to a clean in-scope twin.
+1. The candidates SHALL be every path under the scan root — in scope or not — whose report spelling (each surrogate escape replaced by U+FFFD) equals the reported name, including a file literally named with U+FFFD. A path that is not a regular file SHALL never be opened in a way that can block, and SHALL count as not holding the secret.
+2. With one candidate, the finding SHALL be attributed to it when it is in scope, and dropped otherwise.
+3. With several, the system SHALL attribute the finding to the in-scope candidates whose raw bytes hold the secret starting on the reported line (raw bytes, so file size and binary content do not prevent the check).
+4. Otherwise, an out-of-scope candidate holding the secret on the reported line SHALL absorb the report item (it is dropped as that file's finding), but only for an item without a commit, and each out-of-scope file SHALL absorb at most one item per (line, rule, secret).
+5. Otherwise, the finding SHALL be attributed to the in-scope candidates whose raw bytes hold the secret anywhere.
+6. Otherwise (for example a secret gitleaks decoded from base64), the finding SHALL be reported against every in-scope candidate, with `description` extended by a note that the secret could not be pinned to one of the files sharing the reported name, `metadata["file_attribution"] = "ambiguous-file-name"`, and `metadata["file_attribution_candidates"]` listing the printable spellings of the in-scope candidates only. The finding's confidence SHALL NOT be changed. Terminal and TUI output mark such a finding `[ambiguous-file]`.
+
+The candidate index and directory listings SHALL be built once per scan, so the cost grows with findings plus files, not their product.
 
 The system SHALL NOT drop a finding whose secret could belong to an in-scope file. An absolute reported path SHALL also be made relative when the scan root's own name appears in its report spelling.
 
@@ -395,6 +398,26 @@ Findings for files not in the scan context's file list are dropped. Because gitl
 - AND gitleaks reports the secret in `conf\ufffd.env`
 - WHEN excluded-path filtering runs
 - THEN no finding is returned
+
+#### Scenario: an excluded literal copy does not hide an unconfirmable in-scope secret
+
+- GIVEN in-scope `conf\xe9.env` holds the secret base64-encoded on line 3 and excluded `conf\xe8.env` holds it literally on line 1
+- AND gitleaks reports the secret under `conf\ufffd.env` on lines 1 and 3
+- WHEN excluded-path filtering runs
+- THEN the line-1 item is absorbed by the excluded twin
+- AND the line-3 item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`, with only `conf\xe9.env` in its candidates
+
+#### Scenario: a history finding is never absorbed
+
+- GIVEN an item with a commit reported under `conf\ufffd.env`, an in-scope `conf\xe9.env` that no longer holds the secret, and an excluded `conf\xe8.env` that holds it on the reported line
+- WHEN excluded-path filtering runs
+- THEN the item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`
+
+#### Scenario: a FIFO candidate does not block the scan
+
+- GIVEN `conf\xe9.env` holds the secret and `conf\xe8.env` is a FIFO
+- WHEN excluded-path filtering runs
+- THEN it completes and returns the finding for `conf\xe9.env`
 
 #### Scenario: an unconfirmable secret is reported for each twin and flagged
 

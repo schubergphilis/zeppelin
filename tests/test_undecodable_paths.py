@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import tomllib
 import unicodedata
 from pathlib import Path
@@ -385,6 +386,106 @@ class TestGitleaksNameMapping:
         kept = self._filter(tmp_path, [_finding("d\ufffd/app.env")], files)
         assert [f.file_path for f in kept] == [os.fsdecode(b"d\xe9/app.env")]
 
+    # -- what an out-of-scope twin may absorb ---------------------------------
+
+    def _twins(self, tmp_path: Path, in_scope: bytes, excluded: bytes) -> list[str]:
+        """``conf\\xe9.env`` (in scope) and ``conf\\xe8.env`` (excluded); returns the scope."""
+        _make_file(tmp_path, b"conf\xe9.env", in_scope)
+        _make_file(tmp_path, b"conf\xe8.env", excluded)
+        return [os.fsdecode(b"conf\xe9.env")]
+
+    def test_unconfirmable_in_scope_secret_is_kept_beside_an_excluded_literal_copy(
+        self, tmp_path: Path
+    ) -> None:
+        # gitleaks found the secret in the in-scope file (base64, line 3) and
+        # in the excluded twin (literally, line 1). The twin explains only the
+        # line-1 item; the line-3 item stays with the in-scope file, flagged.
+        files = self._twins(
+            tmp_path, b"# a\n# b\nblob: ZXhhbXBsZQ==\n", b"token = example-match\n"
+        )
+        from_twin = _finding("conf\ufffd.env")
+        from_in_scope = dataclasses.replace(from_twin, line_number=3)
+        kept = self._filter(tmp_path, [from_twin, from_in_scope], files)
+        assert [(f.file_path, f.line_number) for f in kept] == [(files[0], 3)]
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    def test_excluded_twin_absorbs_at_most_one_identical_item(self, tmp_path: Path) -> None:
+        # Both files yield the same (line, rule, secret) item, the in-scope one
+        # only after decoding. One item is the twin's; the other is not.
+        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", b"token = example-match\n")
+        kept = self._filter(
+            tmp_path, [_finding("conf\ufffd.env"), _finding("conf\ufffd.env")], files
+        )
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    def test_history_item_is_never_absorbed_by_current_content(self, tmp_path: Path) -> None:
+        # A finding from a commit cannot be explained by what a file holds now.
+        files = self._twins(tmp_path, b"nothing now\n", b"token = example-match\n")
+        historical = dataclasses.replace(_finding("conf\ufffd.env"), commit="0123abc")
+        kept = self._filter(tmp_path, [historical], files)
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    def test_flag_names_only_in_scope_candidates(self, tmp_path: Path) -> None:
+        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", b"nothing here\n")
+        (kept,) = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert kept.metadata["file_attribution_candidates"] == ["conf\\xe9.env"]
+        assert "xe8" not in kept.description
+
+    # -- robustness ------------------------------------------------------------
+
+    def test_fifo_twin_is_not_opened(self, tmp_path: Path) -> None:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("platform has no mkfifo")
+        _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
+        os.mkfifo(os.path.join(os.fsencode(tmp_path), b"conf\xe8.env"))
+        files = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env")]
+        result: list[list[Finding]] = []
+        worker = threading.Thread(
+            target=lambda: result.append(
+                self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+            ),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(timeout=20)
+        assert not worker.is_alive(), "opening a FIFO candidate blocked the scan"
+        assert [f.file_path for f in result[0]] == [files[0]]
+
+    def test_cost_is_linear_in_findings_and_files(self, tmp_path: Path, monkeypatch) -> None:
+        """Counts work instead of timing it: n lossy files, one finding each."""
+        from zeppelin.plugins import gitleaks
+
+        n = 300
+        files = []
+        for i in range(n):
+            name = b"kunde_%04d_m\xfcller.env" % i
+            _make_file(tmp_path, name, b"token = example-match\n")
+            files.append(os.fsdecode(name))
+        reported = [_finding(f"kunde_{i:04d}_m\ufffdller.env") for i in range(n)]
+
+        calls = {"listdir": 0, "spelling": 0}
+        real_listdir, real_spelling = os.listdir, gitleaks._report_spelling
+
+        def counting_listdir(path):
+            calls["listdir"] += 1
+            return real_listdir(path)
+
+        def counting_spelling(name):
+            calls["spelling"] += 1
+            return real_spelling(name)
+
+        monkeypatch.setattr(gitleaks.os, "listdir", counting_listdir)
+        monkeypatch.setattr(gitleaks, "_report_spelling", counting_spelling)
+        kept = self._filter(tmp_path, reported, files)
+
+        assert len(kept) == n
+        assert calls["listdir"] == 1  # one directory, listed once per scan
+        # Each name is spelled once for the scope index and once for the listing
+        # (plus the config file); a per-finding rescan would be n * n.
+        assert calls["spelling"] <= 2 * n + 10
+
     def test_absolute_report_path_under_undecodable_root(self, tmp_path: Path) -> None:
         from zeppelin.plugins.gitleaks import GitleaksPlugin
 
@@ -640,6 +741,92 @@ def test_gitleaks_unconfirmable_secret_is_reported_for_each_twin_and_flagged(
 
     proc = _zeppelin("scan", ".", "--non-interactive", "--no-cache", cwd=repo, xdg=xdg)
     assert _stdout(proc, xdg).count("[ambiguous-file]") == 2
+
+
+def _git(repo: Path, *args: str) -> None:
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="Setup Alice",
+        GIT_AUTHOR_EMAIL="setup.alice@example.invalid",
+        GIT_COMMITTER_NAME="Setup Alice",
+        GIT_COMMITTER_EMAIL="setup.alice@example.invalid",
+    )
+    subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+
+def _b64_token_lines() -> bytes:
+    """The token base64-encoded on line 3: gitleaks decodes it, raw bytes cannot confirm it."""
+    return b"# a\n# b\nblob: " + base64.b64encode(f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode()) + b"\n"
+
+
+@pytest.mark.real_gitleaks
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
+class TestExcludedTwinCannotSwallowAnInScopeSecret:
+    """An out-of-scope twin holding the secret literally must not hide the in-scope finding."""
+
+    def _assert_in_scope_flagged(self, code: int, payload: dict) -> None:
+        assert code == 2, payload
+        found = [(f["file_path"], f["line_number"]) for f in payload["findings"]]
+        assert found == [("conf\\xe9.env", 3)]
+        assert payload["findings"][0]["metadata"]["file_attribution"] == "ambiguous-file-name"
+        assert payload["findings"][0]["metadata"]["file_attribution_candidates"] == [
+            "conf\\xe9.env"
+        ]
+
+    def test_excluded_twin(self, tmp_path: Path, xdg: Path) -> None:
+        config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
+        repo = _repo(tmp_path, config)
+        _make_file(repo, b"conf\xe9.env", _b64_token_lines())
+        _make_file(repo, b"conf\xe8.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        self._assert_in_scope_flagged(*_scan_json(repo, xdg, "--no-cache"))
+
+    def test_unchanged_twin_in_a_diff_scan(self, tmp_path: Path, xdg: Path) -> None:
+        repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
+        _make_file(repo, b"conf\xe8.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        _git(repo, "init", "-q", "-b", "main", ".")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "base: twin holds the token")
+        _make_file(repo, b"conf\xe9.env", _b64_token_lines())
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "change: adds the encoded token")
+        self._assert_in_scope_flagged(*_scan_json(repo, xdg, "--changed-since", "HEAD~1"))
+
+    def test_clean_change_beside_an_unchanged_secret_twin_is_green(
+        self, tmp_path: Path, xdg: Path
+    ) -> None:
+        repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
+        _make_file(repo, b"conf\xe9.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
+        _git(repo, "init", "-q", "-b", "main", ".")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "base")
+        with open(os.path.join(os.fsencode(repo), b"conf\xe8.env"), "ab") as fh:
+            fh.write(b"MORE = nothing\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "change: only the clean twin")
+        code, payload = _scan_json(repo, xdg, "--changed-since", "HEAD~1")
+        assert (code, payload["findings"]) == (0, [])
+
+    def test_history_finding_beside_an_excluded_twin(self, tmp_path: Path, xdg: Path) -> None:
+        config = (
+            'scan_history = true\nexclude_paths = ["conf\\\\xe8.env"]\n'
+            '[plugins]\nenabled = ["gitleaks"]\n'
+        )
+        repo = _repo(tmp_path, config)
+        _make_file(repo, b"conf\xe9.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        _git(repo, "init", "-q", "-b", "main", ".")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "token in the in-scope file")
+        with open(os.path.join(os.fsencode(repo), b"conf\xe9.env"), "wb") as fh:
+            fh.write(b"NOTHING = here\n")
+        _make_file(repo, b"conf\xe8.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "token removed; excluded twin holds it now")
+        code, payload = _scan_json(repo, xdg, "--no-cache")
+        assert code == 2, payload
+        paths = {f["file_path"] for f in payload["findings"]}
+        assert paths == {"conf\\xe9.env"}
+        assert all(f["metadata"]["file_attribution"] for f in payload["findings"])
 
 
 _TOKEN = "ghp_" + "".join("q7Wz2Kx9Lm"[(i * 7) % 10] for i in range(36))
