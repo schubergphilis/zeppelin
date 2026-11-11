@@ -18,11 +18,13 @@ from zeppelin.redaction import (
     PIPELINE_METADATA_KEYS,
     PIPELINE_RESERVED_KEYS,
     REDACTED_VALUE,
+    HostPort,
     credential_free_host,
     declared_public_keys,
     discard_reserved,
     is_plain_host,
     mask,
+    parse_credential_free_host,
     public_description,
     public_metadata,
     scrub_text,
@@ -527,6 +529,8 @@ class TestIsPlainHost:
             "key=value",
             "[fd00:10::5]",  # brackets are URL syntax, not part of the literal
             "fd00:10::5:zz",
+            "fe80::1%eth0",  # a zone id is free text
+            f"fe80::1%{SECRET}",
             ".leading-dot",
             "trailing-dash-",
             "h" * 300,
@@ -553,7 +557,7 @@ class TestCredentialFreeHost:
             (f"postgres://svc_app:Zq8Head@Tail7x@{_H}:5432/app", f"{_H}:5432"),
             (f"postgres://svc_app:{SECRET}@[fd00:10::5]:5432/app", "[fd00:10::5]:5432"),
             (f"postgres://svc_app:{SECRET}@[fd00:10::5]/app", "[fd00:10::5]"),
-            ("fd00:10::5", "fd00:10::5"),
+            (f"postgres://svc_app:{SECRET}@{_H}:65535/app", f"{_H}:65535"),
         ],
     )
     def test_reduces_to_host_and_port(self, location, expected):
@@ -582,6 +586,16 @@ class TestCredentialFreeHost:
             f"postgres://svc_app:{SECRET}@[fd00:10::5]x/app",
             f"postgres://svc_app:{SECRET}@host name/app",
             f"postgres://svc_app:{SECRET}@{_H}:5432:1/app",
+            f"postgres://svc_app:{SECRET}@{_H}:65536/app",
+            f"postgres://svc_app:{SECRET}@{_H}:99999/app",
+            # An IPv6 literal without brackets cannot be told from host:port
+            # (a URL parser returns only its first group as the host).
+            f"postgres://svc_app:{SECRET}@fd00:10::5/app",
+            f"postgres://svc_app:{SECRET}@2001:db8::10:5432/app",
+            "fd00:10::5",
+            f"postgres://svc_app:{SECRET}@[fe80::1%eth0]:5432/app",
+            f"postgres://svc_app@[fe80::1%{SECRET}]:5432/app",
+            f"postgres://svc_app:{SECRET}@[fd00:10::5]:/app",
             "postgres://",
             "",
         ],
@@ -592,3 +606,79 @@ class TestCredentialFreeHost:
     def test_result_never_contains_userinfo_path_or_query(self):
         location = f"https://deploy:{SECRET}@{_H}:8443/v2/{SECRET}/?token={SECRET}#{SECRET}"
         assert credential_free_host(location) == f"{_H}:8443"
+
+
+class TestParseCredentialFreeHost:
+    """One source of truth for a host: callers keep these parts, nothing else."""
+
+    def test_host_and_port_are_returned_separately(self):
+        parsed = parse_credential_free_host(f"postgres://svc_app:{SECRET}@{_H}:5432/app")
+        assert parsed == HostPort(_H, "5432")
+        assert str(parsed) == f"{_H}:5432"
+
+    def test_ipv6_host_is_returned_without_brackets_and_printed_with_them(self):
+        parsed = parse_credential_free_host(f"postgres://svc_app:{SECRET}@[fd00:10::5]:5432/app")
+        assert parsed == HostPort("fd00:10::5", "5432")
+        assert str(parsed) == "[fd00:10::5]:5432"
+
+    def test_no_port(self):
+        parsed = parse_credential_free_host(f"deploy:{SECRET}@{_H}")
+        assert parsed == HostPort(_H, "")
+        assert str(parsed) == _H
+
+    def test_string_form_is_what_credential_free_host_returns(self):
+        location = f"https://deploy:{SECRET}@{_H}:8443/v2/"
+        assert credential_free_host(location) == str(parse_credential_free_host(location))
+
+
+class TestScrubUrlCredentialsScan:
+    """The URL scan locates "://" instead of trying a pattern at every position."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            # A scheme is the run of scheme characters before "://", from its
+            # first letter — whatever precedes that letter.
+            (f"2https://svc:{SECRET}@{_H}/x", f"2https://***@{_H}/x"),
+            (f"..-postgres://svc:{SECRET}@{_H}/x", f"..-postgres://***@{_H}/x"),
+            (f"x+y.z-postgres://svc:{SECRET}@{_H}", f"x+y.z-postgres://***@{_H}"),
+            # No letter before "://": not a URL, left alone.
+            (f"123://svc:{SECRET}@{_H}", f"123://svc:{SECRET}@{_H}"),
+            (f"://svc:{SECRET}@{_H}", f"://svc:{SECRET}@{_H}"),
+            # Nothing after "://".
+            ("postgres://", "postgres://"),
+            ("postgres:// next", "postgres:// next"),
+            # A second "://" inside the token belongs to the first URL.
+            (f"a://b://svc:{SECRET}@{_H}/p?q=1", f"a://***@{_H}/p?***"),
+            # Two URLs, each scrubbed, text between them kept.
+            (
+                f"from postgres://a:{SECRET}@{_H}/x to redis://:{SECRET}@{_H}/0 done",
+                f"from postgres://***@{_H}/x to redis://***@{_H}/0 done",
+            ),
+        ],
+    )
+    def test_scan_cases(self, text, expected):
+        assert scrub_url_credentials(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "x" * 400_000,
+            "a1" * 200_000,
+            "postgres://" + "a@" * 100_000 + _H,
+            "a://" * 100_000,
+            "x" * 200_000 + "://" + "y" * 200_000,
+        ],
+    )
+    def test_long_input_is_scanned_in_linear_time(self, text):
+        """A long run of letters used to cost a second at 40 000 characters.
+
+        400 000 characters would have taken minutes; a generous bound keeps
+        this from flaking while still failing on a quadratic scan.
+        """
+        import time
+
+        start = time.perf_counter()
+        scrubbed = scrub_url_credentials(text)
+        assert time.perf_counter() - start < 5.0
+        assert len(scrubbed) <= len(text)

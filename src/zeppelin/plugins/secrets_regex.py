@@ -94,7 +94,7 @@ from zeppelin.fileutil import line_index, line_number, read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.net_classify import HostClass, classify_host
 from zeppelin.plugins.base import ConfigOption, registry
-from zeppelin.redaction import credential_free_host, is_plain_host
+from zeppelin.redaction import HostPort, is_plain_host, parse_credential_free_host
 
 logger = logging.getLogger(__name__)
 
@@ -346,23 +346,33 @@ _URI_SCHEME_PATTERN = "|".join(_URI_SCHEMES)
 # ---------------------------------------------------------------------------
 
 
-def _credential_free_url(parsed: urllib.parse.ParseResult, hostname: str) -> str:
-    """Return ``scheme://host[:port]``, the credential-free form of a URL.
+def _certain_host(match: re.Match[str], full_text: str, parse_url: str) -> HostPort | None:
+    """Return the host of a matched connection URL if it is certain, else None.
 
-    This is the only part of a connection URL that is safe to keep in finding
-    metadata. Rebuilt from the parsed components instead of cut out of the
-    original string: the userinfo, the path and the query string can each carry
-    the password (``?password=...``, or a path that is really the tail of a
-    password containing an unencoded ``/``), so none of them is copied.
+    The host is certain only if nothing could be a continuation of the
+    userinfo. Two things can be:
 
-    Only call this for a URL whose host ``credential_free_host`` accepted.
+    - text *inside* the match after the authority: a password with an
+      unencoded "/", "?" or "#" ends the authority early
+      (``parse_credential_free_host`` refuses an "@" there);
+    - text *after* the match: the pattern stops at a quote, a backtick, "<",
+      ">" or whitespace, so a password containing one of those is cut off
+      and the truncated URL looks complete. Whatever the pattern stopped at,
+      a real userinfo still has to end in "@" — so any "@" in the rest of
+      the line makes the host uncertain.
+
+    The second rule is deliberately broader than the cases it exists for (a
+    second URL or an e-mail address later on the line also triggers it): it
+    must not depend on which character happened to end the match.
     """
-    host = f"[{hostname}]" if ":" in hostname else hostname
-    try:
-        port = parsed.port
-    except ValueError:
-        port = None
-    return f"{parsed.scheme}://{host}" + (f":{port}" if port is not None else "")
+    line_end = len(full_text)
+    for newline in ("\n", "\r"):
+        found = full_text.find(newline, match.end())
+        if found != -1:
+            line_end = min(line_end, found)
+    if "@" in full_text[match.end() : line_end]:
+        return None
+    return parse_credential_free_host(parse_url)
 
 
 def _emit_connection_string(
@@ -400,19 +410,21 @@ def _emit_connection_string(
     is_local = host_class == HostClass.LOCALHOST
 
     # Metadata is printed in reports, so nothing derived from the host goes
-    # there unless the host is certain. It is not when an "@" follows the
-    # authority — in the path, the query or the fragment: a password with an
-    # unencoded "/", "?" or "#" ends the authority early, and what urlparse
-    # then returns as the host is a piece of the password or the user name.
-    # Detection is unchanged; only the metadata is withheld.
+    # there unless the host is certain (see _certain_host). What is stored is
+    # the host that check approved, not urlparse's reading of the same string;
+    # where the two disagree (an unbracketed IPv6 literal, of which urlparse
+    # returns only the first group) nothing is stored. Detection is unchanged;
+    # only the metadata is withheld.
     host_metadata: dict[str, Any] = {}
     source_metadata: dict[str, Any] = {}
-    if hostname and credential_free_host(parse_url) is not None:
-        host_metadata = {"hostname": hostname, "host_class": str(host_class)}
+    certain = _certain_host(match, full_text, parse_url)
+    if certain is not None and certain.host.lower() == hostname:
+        approved = HostPort(certain.host.lower(), str(int(certain.port)) if certain.port else "")
+        host_metadata = {"hostname": approved.host, "host_class": str(host_class)}
         source_metadata = {
             "host_class": str(host_class),
-            # Credentials, path and query stripped — never the match.
-            "source_url": _credential_free_url(parsed, hostname),
+            # scheme://host[:port] — no userinfo, path or query; never the match.
+            "source_url": f"{parsed.scheme}://{approved}",
         }
 
     # --- SECRET finding for password ---

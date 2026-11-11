@@ -35,7 +35,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from collections.abc import Collection, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from zeppelin.models import Finding
 
@@ -79,11 +79,17 @@ PIPELINE_METADATA_KEYS: frozenset[str] = PIPELINE_RESERVED_KEYS | PIPELINE_FLAG_
 # that could separate a user name, a password, a path or a query from a host.
 _HOSTNAME_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.\-]{0,251}[A-Za-z0-9_])?")
 
-# A URL-shaped token: a scheme, "://", then everything up to whitespace or a
+# A URL-shaped token is a scheme, "://", then everything up to whitespace or a
 # quote. Deliberately loose — it has to recognise URLs whose password contains
 # characters that are illegal there ("@", "/", ":"), which a strict parser
-# splits in the wrong place.
-_URL_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.\-]*://)(?P<rest>[^\s\"'`<>]+)")
+# splits in the wrong place. The scheme is the run of scheme characters before
+# "://", from its first letter.
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_SCHEME_START_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_URL_REST_RE = re.compile(r"[^\s\"'`<>]+")
+
+# Largest valid TCP/UDP port.
+_MAX_PORT = 65535
 
 
 def mask(text: str, visible_chars: int = 4) -> str:
@@ -107,7 +113,9 @@ def is_plain_host(host: str) -> bool:
     """
     if _HOSTNAME_RE.fullmatch(host):
         return True
-    if ":" in host:
+    # An IPv6 literal: hex digits, ":" and "." only. A zone id ("%eth0") is
+    # free text and is not accepted.
+    if ":" in host and "%" not in host:
         try:
             ipaddress.IPv6Address(host)
         except ValueError:
@@ -116,24 +124,47 @@ def is_plain_host(host: str) -> bool:
     return False
 
 
-def credential_free_host(location: str) -> str | None:
-    """Reduce a URL-like location to ``host[:port]``, or ``None`` if unsure.
+class HostPort(NamedTuple):
+    """A host that is safe to keep, and its port.
+
+    ``host`` is a bare name or IP literal as written (no brackets); ``port``
+    is decimal digits or empty. ``str()`` gives ``host[:port]``, with an IPv6
+    literal bracketed.
+    """
+
+    host: str
+    port: str
+
+    def __str__(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{host}:{self.port}" if self.port else host
+
+
+def parse_credential_free_host(location: str) -> HostPort | None:
+    """Reduce a URL-like location to its host and port, or ``None`` if unsure.
 
     ``location`` is a URL or a scheme-less ``[user[:password]@]host[:port][/path]``
     string as found in scanned content. The result is the only part of it that
-    is safe to keep in finding metadata. ``None`` means the host cannot be
-    determined unambiguously, and the caller must then keep nothing derived
-    from it:
+    is safe to keep in finding metadata, and the single source of truth for
+    it: a caller keeps what this returns, not what another parser made of the
+    same string. ``None`` means the host cannot be determined unambiguously,
+    and the caller must then keep nothing derived from it:
 
     - an ``@`` after the authority (in the path, query or fragment) means a
       password with an unencoded ``/``, ``?`` or ``#`` may have ended the
       authority early, in which case the apparent host is a piece of the
       password (or the user name);
     - a host that is not a bare name or IP literal, or a port that is not a
-      number, means the text was not a host in the first place.
+      valid port number, means the text was not a host in the first place;
+    - an IPv6 literal without brackets cannot be told from ``host:port``.
 
     Within the authority the host is what follows the *last* ``@``, so an
     unencoded ``@`` in the password cannot move it.
+
+    This sees only the string it is given. A caller that cut ``location`` out
+    of a larger text must also make sure the cut did not fall inside the
+    userinfo — see ``secrets_regex``, which refuses any ``@`` in the rest of
+    the line.
     """
     rest = location.partition("://")[2] if "://" in location else location
     cut = min((i for i in (rest.find(c) for c in "/?#") if i >= 0), default=len(rest))
@@ -147,19 +178,23 @@ def credential_free_host(location: str) -> str | None:
         if not closed or ":" not in host or (after and not after.startswith(":")):
             return None
         port = after[1:]
-    elif hostport.count(":") > 1:
-        host, port = hostport, ""  # only a bare IPv6 literal may look like this
-        if not is_plain_host(host):
+        if after and not port:
             return None
     else:
-        host, _, port = hostport.partition(":")
-        if ":" in hostport and not port:
+        host, colon, port = hostport.partition(":")
+        if colon and not port:
             return None
-    if port and not (port.isdigit() and len(port) <= 5):
+    if port and not (port.isdigit() and len(port) <= 5 and int(port) <= _MAX_PORT):
         return None
     if not is_plain_host(host):
         return None
-    return hostport
+    return HostPort(host, port)
+
+
+def credential_free_host(location: str) -> str | None:
+    """``parse_credential_free_host`` as a ``host[:port]`` string, or ``None``."""
+    parsed = parse_credential_free_host(location)
+    return None if parsed is None else str(parsed)
 
 
 def discard_reserved(findings: Iterable[Finding]) -> None:
@@ -186,19 +221,43 @@ def scrub_url_credentials(text: str) -> str:
     makes this safe for an unencoded ``@`` or ``/`` inside a password; the
     price is that a URL with an ``@`` in its path loses the part before it,
     which is the right way round for a report.
-    """
 
-    def _scrub(m: re.Match[str]) -> str:
-        rest = m.group("rest")
+    Runs in time linear in ``len(text)``: URLs are located by their ``://``
+    rather than by trying a pattern at every position, so a long run of
+    letters (an encoded blob, say) costs one pass.
+    """
+    sep = text.find("://")
+    if sep < 0:
+        return text
+
+    out: list[str] = []
+    done = 0  # everything before this index is already in ``out``
+    while sep >= 0:
+        start = sep
+        while start > done and text[start - 1] in _SCHEME_CHARS:
+            start -= 1
+        while start < sep and text[start] not in _SCHEME_START_CHARS:
+            start += 1
+        rest_match = _URL_REST_RE.match(text, sep + 3)
+        if start == sep or rest_match is None:
+            # No scheme before "://", or nothing after it: not a URL.
+            sep = text.find("://", sep + 3)
+            continue
+
+        rest = rest_match.group(0)
         _userinfo, at, tail = rest.rpartition("@")
         if at:
             rest = f"{_URL_MASK}@{tail}"
         cut = re.search(r"[?#]", rest)
         if cut is not None:
             rest = f"{rest[: cut.start()]}{cut.group(0)}{_URL_MASK}"
-        return m.group("scheme") + rest
+        out.append(text[done : sep + 3])
+        out.append(rest)
+        done = rest_match.end()
+        sep = text.find("://", done)
 
-    return _URL_RE.sub(_scrub, text)
+    out.append(text[done:])
+    return "".join(out)
 
 
 def scrub_text(text: str, finding: Finding) -> str:

@@ -139,12 +139,13 @@ For the commonest case, a host, `zeppelin.redaction` has the reduction:
 ```python
 from zeppelin.redaction import credential_free_host, is_plain_host
 
-credential_free_host("https://deploy:s3cr3t@registry.exampleco.internal:5000/v2/")  # "registry.exampleco.internal:5000"
-credential_free_host("postgres://app:p@ss/word@db.exampleco.internal/app")          # None — host not certain
-is_plain_host("svc_app/s3cr3t@db.exampleco.internal")                               # False
+credential_free_host("postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app")  # "db-01.corp.exampleco.internal:5432"
+is_plain_host("svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal")                             # False
 ```
 
-`credential_free_host` returns `None` when it cannot be sure which part is the host — in particular when an `@` follows the authority, which is what a password containing an unencoded `/`, `?` or `#` looks like. Store nothing derived from the host in that case.
+`credential_free_host` returns `None` when it cannot be sure which part is the host: when an `@` follows the authority (what a password containing an unencoded `/`, `?` or `#` looks like), when the host is an IPv6 literal without brackets, or when the port is not a port number. Store nothing derived from the host in that case, and store what the helper returned rather than another parser's reading of the same string (`parse_credential_free_host` gives host and port separately).
+
+The helper only sees the string it is given. If you cut that string out of a larger text with a pattern, the cut can fall inside a password: `secrets_regex` therefore also treats the host as uncertain whenever an `@` occurs anywhere on the rest of the line after its match.
 
 The declaration is the first of two layers, both implemented in `src/zeppelin/redaction.py` and applied by every renderer through `public_metadata(finding)` and `public_description(finding)`:
 
@@ -354,7 +355,7 @@ Connection strings (URI format and ODBC/ADO.NET key-value format) produce two in
 1. **SECRET finding** — the embedded password (e.g., `rule_id: connection-string`, category SECRET, severity CRITICAL).
 2. **INFRASTRUCTURE finding** — the host, when the host is classified as private (RFC 1918), internal (known organizational suffix), or public (routable). Private/internal hosts emit at 0.85–0.90 confidence; public hosts emit at 0.70 (REVIEW). Localhost, documentation IP ranges, and well-known DNS resolvers do not produce an INFRASTRUCTURE finding.
 
-Neither finding stores the connection string in `metadata`. The INFRASTRUCTURE finding keeps a credential-free pointer to its origin — `source_url` is `scheme://host[:port]`, rebuilt from the parsed components (no userinfo, path or query), and `source_connection_string` is `Server=<host>` — and the SECRET finding keeps `scheme`, `hostname` and `host_class`. All of that except `scheme` is kept only when the host is certain: for a URL whose password contains an unencoded `/`, `?` or `#` (so that an `@` follows the authority), or an ODBC server value that is not a plain host, nothing derived from the host is stored.
+Neither finding stores the connection string in `metadata`. The INFRASTRUCTURE finding keeps a credential-free pointer to its origin — `source_url` is `scheme://host[:port]`, rebuilt from the parsed components (no userinfo, path or query), and `source_connection_string` is `Server=<host>` — and the SECRET finding keeps `scheme`, `hostname` and `host_class`. All of that except `scheme` is kept only when the host is certain. It is not when an `@` occurs anywhere after the URL's authority — inside the match or on the rest of its line — which is what a password containing `/`, `?`, `#`, a quote or a blank leaves behind; nor for an IPv6 host without brackets, nor for an ODBC server value that is not a plain host. Then nothing derived from the host is stored.
 
 Both findings are emitted at the same line number and can be allow-listed independently. This is intentional: a password might be a placeholder (`${DB_PASSWORD}`) while the host is still a real internal address worth flagging — or vice versa. In gitleaks, this pattern is architecturally impossible because gitleaks operates on the whole match and produces a single finding.
 

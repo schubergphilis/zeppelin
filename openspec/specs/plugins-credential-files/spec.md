@@ -149,20 +149,20 @@ The registry hostname produces an INFRASTRUCTURE finding with confidence from th
 
 #### Scenario: registry key written with credentials
 
-- GIVEN a .docker/config.json whose `auths` key is "deploy:Zq8RegistrySynthPw3x@registry.corp.exampleco.internal"
+- GIVEN a .docker/config.json whose `auths` key is "deploy:Zq8SyntheticPw3x@registry.corp.exampleco.internal"
 - WHEN the plugin scans the file
 - THEN the docker-auth-password finding's metadata is {"registry": "registry.corp.exampleco.internal", "format": "docker-config"}
 
 #### Scenario: registry key with a token in its path or query
 
-- GIVEN `auths` keys "https://registry.corp.exampleco.internal:5000/v2/Zq8TokenSynthPw3x/" and "registry.corp.exampleco.internal/?token=Zq8TokenSynthPw3x"
+- GIVEN `auths` keys "https://registry.corp.exampleco.internal:5000/v2/Zq8SyntheticPw3x/" and "registry.corp.exampleco.internal/?token=Zq8SyntheticPw3x"
 - WHEN the plugin scans the file
 - THEN `registry` is "registry.corp.exampleco.internal:5000" and "registry.corp.exampleco.internal" respectively
-- AND "Zq8TokenSynthPw3x" does not occur in any metadata value
+- AND "Zq8SyntheticPw3x" does not occur in any metadata value
 
 #### Scenario: registry key whose host is not certain
 
-- GIVEN an `auths` key "deploy:Zq8Head/Tail9@registry.corp.exampleco.internal"
+- GIVEN an `auths` key "deploy:Zq8Synthetic/Pw3x@registry.corp.exampleco.internal"
 - WHEN the plugin scans the file
 - THEN the docker-auth-password finding is still produced, and its metadata is {"format": "docker-config"}
 

@@ -211,7 +211,7 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 #### Scenario: no format prints the credential
 
-- GIVEN a repository with credentialed connection URLs (passwords containing `@`, `:`, `/` and percent-encoding, a password in the query string, URLs inside JSON and YAML values), an ODBC connection string, a `.pgpass` file and a Docker `config.json`
+- GIVEN a repository with credentialed connection URLs (passwords containing `@`, `:`, `/`, `#`, `?`, brackets, percent-encoding, and `@` followed by a quote, a backtick, `<`, `>` or a space; a password in the query string; an IPv6 host without brackets; URLs inside JSON and YAML values), ODBC connection strings, a `.pgpass` file and a Docker `config.json` whose registry keys carry credentials
 - WHEN the user runs `zeppelin scan` with each of `--format json` (flat, `--group-by rule`, `--group-by category`, `--show-suppressed`), `--format sarif`, `--format result-json`, the plain output and the rich output, each with `--summary-json-out`
 - THEN none of the passwords, nor any fragment of one on either side of a reserved character, occurs in stdout, in stderr, or in the summary file
 

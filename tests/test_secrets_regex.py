@@ -2412,6 +2412,123 @@ class TestConnectionStringMetadataCarriesNoCredential:
         for needle in ("headsynth", "brktail", "svc_app"):
             assert needle not in text
 
+    @pytest.mark.parametrize(
+        "stopper",
+        ["'", '"', "`", "<", ">", " ", "\t"],
+        ids=["apostrophe", "quote", "backtick", "lt", "gt", "space", "tab"],
+    )
+    def test_password_cut_off_by_the_pattern_stores_nothing_derived_from_the_host(self, stopper):
+        """The pattern stops at a quote, backtick, "<", ">" or blank.
+
+        A password containing "@" and then one of those leaves a truncated URL
+        that looks complete and unambiguous; its "host" is a piece of the
+        password. The rest of the line still holds the "@" that ends the real
+        userinfo, and that is what makes the host uncertain.
+        """
+        url = f"postgres://svc_app:Zq8CutHeadSynth@CutMidSynth{stopper}CutTailSynth7x@{_HOST}:5432/app"
+        findings = _scan_text(f"DATABASE_URL={url}\n", enabled_detectors=["connection-string"])
+
+        assert "connection-string" in _rule_ids(findings)
+        for f in findings:
+            assert f.metadata == {"scheme": "postgres"}
+
+    @pytest.mark.parametrize(
+        "stopper",
+        ["'", '"', "`", "<", ">", " "],
+        ids=["apostrophe", "quote", "backtick", "lt", "gt", "space"],
+    )
+    def test_host_shaped_fragment_before_the_cut_is_not_stored(self, stopper):
+        fragment = "cutmidsynth.corp.exampleco.internal:5432"
+        url = f"postgres://svc_app:Zq8CutHeadSynth@{fragment}{stopper}CutTailSynth7x@{_HOST}/app"
+        findings = _scan_text(f"DATABASE_URL={url}\n", enabled_detectors=["connection-string"])
+        assert findings
+        for f in findings:
+            assert f.metadata == {"scheme": "postgres"}
+
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "  # owner: jan.devries@exampleco.example",
+            " replica=postgres://svc_ro:Zq8ReplicaSynthPw3x@db-02.corp.exampleco.internal/app",
+            "' + '@'",
+        ],
+        ids=["email-in-comment", "second-url", "at-sign-literal"],
+    )
+    def test_any_at_sign_later_on_the_line_withholds_host_metadata_only(self, suffix):
+        """Deliberately conservative: the rule does not ask why the "@" is there.
+
+        Detection must not notice: same findings, matches and confidences as
+        for the line without the suffix.
+        """
+        url = f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app"
+        plain = _scan_text(f"DATABASE_URL={url}\n", enabled_detectors=["connection-string"])
+        with_at = _scan_text(
+            f"DATABASE_URL={url}{suffix}\n", enabled_detectors=["connection-string"]
+        )
+
+        def first_url(findings):
+            return sorted(
+                (f.rule_id, f.match, f.confidence, f.line_number)
+                for f in findings
+                if "Replica" not in f.match and f.match in (url, _HOST)
+            )
+
+        assert first_url(with_at) == first_url(plain)
+        assert len(first_url(plain)) == 2  # the SECRET and its INFRASTRUCTURE sibling
+        (secret,) = [f for f in with_at if f.match == url]
+        assert secret.metadata == {"scheme": "postgres"}
+        (plain_secret,) = [f for f in plain if f.match == url]
+        assert plain_secret.metadata["hostname"] == _HOST
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    def test_at_sign_on_another_line_does_not_matter(self, newline):
+        url = f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app"
+        text = newline.join(
+            [
+                "OWNER=jan.devries@exampleco.example",
+                f"DATABASE_URL={url}",
+                "CC=ops@exampleco.example",
+                "",
+            ]
+        )
+        findings = _scan_text(text, enabled_detectors=["connection-string"])
+        (secret,) = [f for f in findings if f.rule_id == "connection-string"]
+        assert secret.metadata == {
+            "scheme": "postgres",
+            "hostname": _HOST,
+            "host_class": "internal",
+        }
+
+    @pytest.mark.parametrize(
+        "authority",
+        ["fd00:10::5", "2001:db8::10:5432"],
+        ids=["bare-ipv6", "bare-ipv6-port-like"],
+    )
+    def test_unbracketed_ipv6_host_is_not_stored(self, authority):
+        """A URL parser returns only the first group ("fd00") as the host.
+
+        A wrong host on a credential finding is worse than none: what is
+        stored is what the host check approved, and it approves no IPv6
+        literal without brackets.
+        """
+        findings = _scan_text(
+            f"URL=postgres://svc_app:Zq8PlainSynthPw3x@{authority}/app\n",
+            enabled_detectors=["connection-string"],
+        )
+        assert "connection-string" in _rule_ids(findings)
+        for f in findings:
+            assert f.metadata == {"scheme": "postgres"}
+
+    def test_stored_host_is_lowercase_and_port_is_normalised(self):
+        findings = _scan_text(
+            f"URL=postgres://svc_app:Zq8PlainSynthPw3x@{_HOST.upper()}:05432/app\n",
+            enabled_detectors=["connection-string"],
+        )
+        (secret,) = [f for f in findings if f.rule_id == "connection-string"]
+        (host,) = [f for f in findings if f.rule_id == "connection-string-host"]
+        assert secret.metadata["hostname"] == _HOST
+        assert host.metadata["source_url"] == f"postgres://{_HOST}:5432"
+
     def test_at_sign_in_path_alone_drops_host_metadata_but_not_the_findings(self):
         """The same rule applied to a harmless URL: nothing is misreported.
 

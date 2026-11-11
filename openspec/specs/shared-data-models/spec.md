@@ -193,7 +193,7 @@ The projection exists because a value derived from the raw match — the connect
 
 The scrub is a safety net with known limits, not a secret detector. Under a declared key, and in the description, the following ARE printed: a credential that is neither the finding's own match nor in a URL credential position (another secret, a `key=value` pair, a scheme-less `user:password@host`, a token in a URL path); a transformed copy of the match (different letter case, percent- or base64-encoded, split across values); a URL whose password contains whitespace or a quote; and the keys of a mapping stored as a value. The first line of defence is therefore that a plugin stores no scanned text under a declared key without first reducing it to something that cannot contain a credential (see `shared-plugin-system` / `plugin-public-metadata-keys`), which is why the set of declared keys is small and reviewed.
 
-The system SHALL provide two helpers for that reduction. `is_plain_host(text)` SHALL be true only for a bare host name (letters, digits, `_`, `-`, `.`) or an IP literal. `credential_free_host(location)` SHALL reduce a URL, or a scheme-less `[user[:password]@]host[:port][/path]` string, to `host[:port]`, taking the host after the last `@` of the authority, and SHALL return nothing when the host is not certain: when an `@` follows the authority (in the path, query or fragment), when the host is not a plain host, or when the port is not a number.
+The system SHALL provide two helpers for that reduction. `is_plain_host(text)` SHALL be true only for a bare host name (letters, digits, `_`, `-`, `.`) or an IP literal. `credential_free_host(location)` SHALL reduce a URL, or a scheme-less `[user[:password]@]host[:port][/path]` string, to `host[:port]`, taking the host after the last `@` of the authority, and SHALL return nothing when the host is not certain: when an `@` follows the authority (in the path, query or fragment), when the host is not a plain host or a bracketed IPv6 literal (an IPv6 literal without brackets cannot be told from `host:port`; a zone id is free text), or when the port is not a number between 0 and 65535. It SHALL be the single source of truth for the host a caller stores: the caller keeps the host and port it returns, not another parser's reading of the same string. It sees only the string it is given; a caller that cut that string out of a larger text SHALL also make sure the cut did not fall inside the userinfo (`plugins-secrets-regex` / `connection-string-metadata`).
 
 #### Scenario: undeclared key is withheld
 
@@ -222,9 +222,16 @@ The system SHALL provide two helpers for that reduction. `is_plain_host(text)` S
 
 #### Scenario: host cannot be determined from an ambiguous location
 
-- GIVEN the location "postgres://svc_app:Zq8Head@MidSynthFragment#Tail9@db-01.corp.exampleco.internal:5432/app"
+- GIVEN the location "postgres://svc_app:Zq8Synthetic@MidSynthFragment#Pw3x@db-01.corp.exampleco.internal:5432/app"
 - WHEN it is reduced with credential_free_host
 - THEN the result is nothing (not "midsynthfragment", which is a piece of the password)
+
+#### Scenario: IPv6 literal without brackets is not a certain host
+
+- GIVEN the location "postgres://svc_app:Zq8SyntheticPw3x@fd00:10::5/app"
+- WHEN it is reduced with credential_free_host
+- THEN the result is nothing
+- AND for "postgres://svc_app:Zq8SyntheticPw3x@[fd00:10::5]:5432/app" the result is "[fd00:10::5]:5432"
 
 #### Scenario: scheme-less location with credentials is reduced to its host
 
@@ -240,15 +247,15 @@ The system SHALL provide two helpers for that reduction. `is_plain_host(text)` S
 
 #### Scenario: credentialed URL under a declared key is scrubbed
 
-- GIVEN an INFRASTRUCTURE finding with match "db-01.corp.exampleco.internal" and a declared key holding "postgres://svc_app:Zq8SyntheticPw3x@db-02.corp.exampleco.internal/app?sslmode=require"
+- GIVEN an INFRASTRUCTURE finding with match "registry.corp.exampleco.internal" and a declared key holding "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/app?sslmode=require"
 - WHEN the metadata projection is built
-- THEN the value is "postgres://***@db-02.corp.exampleco.internal/app?***"
+- THEN the value is "postgres://***@db-01.corp.exampleco.internal/app?***"
 
 #### Scenario: password containing reserved characters leaves no fragment
 
-- GIVEN a declared key holding "mongodb://svc_app:Zq8Synth@etic/Pw3x@mongo-01.corp.exampleco.internal:27017/app"
+- GIVEN a declared key holding "mongodb://svc_app:Zq8Synthetic@MidSynthFragment/Pw3x@db-01.corp.exampleco.internal:27017/app"
 - WHEN the metadata projection is built
-- THEN the value is "mongodb://***@mongo-01.corp.exampleco.internal:27017/app"
+- THEN the value is "mongodb://***@db-01.corp.exampleco.internal:27017/app"
 
 #### Scenario: pipeline keys are public for every plugin
 

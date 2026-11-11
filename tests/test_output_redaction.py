@@ -59,6 +59,14 @@ PW_AT_QM = "Zq8QmHeadSynth@QmMidSynth?QmTailSynth7x"
 PW_AT_SLASH_HOSTLIKE = "Zq8HlkHeadSynth@hlkmidsynth.corp.exampleco.internal/HlkTailSynth7x"
 PW_BRACKET_OPEN = "Zq8BrkHeadSynth[BrkTailSynth7x"
 PW_BRACKET_CLOSE = "Zq8BrcHeadSynth]BrcTailSynth7x"
+# "@" followed by a character the URL pattern stops at: the match is cut off
+# inside the password and the truncated URL looks complete. One per character.
+CUT_CHARS = {"Apos": "'", "Quote": '"', "Tick": "`", "Lt": "<", "Gt": ">", "Space": " "}
+PW_CUT = {
+    name: f"Zq8Cut{name}HeadSynth@Cut{name}MidSynth{char}Cut{name}TailSynth7x"
+    for name, char in CUT_CHARS.items()
+}
+PW_BARE_V6 = "Zq8BareV6SynthPw3x"
 # Oracle easy-connect: credentials inside the ODBC server value.
 PW_EZ = "Zq8EzHeadSynth7x"
 PW_EZ_PASSWORD = "Zq8EzPwSynth7x"
@@ -143,9 +151,11 @@ NEEDLES = [
     "Docker2SynthPw3x",
     "Docker3SynthPw3x",
     _docker_auth(1)[4:],
+    "BareV6SynthPw3x",
+    *(f"Cut{name}{part}Synth" for name in CUT_CHARS for part in ("Head", "Mid", "Tail")),
 ]
 
-PERSON_NEEDLES = ["Mueller", "de Vries"]
+PERSON_NEEDLES = ["Mueller", "de Vries", "Pieter"]
 
 
 def _write_repo(root: Path) -> None:
@@ -171,6 +181,13 @@ def _write_repo(root: Path) -> None:
                 f"BRC_URL=postgres://svc_app:{PW_BRACKET_CLOSE}@db-09.{host}:5432/app",
                 f"SESSION_JWT={JWT_PLAIN}",
                 f"LEGACY_JWT={JWT_ODD_HEADER}",
+                # Lines 17-22: one per character the URL pattern stops at.
+                *(
+                    f"CUT_{name.upper()}_URL=postgres://svc_app:{pw}@db-11.{host}:5432/app"
+                    for name, pw in PW_CUT.items()
+                ),
+                # Line 23: an IPv6 host without brackets.
+                f"V6_URL=postgres://svc_app:{PW_BARE_V6}@fd00:10::5/app",
                 "",
             ]
         )
@@ -227,6 +244,14 @@ def _write_repo(root: Path) -> None:
     (root / "notes.txt").write_text(
         "Meeting notes\n\n"
         "The contract was signed by Klaus Mueller and reviewed by Jan de Vries on Monday.\n"
+        "Contact: Pieter Bakker for the rollout.\n"
+    )
+    # A false-positive hint, so that name takes presidio's hint-penalty branch
+    # and the metadata keys written there show up in the output. (The hint
+    # word itself is configuration and is logged at -v, so the needle for
+    # this person is the first name.)
+    (root / ".zeppelin.toml").write_text(
+        '[plugins.presidio_pii]\nfalse_positive_hints = ["bakker"]\n'
     )
     (root / "config" / "contact.json").write_text(
         json.dumps(
@@ -401,7 +426,8 @@ class TestCredentialedUrlsNeverReachOutput:
         """
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
         findings = json.loads(result.stdout)["findings"]
-        ambiguous_lines = {10, 11, 12}  # HASH_URL, QM_URL, HLK_URL in .env
+        # HASH_URL, QM_URL, HLK_URL; the six CUT_*_URL lines; the bare IPv6 one.
+        ambiguous_lines = {10, 11, 12, *range(17, 23), 23}
         hits = [
             f
             for f in findings
@@ -412,6 +438,7 @@ class TestCredentialedUrlsNeverReachOutput:
         assert {f["line_number"] for f in hits} == ambiguous_lines
         for f in hits:
             assert not {"hostname", "host_class", "source_url"} & set(f["metadata"]), f
+            assert f["metadata"]["scheme"] == "postgres"
 
     def test_odbc_server_value_with_credentials_keeps_no_host_metadata(self, repo, tmp_path):
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
@@ -448,28 +475,14 @@ class TestEveryEmittedKeyIsDeclared:
     silently: the context just disappears from reports. This makes it loud.
     """
 
-    # Keys that must show up in the fixture's output — so the check below is
-    # not vacuous for a plugin whose findings quietly stopped appearing.
-    EXPECTED: ClassVar[dict[str, set[str]]] = {
-        "secrets_regex": {
-            "alg",
-            "claim_count",
-            "has_exp",
-            "has_iss",
-            "has_sub",
-            "host_class",
-            "hostname",
-            "scheme",
-            "source_connection_string",
-            "source_url",
-            "typ",
-        },
-        "credential_files": {"format", "host", "host_class", "registry", "registry_key"},
-        "presidio_pii": {"entity_type", "presidio_score", "recognizer"},
-        "structured_pii": {"co_occurrence_applied", "pii_dataset"},
-    }
+    def test_emitted_keys_equal_declared_keys_for_every_plugin(self, repo, tmp_path):
+        """Both directions, from the declarations themselves.
 
-    def test_no_builtin_key_is_withheld_and_every_plugin_is_exercised(self, repo, tmp_path):
+        - A key a plugin emits must be declared (or be a pipeline key).
+        - A key a plugin declares must be emitted by this fixture: a branch
+          the fixture does not reach is a branch where a new key would go
+          unnoticed, and a declared key nothing emits should not be declared.
+        """
         from zeppelin.redaction import PIPELINE_METADATA_KEYS
 
         # gitleaks is disabled so the result does not depend on the binary
@@ -479,19 +492,20 @@ class TestEveryEmittedKeyIsDeclared:
             repo, tmp_path, *FORMAT_ARGS["json-show-suppressed"], "--disable-plugin", "gitleaks"
         )
         payload = json.loads(result.stdout)
+        assert "[redacted" not in result.stdout
         seen: dict[str, set[str]] = {}
         for f in payload["findings"] + payload.get("suppressed", []):
             seen.setdefault(f["plugin"], set()).update(f["metadata"])
 
-        for plugin, keys in seen.items():
-            withheld = {k for k in keys if k.startswith("[redacted-key-")}
-            assert not withheld, f"{plugin} writes metadata keys it does not declare"
-            undeclared = keys - registry.public_metadata_keys(plugin) - PIPELINE_METADATA_KEYS
-            assert not undeclared, f"{plugin}: {undeclared}"
-
-        for plugin, expected in self.EXPECTED.items():
-            missing = expected - seen.get(plugin, set())
-            assert not missing, f"fixture no longer exercises {plugin} keys {missing}"
+        plugins = [name for name in registry.default_names if name != "gitleaks"]
+        assert len(plugins) >= 6
+        for plugin in plugins:
+            declared = registry.public_metadata_keys(plugin)
+            emitted = seen.get(plugin, set())
+            undeclared = emitted - declared - PIPELINE_METADATA_KEYS
+            assert not undeclared, f"{plugin} emits keys it does not declare: {undeclared}"
+            unexercised = declared - emitted
+            assert not unexercised, f"fixture never makes {plugin} emit {unexercised}"
 
     def test_gitleaks_keys_are_declared(self, tmp_path):
         """Unit-level, so it does not depend on the gitleaks binary."""
