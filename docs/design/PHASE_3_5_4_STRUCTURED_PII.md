@@ -487,7 +487,7 @@ orders_export.csv has: customer_name(PII), email(PII), phone(PII), shipping_addr
 | `src/zeppelin/format_parsers.py` | Remove keyword lists, import from `keywords.py`, add camelCase splitting to `normalize_header()` |
 | `src/zeppelin/context_adjustment.py` | Add `pii_dataset` flag propagation in `_handle_csv_file` |
 | `docs/design/ARCHITECTURE.md` | Document the keyword registry, structured_pii plugin, pii_dataset flag |
-| Sample dataset's expected-findings documentation | Update expected findings for CSV files |
+| Sample corpus documentation and expectation (`tests/corpus/README.md`, `tests/corpus/expected-findings.tsv`) | Update expected findings for CSV files |
 
 ### Unchanged files
 
@@ -607,11 +607,11 @@ Add PII-column counting and flag propagation to `_handle_csv_file` in `context_a
 
 ### Step 7: Documentation (quality agent, parallel with Steps 4-6)
 
-Update ARCHITECTURE.md and the sample dataset's own expected-findings documentation.
+Update ARCHITECTURE.md and the sample corpus documentation (`tests/corpus/README.md`).
 
 ### Step 8: Integration testing and sample data validation
 
-Run `zeppelin scan ../sample-datasets/synthetic-sensitive-data/ --no-cache` and validate output against the sample dataset's updated expected-findings documentation. Confirm:
+Run `pytest tests/test_corpus_regression.py --update-corpus-expectation` and validate the resulting diff of `tests/corpus/expected-findings.tsv` against the updated corpus documentation in `tests/corpus/README.md`. Confirm:
 - Name findings appear for okta_users_export.csv and orders_export.csv
 - Email/phone findings are NOT duplicated
 - pii_dataset flag appears on all findings in PII-heavy CSV files

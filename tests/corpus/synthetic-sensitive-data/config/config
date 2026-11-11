@@ -1,0 +1,7 @@
+[default]
+region = eu-west-1
+output = json
+
+[profile production]
+region = eu-central-1
+endpoint_url = https://api.prod.sampledatasettest-exampleco.nl

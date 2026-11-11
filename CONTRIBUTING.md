@@ -37,6 +37,17 @@ pytest tests/test_gitleaks_plugin.py       # run the tests for what you touched
 
 Use the ruff version pinned in `.github/workflows/code-ci.yml`. The full test suite is heavy because it loads spaCy and runs gitleaks, and it can exhaust memory on a small machine. Run targeted tests locally and let CI run the full suite on your pull request.
 
+### The sample corpus
+
+`tests/corpus/synthetic-sensitive-data/` is a synthetic codebase full of fake secrets, PII and infrastructure details. A regression test scans it and compares every finding with the committed expectation `tests/corpus/expected-findings.tsv`, so a change in detection is visible in your pull request as a diff of that file:
+
+```bash
+pytest tests/test_corpus_regression.py                               # after any change that can affect detection
+pytest tests/test_corpus_regression.py --update-corpus-expectation   # the change is intended: regenerate, then review the diff
+```
+
+The expectation is tied to the gitleaks and spaCy model versions pinned in `.github/actions/scan/action.yml`. Without those two detectors installed the test is skipped on your machine (CI always runs it, and fails there if a detector is missing), and the expectation cannot be regenerated with other versions. [tests/corpus/README.md](tests/corpus/README.md) describes the corpus, the expectation format, and the rules for changing either.
+
 ## Pull requests
 
 - Work on a branch named `<type>/<short-description>`, for example `feat/iban-detector` or `fix/config-validation`. Do not commit to `main`.
@@ -45,6 +56,7 @@ Use the ruff version pinned in `.github/workflows/code-ci.yml`. The full test su
 - New behaviour goes through an OpenSpec change under `openspec/` (proposal, design, tasks, implementation). Bug fixes need no change, but must update the relevant spec in `openspec/specs/` if they alter specified behaviour. Specs use a flat layout: `openspec/specs/<capability>/spec.md`.
 - Update the docs when user-visible behaviour changes: `docs/QUICKSTART.md`, `docs/USERMANUAL.md`, and `docs/design/ARCHITECTURE.md` as relevant.
 - Bump the plugin `version` whenever its detection logic changes: new rules, changed validation, changed confidence. The scan cache keys on it, and stale cached findings would otherwise be replayed.
+- When a change moves what the sample corpus scan reports, commit the regenerated `tests/corpus/expected-findings.tsv` with it and explain the moved findings in the pull request. Do not edit that file by hand or change corpus content to make a test pass.
 - Use synthetic data only in code, tests, fixtures, docs, and specs. Never commit a real secret, real personal data, or a real customer or company name. The repository's placeholders are Exampleco, Fictitious Holdings, Acme, and `example-org/<repo>`.
 - Do not reference issue or PR numbers in docs or specs.
 

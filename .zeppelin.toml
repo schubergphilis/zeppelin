@@ -1,0 +1,9 @@
+# Zeppelin configuration for scanning this repository itself.
+#
+# tests/corpus/ holds the sample corpus: a synthetic codebase made entirely of
+# fake secrets, PII and infrastructure details, with its description and the
+# expected findings. It exists to be detected, by tests/test_corpus_regression.py,
+# which scans a copy of it outside this repository. As part of this repository
+# it would turn every scan RED, so it is excluded here, and only here: keep
+# this list to that one directory so the rest of the repository stays scanned.
+exclude_paths = ["tests/corpus/**"]

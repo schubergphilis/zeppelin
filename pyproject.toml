@@ -53,6 +53,9 @@ packages = ["src/zeppelin"]
 target-version = "py313"
 src = ["src", "tests"]
 line-length = 99
+# The sample corpus is fixture data that happens to contain source files. Its
+# bytes are test input, so it is neither linted nor reformatted.
+extend-exclude = ["tests/corpus"]
 
 [tool.ruff.lint]
 select = [

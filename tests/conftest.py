@@ -64,3 +64,31 @@ def _stub_gitleaks_when_absent(request, monkeypatch):
     from zeppelin.plugins.gitleaks import GitleaksPlugin
 
     monkeypatch.setattr(GitleaksPlugin, "scan", lambda self, context: [])
+
+
+# The sample corpus is fixture data: a synthetic codebase that happens to
+# contain Python files. Nothing in it may ever be collected or imported, not
+# even a file that a future corpus addition names like a test module. The
+# second pattern covers everything below the directory, so the corpus stays
+# ignored when `tests/corpus` itself is passed on the command line (pytest
+# never ignores a path that was named explicitly, only what lies beneath it).
+collect_ignore_glob = ["corpus", "corpus/*"]
+
+
+def pytest_addoption(parser):
+    """Register the switch that regenerates the corpus expectation.
+
+    See ``tests/test_corpus_regression.py``. It is an explicit command-line
+    option, not an environment variable, so it cannot leak into a run through
+    a shell profile or a workflow ``env:`` block; the test additionally refuses
+    it in CI.
+    """
+    parser.addoption(
+        "--update-corpus-expectation",
+        action="store_true",
+        default=False,
+        help=(
+            "Rewrite tests/corpus/expected-findings.tsv from a fresh scan of the "
+            "sample corpus instead of comparing against it. Refused in CI."
+        ),
+    )
