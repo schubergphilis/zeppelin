@@ -26,6 +26,7 @@ import tomllib
 from pathlib import Path
 
 from zeppelin.models import AllowSource, Finding
+from zeppelin.pathutil import escape_undecodable
 
 logger = logging.getLogger(__name__)
 
@@ -134,17 +135,21 @@ def entry_covers(entry: dict, finding: Finding, allow_dir: Path | None = None) -
     if entry.get("rule_id", "") != finding.rule_id:
         return False
 
+    # An allow file is UTF-8 TOML, so an entry can only name a file (or a
+    # match) whose name is not valid UTF-8 by its printable spelling — the
+    # one every report shows. For any other name the spelling is the name.
     match = entry.get("match", "")
-    if match and match != finding.match:
+    if match and match != escape_undecodable(finding.match):
         return False
 
     entry_path = entry.get("path", "")
     if entry_path:
+        file_path = finding.display_path
         if entry_path.endswith("/"):
             # Directory scope: the finding must live under this directory.
-            if not finding.file_path.startswith(entry_path):
+            if not file_path.startswith(entry_path):
                 return False
-        elif finding.file_path != entry_path:
+        elif file_path != entry_path:
             # File scope: the finding must be in this exact file.
             return False
 

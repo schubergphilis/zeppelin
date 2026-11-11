@@ -50,6 +50,7 @@ from zeppelin.models import (
     format_plugin_errors,
     format_skipped_plugins,
 )
+from zeppelin.pathutil import escape_undecodable
 from zeppelin.plugins.base import discover_plugins, registry
 from zeppelin.result_json import build_result_json, write_result_json
 from zeppelin.scanner import (
@@ -725,7 +726,7 @@ def _output_rich(
             row = [
                 f"[{cat_style}]{finding.category.value.upper()}[/]",
                 f"{finding.rule_id}{flags}",
-                f"{finding.file_path}:{finding.line_number or '?'}",
+                f"{finding.display_path}:{finding.line_number or '?'}",
                 trust_label,
                 f"{finding.confidence:.0%}",
                 f"{finding.redacted_match()} (len={len(finding.match)})",
@@ -742,7 +743,7 @@ def _output_rich(
         for finding in result.suppressed:
             console.print(
                 f"    [dim]{finding.category.value.upper()} {finding.rule_id} "
-                f"({finding.confidence:.0%}) in {finding.file_path}[/]"
+                f"({finding.confidence:.0%}) in {finding.display_path}[/]"
             )
 
     # Summary at the bottom — last thing the user sees
@@ -804,7 +805,7 @@ def _output_plain(
             flags += " [pii-dataset]"
         line = (
             f"  {finding.category.value.upper()} {finding.rule_id}{flags} "
-            f"{finding.file_path}:{finding.line_number or '?'} "
+            f"{finding.display_path}:{finding.line_number or '?'} "
             f"{trust_label} ({finding.confidence:.0%}) {finding.redacted_match()} "
             f"(len={len(finding.match)})"
         )
@@ -816,7 +817,7 @@ def _output_plain(
         for finding in result.suppressed:
             print(
                 f"  [suppressed] {finding.category.value.upper()} {finding.rule_id} "
-                f"{finding.file_path}:{finding.line_number or '?'} ({finding.confidence:.0%})"
+                f"{finding.display_path}:{finding.line_number or '?'} ({finding.confidence:.0%})"
             )
 
     # Summary at the bottom
@@ -1047,7 +1048,9 @@ def _output_sarif(result: ScanResult) -> None:
 
     sarif_results = []
     for f in result.findings:
-        uri = f.file_path.replace("\\", "/") if f.file_path else ""
+        # Backslashes become "/" on the operating-system name first, so the
+        # "\xNN" escapes of a name that is not valid UTF-8 survive intact.
+        uri = escape_undecodable(f.file_path.replace("\\", "/")) if f.file_path else ""
         location = {
             "physicalLocation": {
                 "artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"},
@@ -1174,7 +1177,12 @@ def baseline(
 
     allow_file = path.resolve() / ".zeppelin-allow"
     existing = _baseline_existing_entries(allow_file)
-    new_entries = [f for f in candidates if (f.rule_id, f.match) not in existing]
+    # Entries hold the printable spelling (the allow file is UTF-8 TOML), so
+    # compare with that: a match carrying a file name that is not valid UTF-8
+    # is otherwise never recognised as already covered.
+    new_entries = [
+        f for f in candidates if (f.rule_id, escape_undecodable(f.match)) not in existing
+    ]
     already_covered = len(candidates) - len(new_entries)
 
     if not new_entries:
@@ -1189,7 +1197,7 @@ def baseline(
         if already_covered:
             print(f"  ({already_covered} already covered, skipped)")
         for f in new_entries:
-            loc = f"{f.file_path}:{f.line_number or '?'}"
+            loc = f"{f.display_path}:{f.line_number or '?'}"
             print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
         sys.exit(0)
 
@@ -1199,7 +1207,7 @@ def baseline(
     if already_covered:
         print(f"  ({already_covered} already covered, skipped)")
     for f in new_entries:
-        loc = f"{f.file_path}:{f.line_number or '?'}"
+        loc = f"{f.display_path}:{f.line_number or '?'}"
         print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
 
     below = result.counts["suppressed"]
@@ -1892,7 +1900,7 @@ def _baseline_append_entries(allow_file: Path, findings: list[Finding], reason: 
         for finding in findings:
             f.write("\n[[allow]]\n")
             f.write(f"rule_id = {_toml_str(finding.rule_id)}\n")
-            f.write(f"match = {_toml_str(finding.match)}\n")
+            f.write(f"match = {_toml_str(escape_undecodable(finding.match))}\n")
             f.write(f"reason = {_toml_str(reason)}\n")
 
 
@@ -1910,7 +1918,7 @@ def _finding_to_dict(finding: Finding) -> dict:
         "severity": finding.severity.value,
         "confidence": finding.confidence,
         "trust_level": finding.trust_level.value if finding.trust_level else None,
-        "file_path": finding.file_path,
+        "file_path": finding.display_path,
         "line_number": finding.line_number,
         "commit": finding.commit,
         "match_redacted": finding.redacted_match(),

@@ -1,0 +1,531 @@
+"""File names that are not valid UTF-8, and other hostile file names.
+
+On POSIX a file name is a byte string. Python hands Zeppelin a name whose
+bytes are not valid UTF-8 as a ``str`` with surrogate escapes (``\\xfc`` on
+disk becomes ``"\\udcfc"``), and that string cannot be encoded as UTF-8. One
+such file used to crash the whole scan.
+
+The rule under test: the internal ``Finding.file_path`` stays the lossless
+operating-system name (so the file can be reopened and cached), while every
+report, allow-list comparison and written allow entry uses one escaped,
+valid-UTF-8 spelling in which each undecodable byte reads ``\\xNN``. A name
+that is already valid UTF-8 is never altered, so finding ids and allow
+entries for ordinary files do not change.
+
+The CLI tests run the real entry point in a subprocess so that stdout is a
+real byte stream: an in-process runner would hide encoding failures behind
+its own error handling.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+import zeppelin
+from zeppelin.allowlist import entry_covers
+from zeppelin.cache import ScanCache
+from zeppelin.models import Category, Finding, ScanContext, Severity
+from zeppelin.pathutil import escape_undecodable
+
+_SRC = Path(zeppelin.__file__).resolve().parents[1]
+
+KEYSTORE_BYTES = b"schl\xfcssel.jks"  # Latin-1 "u-umlaut": not valid UTF-8
+KEYSTORE_RAW = os.fsdecode(KEYSTORE_BYTES)  # "schl\udcfcssel.jks"
+KEYSTORE_SHOWN = "schl\\xfcssel.jks"  # what every report must print
+
+_PLAIN_CONFIG = '[plugins]\nenabled = ["secrets_regex"]\n'
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _require_bytes_names() -> None:
+    if os.name == "nt" or sys.getfilesystemencoding().lower().replace("-", "") != "utf8":
+        pytest.skip("needs a POSIX file system whose file-name encoding is UTF-8")
+
+
+def _make_file(directory: Path, name: bytes, content: bytes = b"\x00\x01binary") -> None:
+    """Create *directory*/*name* from a raw byte name, or skip if refused."""
+    _require_bytes_names()
+    target = os.path.join(os.fsencode(directory), name)
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError as exc:
+        pytest.skip(f"the file system refuses the file name {name!r}: {exc}")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(content)
+
+
+def _repo(tmp_path: Path, config: str = _PLAIN_CONFIG) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".zeppelin.toml").write_text(config, encoding="utf-8")
+    (repo / "readme.txt").write_text("Nothing sensitive here.\n", encoding="utf-8")
+    return repo
+
+
+def _zeppelin(*args: str, cwd: Path, xdg: Path) -> subprocess.CompletedProcess[bytes]:
+    """Run the real CLI entry point; the crash handler writes under *xdg*."""
+    env = os.environ.copy()
+    env["XDG_DATA_HOME"] = str(xdg)
+    env["COLUMNS"] = "250"  # keep the rich table from wrapping the file column
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(_SRC), env.get("PYTHONPATH")) if p)
+    return subprocess.run(
+        [sys.executable, "-c", "from zeppelin.cli import _cli_entry; _cli_entry()", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        timeout=600,
+        check=False,
+    )
+
+
+def _stdout(proc: subprocess.CompletedProcess[bytes], xdg: Path) -> str:
+    """Return stdout, asserting no crash and strictly valid UTF-8 output."""
+    crashes = xdg / "zeppelin" / "crashes"
+    assert not crashes.exists(), (
+        f"zeppelin crashed: {[p.read_text() for p in crashes.iterdir()]}\n"
+        f"{proc.stderr.decode('utf-8', 'replace')}"
+    )
+    text = proc.stdout.decode("utf-8")  # strict: raises on invalid UTF-8
+    assert "\\udc" not in text.lower(), "a lone-surrogate escape leaked into the output"
+    return text
+
+
+def _scan_json(repo: Path, xdg: Path, *extra: str) -> tuple[int, dict]:
+    proc = _zeppelin("scan", ".", "--format", "json", *extra, cwd=repo, xdg=xdg)
+    return proc.returncode, json.loads(_stdout(proc, xdg))
+
+
+def _finding(file_path: str, match: str = "example-match", rule_id: str = "rule") -> Finding:
+    return Finding(
+        rule_id=rule_id,
+        category=Category.SECRET,
+        severity=Severity.CRITICAL,
+        confidence=0.9,
+        file_path=file_path,
+        line_number=1,
+        match=match,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The representation itself
+# ---------------------------------------------------------------------------
+
+
+class TestEscapeUndecodable:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "config/settings.py",
+            "docs/caf\u00e9/notes.md",  # NFC, valid UTF-8
+            unicodedata.normalize("NFD", "caf\u00e9.jks"),  # NFD, valid UTF-8
+            "data\\export.csv",  # a literal backslash is kept as is
+            "already\\xfc-escaped.txt",  # literal text that looks like an escape
+            "replacement-\ufffd.txt",  # a literal U+FFFD character
+            "x" * 4096,
+        ],
+    )
+    def test_valid_names_are_returned_unchanged(self, name: str) -> None:
+        assert escape_undecodable(name) is name or escape_undecodable(name) == name
+
+    def test_each_undecodable_byte_reads_as_hex_escape(self) -> None:
+        assert escape_undecodable(KEYSTORE_RAW) == KEYSTORE_SHOWN
+        raw = os.fsdecode(b"dir\xe2\x82/a\xff\xfeb")  # truncated sequence, then two bytes
+        assert escape_undecodable(raw) == "dir\\xe2\\x82/a\\xff\\xfeb"
+
+    def test_lone_surrogate_from_another_source(self) -> None:
+        # Not a surrogate escape (those are U+DC80..U+DCFF): there is no
+        # original byte, so the code point itself is spelled out.
+        assert escape_undecodable("odd\ud800name") == "odd\\ud800name"
+        assert escape_undecodable("odd\udc7fname") == "odd\\udc7fname"
+
+    @pytest.mark.parametrize(
+        "raw", [KEYSTORE_RAW, "odd\ud800name", os.fsdecode(b"\xfc" * 251 + b".jks")]
+    )
+    def test_result_is_always_valid_utf8(self, raw: str) -> None:
+        escape_undecodable(raw).encode("utf-8")  # strict
+
+    def test_overlong_name_is_escaped_in_full(self) -> None:
+        raw = os.fsdecode(b"\xfc" * 251 + b".jks")
+        assert escape_undecodable(raw) == "\\xfc" * 251 + ".jks"
+
+
+class TestFindingId:
+    # Golden values computed with the implementation that predates undecodable
+    # name support: ids for valid names must never change, because users keep
+    # them in reports and tooling across runs.
+    @pytest.mark.parametrize(
+        ("file_path", "line", "commit", "match", "rule_id", "expected"),
+        [
+            (
+                "config/settings.py",
+                12,
+                None,
+                "example-value",
+                "generic-api-key",
+                "ffe6db8a5a05cfc5",
+            ),
+            (
+                "docs/caf\u00e9/notes.md",
+                3,
+                "abc123",
+                "example-match",
+                "person_name",
+                "6e2913217a00618c",
+            ),
+            ("data\\export.csv", None, None, "x", "email", "42b8dccccababf5b"),
+            (
+                unicodedata.normalize("NFD", "caf\u00e9.jks"),
+                None,
+                None,
+                unicodedata.normalize("NFD", "caf\u00e9.jks"),
+                "binary-keystore",
+                "9f98d2b5c32c9f4b",
+            ),
+        ],
+    )
+    def test_id_of_valid_names_is_unchanged(
+        self, file_path, line, commit, match, rule_id, expected
+    ) -> None:
+        finding = Finding(
+            rule_id=rule_id,
+            category=Category.PII,
+            severity=Severity.LOW,
+            confidence=0.5,
+            file_path=file_path,
+            line_number=line,
+            commit=commit,
+            match=match,
+        )
+        assert finding.id == expected
+
+    def test_id_of_undecodable_name_does_not_raise(self) -> None:
+        assert len(_finding(KEYSTORE_RAW).id) == 16
+        assert len(_finding("odd\ud800name").id) == 16
+
+    def test_id_does_not_collide_with_the_escaped_spelling(self) -> None:
+        # The id is lossless: the undecodable file and a file literally named
+        # with the escape text are two files with two ids.
+        assert _finding(KEYSTORE_RAW).id != _finding(KEYSTORE_SHOWN).id
+        assert _finding(os.fsdecode(b"a\xfc")).id != _finding(os.fsdecode(b"a\xfd")).id
+
+    def test_display_path(self) -> None:
+        assert _finding(KEYSTORE_RAW).display_path == KEYSTORE_SHOWN
+        assert _finding("src/app.py").display_path == "src/app.py"
+
+    def test_redacted_match_is_valid_utf8(self) -> None:
+        redacted = _finding(KEYSTORE_RAW, match="\udcfc" + "abcdefgh").redacted_match()
+        redacted.encode("utf-8")
+        assert redacted.startswith("\\xfc")
+
+
+class TestCacheFile:
+    def test_round_trip_keeps_the_os_name_and_writes_valid_utf8(self, tmp_path: Path) -> None:
+        cache = ScanCache()
+        cache.store(KEYSTORE_RAW, "secrets_regex", "h", "1", "c", [_finding(KEYSTORE_RAW)])
+        cache.store("caf\u00e9.txt", "secrets_regex", "h", "1", "c", [])
+        path = tmp_path / "cache.json"
+        cache.save(path)
+
+        text = path.read_bytes().decode("utf-8")  # strict
+        assert "caf\u00e9.txt" in text  # valid names are still written verbatim
+
+        loaded = ScanCache.load(path)
+        hit = loaded.lookup(KEYSTORE_RAW, "secrets_regex", "h", "1", "c")
+        assert hit is not None
+        assert hit[0].file_path == KEYSTORE_RAW
+        assert hit[0].id == _finding(KEYSTORE_RAW).id
+        assert loaded.lookup("caf\u00e9.txt", "secrets_regex", "h", "1", "c") == []
+
+
+class TestAllowEntryMatching:
+    def test_file_scope_uses_the_escaped_name(self) -> None:
+        finding = _finding(KEYSTORE_RAW)
+        assert entry_covers({"rule_id": "rule", "path": KEYSTORE_SHOWN}, finding)
+
+    def test_directory_scope_uses_the_escaped_name(self) -> None:
+        finding = _finding(os.fsdecode(b"d\xe9cor/app.env"))
+        assert entry_covers({"rule_id": "rule", "path": "d\\xe9cor/"}, finding)
+        assert not entry_covers({"rule_id": "rule", "path": "d\u00e9cor/"}, finding)
+
+    def test_match_uses_the_escaped_value(self) -> None:
+        finding = _finding(KEYSTORE_RAW, match=KEYSTORE_RAW)
+        assert entry_covers({"rule_id": "rule", "match": KEYSTORE_SHOWN}, finding)
+
+    def test_nfc_entry_does_not_cover_an_nfd_name(self) -> None:
+        # Names are compared exactly, never normalised: an NFD name is a
+        # different file from its NFC twin on Linux.
+        nfd = unicodedata.normalize("NFD", "caf\u00e9.env")
+        nfc = unicodedata.normalize("NFC", "caf\u00e9.env")
+        assert entry_covers({"rule_id": "rule", "path": nfd}, _finding(nfd))
+        assert not entry_covers({"rule_id": "rule", "path": nfc}, _finding(nfd))
+
+
+class TestGitleaksNameMapping:
+    """gitleaks (Go) writes each undecodable byte as U+FFFD in its report."""
+
+    def _filter(self, root: Path, reported: list[Finding], files: list[str]) -> list[Finding]:
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        context = ScanContext(root=root, files=[Path(f) for f in files])
+        return GitleaksPlugin()._filter_excluded(reported, context)
+
+    def test_lossy_name_is_mapped_back_to_the_file(self, tmp_path: Path) -> None:
+        raw = os.fsdecode(b"conf\xe9.env")
+        kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], [raw, "other.env"])
+        assert [f.file_path for f in kept] == [raw]
+
+    def test_out_of_scope_lossy_name_is_still_dropped(self, tmp_path: Path) -> None:
+        kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], ["other.env"])
+        assert kept == []
+
+    def test_ambiguous_name_is_attributed_by_content(self, tmp_path: Path) -> None:
+        _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
+        _make_file(tmp_path, b"conf\xe8.env", b"nothing here\n")
+        (tmp_path / "conf\ufffd.env").write_text("nothing either\n", encoding="utf-8")
+        files = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env"), "conf\ufffd.env"]
+        kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert [f.file_path for f in kept] == [os.fsdecode(b"conf\xe9.env")]
+
+    def test_ambiguous_name_without_evidence_is_reported_for_every_candidate(
+        self, tmp_path: Path
+    ) -> None:
+        # When in doubt, flag it: never drop the finding.
+        _make_file(tmp_path, b"conf\xe9.env", b"one\n")
+        _make_file(tmp_path, b"conf\xe8.env", b"two\n")
+        files = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env")]
+        kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert sorted(f.file_path for f in kept) == sorted(files)
+        assert len({f.id for f in kept}) == 2
+
+    def test_absolute_report_path_under_undecodable_root(self, tmp_path: Path) -> None:
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        _make_file(tmp_path, b"r\xe9po", b"")
+        os.remove(os.path.join(os.fsencode(tmp_path), b"r\xe9po"))
+        root = Path(os.fsdecode(os.path.join(os.fsencode(tmp_path), b"r\xe9po")))
+        root.mkdir()
+        (root / "app.env").write_text("token = example-match\n", encoding="utf-8")
+        lossy_root = str(root).replace("\udce9", "\ufffd")
+        item = {"File": f"{lossy_root}/app.env", "RuleID": "rule", "Secret": "example-match"}
+        finding = GitleaksPlugin()._convert(item, root)
+        assert finding is not None
+        kept = self._filter(root, [finding], ["app.env"])
+        assert [f.file_path for f in kept] == ["app.env"]
+
+
+class TestTuiAllowEntries:
+    def test_scope_options_offer_the_escaped_name(self) -> None:
+        from zeppelin.tui.dialogs import _compute_scope_options
+
+        raw = os.fsdecode(b"d\xe9cor/") + KEYSTORE_RAW
+        values = [value for value, _label in _compute_scope_options([raw])]
+        assert "d\\xe9cor/" + KEYSTORE_SHOWN in values
+        assert "d\\xe9cor/" in values
+        for value, label in _compute_scope_options([raw]):
+            label.encode("utf-8")
+            if value is not None:
+                value.encode("utf-8")
+
+    def test_written_entry_is_valid_toml_and_covers_the_finding(self, tmp_path: Path) -> None:
+        from zeppelin.tui.dialogs import append_allow_entry
+
+        finding = _finding(KEYSTORE_RAW, match=KEYSTORE_RAW, rule_id="binary-keystore")
+        allow = tmp_path / ".zeppelin-allow"
+        append_allow_entry(
+            allow, finding.rule_id, finding.match, "synthetic test", path=KEYSTORE_RAW
+        )
+        entries = tomllib.loads(allow.read_bytes().decode("utf-8"))["allow"]
+        assert entries[0]["path"] == KEYSTORE_SHOWN
+        assert entries[0]["match"] == KEYSTORE_SHOWN
+        assert entry_covers(entries[0], finding)
+
+
+def test_crash_report_survives_an_undecodable_name(tmp_path, monkeypatch) -> None:
+    from zeppelin.crash_handler import write_crash_file
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    report = write_crash_file(RuntimeError(f"cannot open {KEYSTORE_RAW}"), "test")
+    assert "schl\\udcfcssel.jks" in report.read_bytes().decode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Through the real CLI
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def keystore_repo(tmp_path: Path) -> Path:
+    repo = _repo(tmp_path)
+    _make_file(repo, KEYSTORE_BYTES)
+    return repo
+
+
+@pytest.fixture
+def xdg(tmp_path: Path) -> Path:
+    path = tmp_path / "xdg"
+    path.mkdir()
+    return path
+
+
+class TestScanCli:
+    def test_plain_output(self, keystore_repo: Path, xdg: Path) -> None:
+        proc = _zeppelin(
+            "scan", ".", "--non-interactive", "--no-cache", cwd=keystore_repo, xdg=xdg
+        )
+        out = _stdout(proc, xdg)
+        assert proc.returncode == 2, out
+        assert f"binary-keystore {KEYSTORE_SHOWN}:?" in out
+        assert "TLP: RED" in out
+
+    def test_rich_terminal_output(self, keystore_repo: Path, xdg: Path) -> None:
+        proc = _zeppelin("scan", ".", "--no-cache", cwd=keystore_repo, xdg=xdg)
+        out = _stdout(proc, xdg)
+        assert proc.returncode == 2, out
+        assert KEYSTORE_SHOWN in out
+
+    def test_json_output(self, keystore_repo: Path, xdg: Path) -> None:
+        code, payload = _scan_json(keystore_repo, xdg, "--no-cache")
+        assert code == 2
+        assert payload["tlp_level"] == "red"
+        paths = [f["file_path"] for f in payload["findings"]]
+        assert paths == [KEYSTORE_SHOWN]
+
+    def test_sarif_output(self, keystore_repo: Path, xdg: Path) -> None:
+        proc = _zeppelin(
+            "scan", ".", "--format", "sarif", "--no-cache", cwd=keystore_repo, xdg=xdg
+        )
+        sarif = json.loads(_stdout(proc, xdg))
+        assert proc.returncode == 2
+        uris = [
+            r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            for r in sarif["runs"][0]["results"]
+        ]
+        assert uris == [KEYSTORE_SHOWN]
+
+    def test_result_json_and_summary_file(self, keystore_repo: Path, xdg: Path) -> None:
+        summary = keystore_repo.parent / "summary.json"
+        proc = _zeppelin(
+            "scan",
+            ".",
+            "--format",
+            "result-json",
+            "--summary-json-out",
+            str(summary),
+            "--no-cache",
+            cwd=keystore_repo,
+            xdg=xdg,
+        )
+        assert json.loads(_stdout(proc, xdg))["classification"] == "RED"
+        assert proc.returncode == 2
+        assert json.loads(summary.read_bytes().decode("utf-8"))["classification"] == "RED"
+
+    def test_exclude_pattern_uses_the_escaped_name(self, tmp_path: Path, xdg: Path) -> None:
+        config = _PLAIN_CONFIG.replace(
+            "[plugins]", 'exclude_paths = ["schl\\\\xfcssel.jks"]\n[plugins]'
+        )
+        repo = _repo(tmp_path, config)
+        _make_file(repo, KEYSTORE_BYTES)
+        code, payload = _scan_json(repo, xdg, "--no-cache")
+        assert (code, payload["findings"]) == (0, [])
+
+    def test_cache_is_valid_utf8_and_read_back(self, keystore_repo: Path, xdg: Path) -> None:
+        code1, first = _scan_json(keystore_repo, xdg)
+        cache_file = keystore_repo / ".zeppelin-cache.json"
+        cache = json.loads(cache_file.read_bytes().decode("utf-8"))
+        assert KEYSTORE_RAW in cache["entries"], "the cache must key the file losslessly"
+
+        proc = _zeppelin("scan", ".", "--format", "json", "-v", cwd=keystore_repo, xdg=xdg)
+        second = json.loads(_stdout(proc, xdg))
+        stderr = proc.stderr.decode("utf-8", "replace")
+        assert "Could not read cache" not in stderr
+        assert "(1 cached, 0 fresh" in stderr or "1 cached" in stderr, stderr
+        assert (proc.returncode, second["findings"]) == (code1, first["findings"])
+
+    def test_baseline_entry_parses_and_suppresses(self, keystore_repo: Path, xdg: Path) -> None:
+        proc = _zeppelin("baseline", ".", "--reason", "synthetic test", cwd=keystore_repo, xdg=xdg)
+        out = _stdout(proc, xdg)
+        assert proc.returncode == 0, out
+        assert KEYSTORE_SHOWN in out
+
+        allow = tomllib.loads((keystore_repo / ".zeppelin-allow").read_bytes().decode("utf-8"))
+        assert allow["allow"] == [
+            {"rule_id": "binary-keystore", "match": KEYSTORE_SHOWN, "reason": "synthetic test"}
+        ]
+
+        code, payload = _scan_json(keystore_repo, xdg, "--no-cache")
+        assert (code, payload["tlp_level"]) == (0, "green")
+        assert [f["file_path"] for f in payload["findings"] if f["allowed"]] == [KEYSTORE_SHOWN]
+
+    def test_path_copied_from_the_report_suppresses(self, keystore_repo: Path, xdg: Path) -> None:
+        _code, payload = _scan_json(keystore_repo, xdg, "--no-cache")
+        reported = payload["findings"][0]["file_path"]
+        (keystore_repo / ".zeppelin-allow").write_text(
+            "[[allow]]\n"
+            'rule_id = "binary-keystore"\n'
+            f"path = {json.dumps(reported)}\n"
+            'reason = "synthetic test"\n',
+            encoding="utf-8",
+        )
+        code, payload = _scan_json(keystore_repo, xdg, "--no-cache")
+        assert (code, payload["tlp_level"]) == (0, "green")
+
+    def test_nfd_and_nfc_names_stay_distinct(self, tmp_path: Path, xdg: Path) -> None:
+        repo = _repo(tmp_path)
+        nfc = unicodedata.normalize("NFC", "caf\u00e9.jks")
+        nfd = unicodedata.normalize("NFD", "caf\u00e9.jks")
+        _make_file(repo, nfc.encode("utf-8"))
+        _make_file(repo, nfd.encode("utf-8"))
+        if len(os.listdir(repo)) != 4:
+            pytest.skip("the file system normalises Unicode file names")
+        _code, payload = _scan_json(repo, xdg, "--no-cache")
+        assert sorted(f["file_path"] for f in payload["findings"]) == sorted([nfc, nfd])
+        assert len({f["id"] for f in payload["findings"]}) == 2
+
+        # An entry copied from the report for the NFD file covers only that file.
+        (repo / ".zeppelin-allow").write_text(
+            f'[[allow]]\nrule_id = "binary-keystore"\npath = "{nfd}"\nreason = "synthetic"\n',
+            encoding="utf-8",
+        )
+        code, payload = _scan_json(repo, xdg, "--no-cache")
+        assert code == 2
+        assert [f["file_path"] for f in payload["findings"] if not f["allowed"]] == [nfc]
+
+    def test_overlong_undecodable_name(self, tmp_path: Path, xdg: Path) -> None:
+        repo = _repo(tmp_path)
+        _make_file(repo, b"\xfc" * 251 + b".jks")  # 255 bytes, the usual NAME_MAX
+        code, payload = _scan_json(repo, xdg, "--no-cache")
+        assert code == 2
+        assert [f["file_path"] for f in payload["findings"]] == ["\\xfc" * 251 + ".jks"]
+
+        proc = _zeppelin("baseline", ".", "--reason", "synthetic", cwd=repo, xdg=xdg)
+        _stdout(proc, xdg)
+        code, payload = _scan_json(repo, xdg)
+        assert (code, payload["tlp_level"]) == (0, "green")
+
+
+@pytest.mark.real_gitleaks
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
+def test_gitleaks_finding_in_undecodable_file_is_reported(tmp_path: Path, xdg: Path) -> None:
+    """gitleaks reports ``conf\\ufffd.env``; the finding must not be dropped."""
+    repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
+    # Built at run time so the repository's own secret scan does not flag it.
+    token = "ghp_" + "".join("q7Wz2Kx9Lm"[(i * 7) % 10] for i in range(36))
+    _make_file(repo, b"conf\xe9.env", f'GITHUB_TOKEN = "{token}"\n'.encode())
+    _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
+
+    code, payload = _scan_json(repo, xdg, "--no-cache")
+    assert code == 2, payload
+    found = [(f["plugin"], f["file_path"]) for f in payload["findings"]]
+    assert found == [("gitleaks", "conf\\xe9.env")]

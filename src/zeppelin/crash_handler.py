@@ -60,7 +60,9 @@ def write_crash_file(exc: BaseException, context: str) -> Path:
         try:
             crash_dir.mkdir(parents=True, exist_ok=True)
             crash_path = crash_dir / filename
-            crash_path.write_text(content, encoding="utf-8")
+            # A traceback can quote a file name that is not valid UTF-8; a
+            # strict encode would make the crash handler itself crash.
+            crash_path.write_text(content, encoding="utf-8", errors="backslashreplace")
             return crash_path
         except OSError:
             continue

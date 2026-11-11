@@ -42,6 +42,7 @@ CI/CD:
 """
 
 import contextlib
+import dataclasses
 import json
 import logging
 import shutil
@@ -50,6 +51,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, ClassVar
 
+from zeppelin.fileutil import read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.plugins.base import (
     ConfigOption,
@@ -67,6 +69,18 @@ _DISABLE_HINT = (
     "disable the gitleaks plugin to scan without secret detection "
     "(CLI: --disable-plugin gitleaks; TUI: Settings screen)"
 )
+
+
+def _report_spelling(name: str) -> str:
+    """Spell a file name the way gitleaks writes it into its JSON report.
+
+    gitleaks is written in Go, whose JSON encoder replaces every byte that is
+    not valid UTF-8 with U+FFFD, one per byte. Python holds such a byte as a
+    surrogate escape (byte 0xNN is U+DCNN), so the report spelling replaces
+    each surrogate escape with U+FFFD. A valid name is spelled as itself.
+    """
+    return "".join("\ufffd" if 0xDC80 <= ord(char) <= 0xDCFF else char for char in name)
+
 
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
@@ -156,7 +170,7 @@ class GitleaksPlugin:
     """
 
     name = "gitleaks"
-    version = "0.2.1"
+    version = "0.2.2"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
 
@@ -348,11 +362,53 @@ class GitleaksPlugin:
         secrets) — the old short-circuit surfaced all of them as a false RED.
         """
         allowed = {str(p) for p in context.files}
-        filtered = [f for f in findings if f.file_path in allowed]
-        dropped = len(findings) - len(filtered)
+        # gitleaks reports a file name that is not valid UTF-8 with U+FFFD in
+        # place of each undecodable byte (see _report_spelling), a name that is
+        # in no file list. Without mapping it back, the filter below would drop
+        # a real secret as "out of scope".
+        lossy: dict[str, list[str]] = {}
+        for name in allowed:
+            spelled = _report_spelling(name)
+            if spelled != name:
+                lossy.setdefault(spelled, []).append(name)
+
+        filtered: list[Finding] = []
+        dropped = 0
+        for finding in findings:
+            candidates = sorted(lossy.get(finding.file_path, []))
+            if finding.file_path in allowed:
+                candidates.append(finding.file_path)
+            if not candidates:
+                dropped += 1
+            elif candidates == [finding.file_path]:
+                filtered.append(finding)
+            else:
+                filtered.extend(
+                    dataclasses.replace(finding, file_path=name)
+                    for name in self._attribute(finding, candidates, context.root)
+                )
         if dropped:
             logger.debug("Filtered %d gitleaks findings in excluded paths", dropped)
         return filtered
+
+    @staticmethod
+    def _attribute(finding: Finding, candidates: list[str], root: Path) -> list[str]:
+        r"""Pick the in-scope file(s) a report name that lost bytes refers to.
+
+        Several files can share one report spelling (``conf\xe9.env`` and
+        ``conf\xe8.env`` both read ``conf\ufffd.env``). Keep the candidates
+        whose content contains the reported secret; if none can be confirmed,
+        keep every candidate — a finding reported against one file too many
+        is reviewable, a dropped secret is not.
+        """
+        if len(candidates) == 1:
+            return candidates
+        confirmed = []
+        for name in candidates:
+            text = read_text(root / name) if finding.match else None
+            if text is not None and finding.match in text:
+                confirmed.append(name)
+        return confirmed or candidates
 
     def _is_placeholder_value(self, value: str) -> bool:
         """Check if a matched value is a known placeholder.
@@ -431,8 +487,12 @@ class GitleaksPlugin:
             file_path = item.get("File", "")
             # gitleaks may return absolute paths; make them relative to root
             if file_path and Path(file_path).is_absolute():
-                with contextlib.suppress(ValueError):
-                    file_path = str(Path(file_path).relative_to(root))
+                # A root whose name is not valid UTF-8 appears in the report
+                # in its lossy spelling (see _report_spelling).
+                for base in (root, Path(_report_spelling(str(root)))):
+                    with contextlib.suppress(ValueError):
+                        file_path = str(Path(file_path).relative_to(base))
+                        break
 
             return Finding(
                 rule_id=item.get("RuleID", "unknown"),

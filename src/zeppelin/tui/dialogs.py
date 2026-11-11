@@ -13,6 +13,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from zeppelin.models import AllowSource, Category, Finding
+from zeppelin.pathutil import escape_undecodable
 
 # -- Helpers -------------------------------------------------------------------
 
@@ -151,7 +152,11 @@ def _compute_scope_options(file_paths: list[str]) -> list[tuple[str | None, str]
     For a single finding, offers: entire project, first directory
     component, and exact file. For multiple findings from different
     files, offers only entire project and custom.
+
+    Every value is in the printable spelling (``escape_undecodable``): it is
+    written into a UTF-8 allow file and compared with ``display_path``.
     """
+    file_paths = [escape_undecodable(fp) for fp in file_paths]
     options: list[tuple[str | None, str]] = [
         (None, "Entire project"),
     ]
@@ -196,7 +201,14 @@ def append_allow_entry(
     When *path* is provided and non-empty, a ``path = "..."`` line is
     included to scope the entry to a directory (trailing ``/``) or
     exact file.
+
+    *match* and *path* are written in their printable spelling
+    (``escape_undecodable``), the spelling allow-list matching compares
+    against: a file name that is not valid UTF-8 cannot be written to the
+    UTF-8 allow file as is.
     """
+    match = escape_undecodable(match)
+    path = escape_undecodable(path) if path else path
     if not reason.isascii():
         raise ValueError("Reason must contain only ASCII characters")
 
@@ -306,7 +318,7 @@ class FindingInspectorScreen(Screen):
 
     def compose(self) -> ComposeResult:
         f = self.finding
-        title = f"Finding: {f.rule_id} in {f.file_path}:{f.line_number or '?'}"
+        title = f"Finding: {f.rule_id} in {f.display_path}:{f.line_number or '?'}"
         yield Static(title, id="inspector-title")
 
         with VerticalScroll(id="inspector-scroll"):
@@ -317,7 +329,7 @@ class FindingInspectorScreen(Screen):
 
             # Section 2: Match (full, unmasked)
             yield Static("Match", classes="inspector-section-header")
-            yield Static(f"  {f.match}", classes="inspector-section-body")
+            yield Static(f"  {escape_undecodable(f.match)}", classes="inspector-section-body")
 
             # Section 3: Details
             yield Static("Details", classes="inspector-section-header")

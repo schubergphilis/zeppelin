@@ -350,6 +350,8 @@ The system SHALL compare Finding.file_path against the string representation of 
 
 The system SHALL log the count of filtered findings at DEBUG level.
 
+gitleaks writes its report through Go's JSON encoder, which replaces every byte of a file name that is not valid UTF-8 with U+FFFD, one per byte; such a reported name is in no file list. The system SHALL therefore also accept a finding whose reported file name equals the report spelling of an in-scope file (each surrogate escape replaced by U+FFFD), and SHALL attribute the finding to that in-scope file. When several in-scope files share the reported spelling (including a file literally named with U+FFFD), the system SHALL attribute the finding to the candidates whose content contains the reported secret, and to every candidate when none can be confirmed — it SHALL NOT drop the finding. An absolute reported path SHALL also be made relative when the scan root's own name appears in its report spelling.
+
 Findings for files not in the scan context's file list are dropped. Because gitleaks always runs `gitleaks detect --source <root>` over the entire working tree — ignoring excludes and context.files — this filter is the only mechanism that re-applies the scan scope. context.files is the authoritative in-scope set (relative paths, post-exclusion filtering); when it is empty there are genuinely no in-scope files. This matters for diff scans (`--changed-since`): a PR that only deletes a file yields 0 changed files, and treating that empty set as "keep all" would surface whole-tree findings (including fixture secrets under `.zeppelin-source/` in CI) as a false RED.
 
 #### Scenario: finding in excluded path filtered
@@ -357,6 +359,21 @@ Findings for files not in the scan context's file list are dropped. Because gitl
 - GIVEN context.files contains ["src/app.py"] and gitleaks reports findings in both "src/app.py" and "vendor/lib.py"
 - WHEN excluded-path filtering runs
 - THEN only the "src/app.py" finding is returned
+
+#### Scenario: finding in a file whose name is not valid UTF-8 is kept
+
+- GIVEN context.files contains the file named with the bytes `conf\xe9.env`
+- AND gitleaks reports a finding in `conf\ufffd.env` (its lossy spelling)
+- WHEN excluded-path filtering runs
+- THEN the finding is returned with file_path set to the in-scope file's name
+
+#### Scenario: ambiguous lossy name is attributed by content, never dropped
+
+- GIVEN in-scope files named with the bytes `conf\xe9.env` (containing the secret) and `conf\xe8.env` (not containing it)
+- AND gitleaks reports the secret in `conf\ufffd.env`
+- WHEN excluded-path filtering runs
+- THEN one finding is returned, for `conf\xe9.env`
+- AND if neither file contained the secret, one finding per candidate file would be returned
 
 #### Scenario: empty files list yields no findings
 

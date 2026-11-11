@@ -1,7 +1,51 @@
-"""Segment-aware glob matching for path exclusion patterns."""
+"""Path helpers: segment-aware glob matching and the printable spelling of file names."""
 
 from collections.abc import Iterable
 from fnmatch import fnmatch as _fnmatch_segment
+
+# Python decodes each file-name byte that is not valid UTF-8 to a "surrogate
+# escape", one code point in this range (byte 0xNN -> U+DCNN).
+_SURROGATE_ESCAPES = range(0xDC80, 0xDD00)
+_SURROGATES = range(0xD800, 0xE000)
+
+
+def escape_undecodable(text: str) -> str:
+    r"""Return *text* with every code point that UTF-8 cannot encode spelled out.
+
+    On POSIX a file name is bytes, and a name whose bytes are not valid UTF-8
+    reaches Python as a ``str`` with surrogate escapes. That string can be used
+    to open the file, but it cannot be written to a UTF-8 report, JSON, SARIF
+    or TOML file. This is the one printable spelling Zeppelin uses for such a
+    name everywhere a person reads it or writes it into configuration:
+
+    - a surrogate escape (an undecodable byte ``0xNN``) becomes ``\xNN``;
+    - any other lone surrogate (no original byte exists) becomes ``\uNNNN``;
+    - everything else is kept as is.
+
+    Text that is already valid UTF-8 is returned unchanged — including a
+    literal backslash and names that are not in Unicode normal form — so the
+    spelling of every ordinary file name, and everything derived from it, is
+    unaffected. The flip side is that a file literally named ``a\xfc`` and a
+    file named ``a`` plus the byte ``0xfc`` share one printable spelling; the
+    lossless name stays in ``Finding.file_path`` and in the finding id, so the
+    two are still scanned, cached and deduplicated as two files.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        pass
+    else:
+        return text
+    out: list[str] = []
+    for char in text:
+        code = ord(char)
+        if code in _SURROGATE_ESCAPES:
+            out.append(f"\\x{code - 0xDC00:02x}")
+        elif code in _SURROGATES:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(char)
+    return "".join(out)
 
 
 def match_glob(path_str: str, pattern: str) -> bool:

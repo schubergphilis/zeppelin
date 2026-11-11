@@ -2417,3 +2417,21 @@ rule_id = 'person-name'
 match = 'Schuberg Philis'
 path = 'SECURITY.md'
 reason = 'Company name in the security policy, not a person'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = example-match\n")'
+path = 'tests/'
+reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = example-match\n",'
+path = 'tests/'
+reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": "example-match"'
+path = 'tests/'
+reason = 'Synthetic test fixture: field name of a fabricated gitleaks report item'

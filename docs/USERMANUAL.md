@@ -484,6 +484,8 @@ Findings: 2 active, 0 allowed
   SECRET github-pat .env:1 (85%) ghp_************************************ (len=40)
 ```
 
+File names that are not valid UTF-8 are printed with each undecodable byte as `\xNN` (for example `schl\xfcssel.jks`), in this and every other output format; see [Mechanism 2](#mechanism-2-zeppelin-allow-files) for using that name in an allow entry.
+
 Every finding line ends with `(len=N)` — the exact character count of the raw match, alongside the redacted value. Since the redacted value only ever shows the first 4 characters, the length is a far more reliable fingerprint for matching a log line to a specific finding than counting trailing asterisks when allow-listing from CI output alone. The same suffix appears in the rich terminal table's Match column.
 
 ### JSON (`--format json`)
@@ -1114,6 +1116,7 @@ Safety rails:
 
 - `path` must end with `/` for directory scoping. `path = "tests"` (no trailing slash) is treated as a *single file* named `tests`, not as the `tests/` directory — and since no file is literally named `tests`, the entry suppresses nothing silently. Always write `path = "tests/"` for directory scope.
 - Use forward slashes (`/`) in `path` even on Windows; use them consistently.
+- A file name that is not valid UTF-8 (common in archives extracted from older Windows systems) is scanned and reported with each undecodable byte written as `\xNN` — a file named with the Latin-1 byte for "ü" appears as `schl\xfcssel.jks`. Copy that name as reported: in a TOML basic string the backslash is doubled (`path = "schl\\xfcssel.jks"`), in a literal string it is not (`path = 'schl\xfcssel.jks'`). The same spelling works in `match` and in `exclude_paths`. Names that are valid UTF-8 are always reported and matched exactly as they are on disk, never Unicode-normalised.
 - In **org-level allow files**, a wildcard entry applies to every repository that consumes that config. Prefer the narrowest `path` that solves the problem — a specific file over a directory, a leaf directory over a parent.
 - First-match-wins can surprise you. Given this file:
 

@@ -167,7 +167,7 @@ class Finding:
     confidence: float                # 0.0 - 1.0 (from the plugin)
 
     # Location
-    file_path: str                   # Relative path within the repo
+    file_path: str                   # Relative path within the repo, as the OS names it
     line_number: int | None          # Line number (if applicable)
     commit: str | None               # Git commit SHA (if from history scan)
 
@@ -189,7 +189,18 @@ class Finding:
     @property
     def id(self) -> str:             # Stable fingerprint (hash of file + line + commit + match + rule)
         ...
+
+    @property
+    def display_path(self) -> str:   # file_path in its printable spelling (see below)
+        ...
 ```
+
+**File names that are not valid UTF-8.** On POSIX a file name is bytes, and Python presents a name that is not valid UTF-8 with surrogate escapes (byte `0xfc` becomes U+DCFC). Such a string opens the file but cannot be written as UTF-8. Zeppelin keeps two spellings:
+
+- `file_path` holds the operating-system name unchanged. File access, the scan cache key, deduplication and the finding `id` use it. The `id` hashes it with `surrogatepass`, which is lossless and gives exactly the plain UTF-8 bytes for every valid name, so no existing id changes.
+- `display_path` (`zeppelin.pathutil.escape_undecodable`) writes each undecodable byte as `\xNN` and leaves every valid name untouched. Every report (terminal, JSON, SARIF), baseline, the TUI, allow-list matching of `path` and `match`, and `exclude_paths` matching use it, so a name copied from a report into `.zeppelin-allow` or `.zeppelin.toml` matches on the next scan.
+
+The cache file stores the operating-system name with each surrogate as the JSON escape `\udcNN`, which keeps the file valid UTF-8 and reloads losslessly. gitleaks reports such a name with U+FFFD per undecodable byte; the gitleaks plugin maps that spelling back to the in-scope file (see `plugins-gitleaks`).
 
 ### ScanResult
 

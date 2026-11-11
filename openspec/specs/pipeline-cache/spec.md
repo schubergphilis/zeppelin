@@ -296,6 +296,8 @@ The system SHALL skip individual corrupt entries without discarding the entire c
 
 The system SHALL not raise exceptions on save failure (log a warning instead).
 
+The cache file SHALL always be valid UTF-8 and SHALL key a file whose name is not valid UTF-8 losslessly: each surrogate escape in such a name is written as the JSON escape `\udcNN`, which loading restores to the original name. Every other character is written as before, so the cache file of a repository without such names is unchanged.
+
 The cache is persisted as a JSON file with a version field for forward compatibility. The file is written to the repository root.
 
 #### Scenario: roundtrip persistence
@@ -303,6 +305,13 @@ The cache is persisted as a JSON file with a version field for forward compatibi
 - GIVEN a cache with a Finding containing all fields (line_number, commit, metadata)
 - WHEN the cache is saved to disk and loaded back
 - THEN all Finding fields are preserved exactly
+
+#### Scenario: file name that is not valid UTF-8 round-trips
+
+- GIVEN a cache entry for a file whose name holds the surrogate escape U+DCFC
+- WHEN the cache is saved and loaded back
+- THEN the saved file decodes as strict UTF-8
+- AND a lookup with the original name is a hit with the finding's file_path unchanged
 
 #### Scenario: nonexistent file returns empty cache
 

@@ -24,7 +24,7 @@ from zeppelin.models import (
     TLPLevel,
     TrustLevel,
 )
-from zeppelin.pathutil import excludes_whole_tree, match_glob
+from zeppelin.pathutil import escape_undecodable, excludes_whole_tree, match_glob
 from zeppelin.plugins.base import (
     FatalPluginError,
     PluginExecutionError,
@@ -404,15 +404,27 @@ class Scanner:
         - literal file patterns (``.zeppelin-cache.json``) match a same-named
           path but nothing beneath it.
         """
-        return excludes_whole_tree(rel_dir, patterns)
+        shown = escape_undecodable(rel_dir)
+        return excludes_whole_tree(rel_dir, patterns) or (
+            shown != rel_dir and excludes_whole_tree(shown, patterns)
+        )
 
     def _build_exclude_patterns(self) -> list[str]:
         """Build the combined exclude pattern list once."""
         return build_exclude_patterns(self._config)
 
     def _is_excluded(self, relative_path: str, patterns: list[str]) -> bool:
-        """Check if a path matches any exclude pattern (default + user-configured)."""
-        return any(match_glob(relative_path, pattern) for pattern in patterns)
+        """Check if a path matches any exclude pattern (default + user-configured).
+
+        A name that is not valid UTF-8 is also tried in its printable spelling
+        (see ``escape_undecodable``), the only spelling a UTF-8 config file can
+        hold — so the name a report shows can be copied into ``exclude_paths``.
+        For every other name the two spellings are the same string.
+        """
+        if any(match_glob(relative_path, pattern) for pattern in patterns):
+            return True
+        shown = escape_undecodable(relative_path)
+        return shown != relative_path and any(match_glob(shown, pattern) for pattern in patterns)
 
     def _load_plugins(self) -> tuple[list[ScannerPlugin], list[PluginSkip]]:
         """Get enabled plugins from the registry, configure each one.

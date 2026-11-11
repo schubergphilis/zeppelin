@@ -11,6 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from zeppelin.pathutil import escape_undecodable
+
 
 class Category(StrEnum):
     """What type of sensitive data was found."""
@@ -130,15 +132,36 @@ class Finding:
 
         Derived from file_path, line_number, commit, match, and rule_id so
         that the same finding produces the same ID across runs.
+
+        ``surrogatepass`` lets a file name that is not valid UTF-8 (a ``str``
+        with surrogate escapes) be hashed without raising, and keeps the hash
+        lossless: such a name never collides with its printable spelling. For
+        any valid string it produces exactly the bytes of a plain UTF-8
+        encode, so the id of every ordinary finding is unchanged.
         """
         content = f"{self.file_path}:{self.line_number}:{self.commit}:{self.match}:{self.rule_id}"
-        return sha256(content.encode()).hexdigest()[:16]
+        return sha256(content.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+    @property
+    def display_path(self) -> str:
+        """``file_path`` as every report and allow entry spells it.
+
+        Identical to ``file_path`` unless the file name is not valid UTF-8;
+        see :func:`zeppelin.pathutil.escape_undecodable`. ``file_path`` itself
+        stays the operating-system name so the file can be reopened.
+        """
+        return escape_undecodable(self.file_path)
 
     def redacted_match(self, visible_chars: int = 4) -> str:
-        """Return the match with most characters replaced by asterisks."""
-        if len(self.match) <= visible_chars:
-            return "*" * len(self.match)
-        return self.match[:visible_chars] + "*" * (len(self.match) - visible_chars)
+        """Return the match with most characters replaced by asterisks.
+
+        The match is printed, so it uses the printable spelling: a plugin can
+        report a file name as the match (a keystore file, for example).
+        """
+        match = escape_undecodable(self.match)
+        if len(match) <= visible_chars:
+            return "*" * len(match)
+        return match[:visible_chars] + "*" * (len(match) - visible_chars)
 
 
 @dataclass(frozen=True, slots=True)
