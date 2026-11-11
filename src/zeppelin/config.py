@@ -413,6 +413,35 @@ def load_config(
 
     Raises ZeppelinConfigError if either TOML file is syntactically invalid.
     """
+    config = load_inherited_config(org_config_dir)
+
+    config_path = project_root / ".zeppelin.toml"
+    if config_path.is_file():
+        try:
+            with open(config_path, "rb") as f:
+                raw = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
+        _apply_toml(config, raw, layer="repo", source_path=config_path)
+
+    config.thresholds.validate()
+    return config
+
+
+def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
+    """Load what a repository inherits: built-in defaults plus the optional org layer.
+
+    This is ``load_config`` without the repository's own ``.zeppelin.toml``,
+    built by the same code path so the two can never disagree about how the
+    lower layers merge. The TUI settings screen diffs against it on save, so
+    that only values belonging to the repository layer are written back.
+
+    Thresholds are not validated: the repository layer may legitimately be
+    what makes an org-level threshold set consistent, and ``load_config``
+    validates the merged result.
+
+    Raises ZeppelinConfigError if the org TOML file is syntactically invalid.
+    """
     config = ZeppelinConfig()
 
     # Seed plugin-owned shipped defaults (currently only presidio_pii additive
@@ -436,16 +465,6 @@ def load_config(
                     raise ZeppelinConfigError(f"Failed to parse org config {org_path}: {e}") from e
                 _apply_toml(config, org_raw, layer="org", source_path=org_path)
 
-    config_path = project_root / ".zeppelin.toml"
-    if config_path.is_file():
-        try:
-            with open(config_path, "rb") as f:
-                raw = tomllib.load(f)
-        except tomllib.TOMLDecodeError as e:
-            raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
-        _apply_toml(config, raw, layer="repo", source_path=config_path)
-
-    config.thresholds.validate()
     return config
 
 

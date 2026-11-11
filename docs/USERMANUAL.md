@@ -2449,6 +2449,10 @@ The screen has two panels: a navigation tree on the left and a settings panel on
 
 Default values are shown dimmed with a "(default)" label. Only values that differ from the default are written to `.zeppelin.toml` when you save, keeping the file minimal.
 
+When the TUI was started with `--org-config`, the screen shows the merged configuration, but saving writes only the repository's own values to the repository `.zeppelin.toml`. Values that come from the org configuration are not copied into it, so later changes to the org configuration keep applying. If you change an org value, your override is written; if you add an entry to a list such as exclude paths, only your entry is written. Values your `.zeppelin.toml` already set explicitly are kept, even when they equal the org value. List entries from the org configuration cannot be removed from the repository file: if you delete one in a list editor, the save shows a warning that it still applies.
+
+If `.zeppelin.toml` cannot be parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched.
+
 #### Keybindings
 
 | Key | Action |

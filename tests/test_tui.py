@@ -9482,3 +9482,386 @@ class TestResultsScreenSkippedPluginsBanner:
                 assert "2 plugins did not run" in banner_text
 
         _run(_test())
+
+
+# ---------------------------------------------------------------------------
+# Settings save writes repository-layer values only (org layer must not leak)
+# ---------------------------------------------------------------------------
+
+_ORG_TOML = """\
+exclude_paths = ["org-vendor/**"]
+false_positive_hints = ["exampleco"]
+scan_history = true
+
+[thresholds]
+low = 0.5
+
+[context_adjustment]
+boost_cap = 0.9
+
+[plugins]
+enabled = {enabled}
+
+[plugins.infrastructure]
+flag_common_defaults = true
+
+[plugins.presidio_pii]
+technical_terms = ["acmewidget"]
+"""
+
+
+def _org_enabled_plugins() -> list[str]:
+    """An org plugin set that differs from the default set (gitleaks dropped)."""
+    from zeppelin.plugins.base import discover_plugins, registry
+
+    discover_plugins()
+    return sorted(name for name in registry.default_names if name != "gitleaks")
+
+
+def _write_layers(tmp_path: Path, repo_toml: str) -> tuple[Path, Path]:
+    """Create an org config dir and a repo dir; return (repo, org)."""
+    import json
+
+    org = tmp_path / "org"
+    org.mkdir()
+    (org / ".zeppelin.toml").write_text(
+        _ORG_TOML.format(enabled=json.dumps(_org_enabled_plugins())), encoding="utf-8"
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".zeppelin.toml").write_text(repo_toml, encoding="utf-8")
+    return repo, org
+
+
+def _read_repo_toml(repo: Path) -> dict:
+    import tomllib
+
+    with open(repo / ".zeppelin.toml", "rb") as fh:
+        return tomllib.load(fh)
+
+
+def _all_schemas() -> dict:
+    from zeppelin.plugins.base import discover_plugins, registry
+
+    discover_plugins()
+    return {name: registry.get_schema(name) for name in sorted(registry.available)}
+
+
+def _save_via_screen(repo: Path, org: Path | None, edit=None, before_save=None):
+    """Open SettingsScreen in a real ZeppelinApp launched with *org*, edit, press s.
+
+    Returns ``(notifications, screen)``; notifications are ``(message, severity)``.
+    """
+    from zeppelin.config import load_config
+    from zeppelin.plugins.base import discover_plugins
+    from zeppelin.tui.app import ZeppelinApp
+    from zeppelin.tui.settings import SettingsScreen
+
+    discover_plugins()
+    notifications: list[tuple[str, str]] = []
+    holder: dict = {}
+
+    async def _test():
+        app = ZeppelinApp(
+            scan_path=repo, config=load_config(repo, org_config_dir=org), org_config_dir=org
+        )
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            screen = SettingsScreen(app.scan_path, app.config)
+            await app.push_screen(screen)
+            await pilot.pause()
+            orig = screen.notify
+
+            def _capture(message, *args, severity="information", **kwargs):
+                notifications.append((str(message), severity))
+                orig(message, *args, severity=severity, **kwargs)
+
+            screen.notify = _capture  # type: ignore[method-assign]
+            if edit is not None:
+                edit(screen)
+            if before_save is not None:
+                before_save()
+            await pilot.press("s")
+            await pilot.pause()
+            holder["screen"] = screen
+
+    _run(_test())
+    return notifications, holder["screen"]
+
+
+class TestSaveWritesRepoLayerOnly:
+    """Saving under an org layer writes only the repository's own values.
+
+    The screen edits the merged config. Before this was fixed, everything that
+    differed from the built-in defaults was written, so an org layer's
+    excludes, thresholds, hints, plugin set and plugin options were pinned in
+    the repository file (org changes stopped propagating, additive lists were
+    contributed twice).
+    """
+
+    _REPO = 'exclude_paths = ["build/**"]\n'
+
+    def test_save_without_changes_writes_no_org_values(self, tmp_path):
+        repo, org = _write_layers(tmp_path, self._REPO)
+        _save_via_screen(repo, org)
+        assert _read_repo_toml(repo) == {"exclude_paths": ["build/**"]}
+
+    def test_round_trip_keeps_effective_config_and_is_idempotent(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo, org = _write_layers(tmp_path, self._REPO)
+        before = load_config(repo, org_config_dir=org)
+        _save_via_screen(repo, org)
+        first = (repo / ".zeppelin.toml").read_bytes()
+        after = load_config(repo, org_config_dir=org)
+        assert after == before
+        # No additive list gained a duplicate entry.
+        assert after.exclude_paths == ["org-vendor/**", "build/**"]
+        _save_via_screen(repo, org)
+        assert (repo / ".zeppelin.toml").read_bytes() == first
+
+    def test_overriding_one_org_scalar_writes_only_that_value(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo, org = _write_layers(tmp_path, self._REPO)
+
+        def _edit(screen):
+            screen._on_threshold_edited("low", 0.45)
+
+        _save_via_screen(repo, org, edit=_edit)
+        assert _read_repo_toml(repo) == {
+            "exclude_paths": ["build/**"],
+            "thresholds": {"low": 0.45},
+        }
+        assert load_config(repo, org_config_dir=org).thresholds.low == 0.45
+
+    def test_resetting_org_option_to_builtin_default_is_written(self, tmp_path):
+        """The org turns a plugin option on; turning it off in the repo must stick.
+
+        The off value equals the built-in default, so a defaults-only diff
+        would drop it and the org's ``true`` would come back on reload.
+        """
+        from zeppelin.config import load_config
+
+        repo, org = _write_layers(tmp_path, self._REPO)
+
+        def _edit(screen):
+            # What the Space toggle does for a bool option that lands on its default.
+            screen.config.plugin_configs["infrastructure"].pop("flag_common_defaults")
+            screen._mark_dirty()
+
+        _save_via_screen(repo, org, edit=_edit)
+        saved = _read_repo_toml(repo)
+        assert saved["plugins"] == {"infrastructure": {"flag_common_defaults": False}}
+        reloaded = load_config(repo, org_config_dir=org)
+        assert reloaded.plugin_config("infrastructure")["flag_common_defaults"] is False
+
+    def test_adding_list_entries_writes_only_the_repo_entries(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo, org = _write_layers(tmp_path, self._REPO)
+
+        def _edit(screen):
+            screen._on_exclude_paths_edited([*screen.config.exclude_paths, "dist/**"])
+            hints = screen.config.plugin_configs["structured_pii"]["false_positive_hints"]
+            hints.append("Fictitious")
+            screen._mark_dirty()
+
+        _save_via_screen(repo, org, edit=_edit)
+        assert _read_repo_toml(repo) == {
+            "exclude_paths": ["build/**", "dist/**"],
+            "plugins": {"structured_pii": {"false_positive_hints": ["Fictitious"]}},
+        }
+        reloaded = load_config(repo, org_config_dir=org)
+        assert reloaded.exclude_paths == ["org-vendor/**", "build/**", "dist/**"]
+        assert reloaded.plugin_config("structured_pii")["false_positive_hints"] == [
+            "exampleco",
+            "Fictitious",
+        ]
+
+    def test_explicit_repo_values_equal_to_org_values_survive(self, tmp_path):
+        repo_toml = (
+            'exclude_paths = ["org-vendor/**", "build/**"]\n'
+            "scan_history = true\n"
+            "[thresholds]\nlow = 0.5\n"
+            "[plugins.infrastructure]\nflag_common_defaults = true\n"
+        )
+        repo, org = _write_layers(tmp_path, repo_toml)
+        original = _read_repo_toml(repo)
+        _save_via_screen(repo, org)
+        assert _read_repo_toml(repo) == original
+
+    def test_unparseable_repo_file_is_not_overwritten(self, tmp_path):
+        repo, org = _write_layers(tmp_path, self._REPO)
+        broken = 'exclude_paths = ["build/**"\n[thresholds\nlow = 0.3\n'
+
+        def _edit(screen):
+            screen.config.cache = "off"
+            screen._mark_dirty()
+
+        def _break_file():
+            # Hand-edited into an invalid state while the screen is open.
+            (repo / ".zeppelin.toml").write_text(broken, encoding="utf-8")
+
+        notifications, screen = _save_via_screen(repo, org, edit=_edit, before_save=_break_file)
+        assert (repo / ".zeppelin.toml").read_text(encoding="utf-8") == broken
+        assert screen._dirty
+        assert any(sev == "error" and "Not saved" in msg for msg, sev in notifications)
+
+    def test_removing_inherited_list_entry_warns(self, tmp_path):
+        """An org exclude cannot be removed by the repo file; say so instead of pretending."""
+        repo, org = _write_layers(tmp_path, self._REPO)
+
+        def _edit(screen):
+            screen._on_exclude_paths_edited(["build/**"])
+
+        notifications, _ = _save_via_screen(repo, org, edit=_edit)
+        assert _read_repo_toml(repo) == {"exclude_paths": ["build/**"]}
+        assert any(
+            sev == "warning" and "exclude_paths: org-vendor/**" in msg
+            for msg, sev in notifications
+        )
+
+    def test_without_org_layer_existing_behaviour_is_kept(self, tmp_path):
+        """No org layer: hand-edited keys survive, non-defaults are written."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(
+            'exclude_paths = ["build/**"]\n'
+            "[tui]\nhide_low_trust = true\n"
+            "[context_adjustment]\nboost_cap = 0.9\n"
+            '[plugins.infrastructure]\nmy_custom_key = "preserve_me"\n',
+            encoding="utf-8",
+        )
+
+        def _edit(screen):
+            screen.config.cache = "off"
+            screen._mark_dirty()
+
+        _save_via_screen(repo, None, edit=_edit)
+        assert _read_repo_toml(repo) == {
+            "exclude_paths": ["build/**"],
+            "cache": "off",
+            "tui": {"hide_low_trust": True},
+            "context_adjustment": {"boost_cap": 0.9},
+            "plugins": {"infrastructure": {"my_custom_key": "preserve_me"}},
+        }
+
+    def test_cli_launch_with_org_config_saves_repo_layer_only(self, tmp_path):
+        """End to end: `zeppelin interactive --org-config`, open Settings with 3, save with s."""
+        from unittest.mock import patch
+
+        from click.testing import CliRunner
+
+        from zeppelin.cli import main
+        from zeppelin.tui.app import ZeppelinApp
+        from zeppelin.tui.settings import SettingsScreen
+
+        repo, org = _write_layers(tmp_path, self._REPO)
+        seen: dict = {}
+
+        def _drive(app, *args, **kwargs):
+            async def _test():
+                async with app.run_test(headless=True) as pilot:
+                    await pilot.pause()
+                    await pilot.press("3")
+                    await pilot.pause()
+                    seen["screen"] = type(app.screen)
+                    await pilot.press("s")
+                    await pilot.pause()
+
+            _run(_test())
+
+        with patch.object(ZeppelinApp, "run", _drive):
+            result = CliRunner().invoke(main, ["interactive", str(repo), "--org-config", str(org)])
+
+        assert result.exit_code == 0, result.output
+        assert seen["screen"] is SettingsScreen
+        assert _read_repo_toml(repo) == {"exclude_paths": ["build/**"]}
+
+
+class TestRepoLayerSerialiser:
+    """Textual-free tests for the repo-layer serialiser and merge helpers."""
+
+    def _managed(self, repo: Path, org: Path | None) -> dict:
+        from zeppelin.config import load_config, load_inherited_config
+        from zeppelin.tui.settings import _config_to_toml_dict
+
+        schemas = _all_schemas()
+        return _config_to_toml_dict(
+            load_config(repo, org_config_dir=org),
+            schemas,
+            inherited=load_inherited_config(org),
+            existing=_read_repo_toml(repo),
+        )
+
+    def test_org_values_absent_from_repo_dict(self, tmp_path):
+        repo, org = _write_layers(tmp_path, 'exclude_paths = ["build/**"]\n')
+        assert self._managed(repo, org) == {"exclude_paths": ["build/**"]}
+
+    def test_defaults_only_diff_leaks_org_values(self, tmp_path):
+        """The pre-fix call (no inherited config) still reports org values as changes.
+
+        Pins why the save path must pass ``inherited``.
+        """
+        from zeppelin.config import load_config
+        from zeppelin.tui.settings import _config_to_toml_dict
+
+        repo, org = _write_layers(tmp_path, 'exclude_paths = ["build/**"]\n')
+        leaked = _config_to_toml_dict(load_config(repo, org_config_dir=org), _all_schemas())
+        assert "org-vendor/**" in leaked["exclude_paths"]
+
+    def test_org_plugin_set_reset_to_defaults_is_written(self, tmp_path):
+        """The org narrows the plugin set; re-enabling everything must be written."""
+        from zeppelin.config import load_config, load_inherited_config
+        from zeppelin.plugins.base import registry
+        from zeppelin.tui.settings import _config_to_toml_dict
+
+        repo, org = _write_layers(tmp_path, "")
+        config = load_config(repo, org_config_dir=org)
+        config.plugins_enabled = None  # what toggling back to the default set does
+        out = _config_to_toml_dict(
+            config, _all_schemas(), inherited=load_inherited_config(org), existing={}
+        )
+        assert out == {"plugins": {"enabled": sorted(registry.default_names)}}
+
+    def test_hint_shorthand_is_not_duplicated_into_plugin_tables(self, tmp_path):
+        """A repo's top-level false_positive_hints is kept; its fan-out is not re-written."""
+        from zeppelin.tui.settings import _merge_into_existing
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text('false_positive_hints = ["acme"]\n', encoding="utf-8")
+        managed = self._managed(repo, None)
+        assert managed == {}
+        doc = _merge_into_existing(_read_repo_toml(repo), managed, _all_schemas())
+        assert doc == {"false_positive_hints": ["acme"]}
+
+    def test_shipped_technical_terms_are_not_written(self, tmp_path):
+        """Shipped and org technical terms stay out; only the repo's own term is written."""
+        repo, org = _write_layers(
+            tmp_path, '[plugins.presidio_pii]\ntechnical_terms = ["acmegadget"]\n'
+        )
+        assert self._managed(repo, org) == {
+            "plugins": {"presidio_pii": {"technical_terms": ["acmegadget"]}}
+        }
+
+    def test_merge_preserves_unmanaged_keys(self):
+        from zeppelin.tui.settings import _merge_into_existing
+
+        existing = {
+            "tui": {"hide_low_trust": True},
+            "thresholds": {"low": 0.3, "unknown_knob": 1},
+            "plugins": {"third_party": {"x": 1}, "infrastructure": {"flag_common_defaults": True}},
+        }
+        doc = _merge_into_existing(
+            existing,
+            {"cache": "off"},
+            {"infrastructure": []},
+        )
+        assert doc == {
+            "tui": {"hide_low_trust": True},
+            "cache": "off",
+            "thresholds": {"unknown_knob": 1},
+            "plugins": {"third_party": {"x": 1}},
+        }

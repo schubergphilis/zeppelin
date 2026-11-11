@@ -27,7 +27,14 @@ from textual.widgets import (
     Tree,
 )
 
-from zeppelin.config import ContextAdjustmentConfig, ThresholdConfig, ZeppelinConfig
+from zeppelin.config import (
+    _ADDITIVE_LIST_FIELDS,
+    ContextAdjustmentConfig,
+    ThresholdConfig,
+    ZeppelinConfig,
+    ZeppelinConfigError,
+    load_inherited_config,
+)
 from zeppelin.plugins.base import ConfigOption, discover_plugins, registry
 from zeppelin.tui.base import ZeppelinScreen
 
@@ -69,101 +76,288 @@ def _format_value(value: Any) -> str:
     return str(value)
 
 
+# ---------------------------------------------------------------------------
+# Save: which values belong to the repository layer
+# ---------------------------------------------------------------------------
+#
+# The screen edits the *merged* configuration (built-in defaults, optional org
+# layer, repository ``.zeppelin.toml``). Saving must write back only what
+# belongs to the repository layer, otherwise org values get pinned in the
+# repository file: later org changes stop reaching it, and additive lists are
+# contributed twice. The functions below decide that per merge kind, against
+# the *inherited* configuration (``load_inherited_config``: defaults plus org,
+# no repository layer) and the repository file as it is on disk. They do not
+# depend on Textual.
+
+# Top-level keys and tables of ``.zeppelin.toml`` whose content the settings
+# screen owns. Every other key in an existing file is carried over verbatim.
+_MANAGED_TOP_LEVEL_KEYS = ("exclude_paths", "scan_history", "use_default_excludes", "cache")
+_MANAGED_TABLES = ("thresholds", "context_adjustment", "plugins")
+_THRESHOLD_FIELDS = ("high", "medium", "low")
+
+# Top-level ``false_positive_hints`` is a shorthand the loader fans out into
+# these additive plugin fields (see ``_apply_toml``).
+_HINT_SHORTHAND_TARGETS = frozenset(
+    {("presidio_pii", "false_positive_hints"), ("structured_pii", "false_positive_hints")}
+)
+
+_MISSING: Any = object()
+
+
+def _table(value: Any) -> dict[str, Any]:
+    """*value* if it is a TOML table, else an empty dict."""
+    return value if isinstance(value, dict) else {}
+
+
+def _string_list(value: Any) -> list[Any]:
+    """*value* if it is a list, else an empty list."""
+    return value if isinstance(value, list) else []
+
+
+def _scalar_belongs_to_repo(current: Any, inherited: Any, default: Any, explicit: bool) -> bool:
+    """Whether an overriding (non-additive) value must be written to the repo file.
+
+    A value that differs from what the repository inherits can only come from
+    the repository layer (or an edit in this session), so it is written. A
+    value equal to the inherited one is written only when the repository file
+    already set it explicitly, so a deliberate repo pin of an org value
+    survives; a value that is also the built-in default is dropped then, which
+    keeps "reset to default" removing the key as before.
+    """
+    if current != inherited:
+        return True
+    return explicit and (default is _MISSING or current != default)
+
+
+def _repo_list_entries(
+    current: list[Any],
+    inherited: list[Any],
+    explicit: list[Any],
+    covered: frozenset[Any] | set[Any] = frozenset(),
+) -> list[Any]:
+    """The repository's own entries of an additive list.
+
+    Additive lists accumulate across layers, so the repository contributes the
+    current entries the inherited layers did not, plus any entry its file
+    already lists explicitly (an explicit repo entry that the org also lists
+    survives). *covered* entries are contributed by another repo key that is
+    preserved as-is (the top-level ``false_positive_hints`` shorthand) and are
+    not repeated. Order follows *current*.
+    """
+    inherited_set = set(inherited)
+    explicit_set = set(explicit)
+    out: list[Any] = []
+    for entry in current:
+        if entry in out:
+            continue
+        if entry in explicit_set or (entry not in inherited_set and entry not in covered):
+            out.append(entry)
+    return out
+
+
 def _config_to_toml_dict(
     config: ZeppelinConfig,
     plugin_schemas: dict[str, list[ConfigOption]],
+    *,
+    inherited: ZeppelinConfig | None = None,
+    existing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a TOML-writable dict containing only non-default values."""
+    """Build the repository-layer values of *config* as a TOML-writable dict.
+
+    *inherited* is the configuration the repository inherits (built-in
+    defaults plus the org layer, see ``load_inherited_config``); ``None``
+    means built-in defaults only. *existing* is the repository
+    ``.zeppelin.toml`` as parsed from disk, used to recognise values the
+    repository set explicitly. Rules per merge kind:
+
+    - Overriding values (global scalars, thresholds, context adjustment,
+      ``plugins.enabled``, plugin options): see ``_scalar_belongs_to_repo``.
+    - Additive lists (``exclude_paths`` and the plugin fields in
+      ``_ADDITIVE_LIST_FIELDS``): see ``_repo_list_entries``.
+
+    Only keys this screen manages are returned; ``_merge_into_existing``
+    carries the rest of the existing file over.
+    """
+    builtin = ZeppelinConfig()
+    base = inherited if inherited is not None else builtin
+    existing = existing or {}
     out: dict[str, Any] = {}
 
-    # --- top-level scalars ---
-    defaults = ZeppelinConfig()
-    if config.exclude_paths != defaults.exclude_paths:
-        out["exclude_paths"] = config.exclude_paths
-    if config.scan_history != defaults.scan_history:
-        out["scan_history"] = config.scan_history
-    if config.use_default_excludes != defaults.use_default_excludes:
-        out["use_default_excludes"] = config.use_default_excludes
-    if config.cache != defaults.cache:
-        out["cache"] = config.cache
+    # --- top level ---
+    exclude = _repo_list_entries(
+        config.exclude_paths, base.exclude_paths, _string_list(existing.get("exclude_paths"))
+    )
+    if exclude:
+        out["exclude_paths"] = exclude
+    for name in ("scan_history", "use_default_excludes", "cache"):
+        current = getattr(config, name)
+        if _scalar_belongs_to_repo(
+            current, getattr(base, name), getattr(builtin, name), name in existing
+        ):
+            out[name] = current
 
     # --- thresholds ---
-    thr_defaults = ThresholdConfig()
+    existing_thr = _table(existing.get("thresholds"))
     thr: dict[str, Any] = {}
-    if config.thresholds.high != thr_defaults.high:
-        thr["high"] = config.thresholds.high
-    if config.thresholds.medium != thr_defaults.medium:
-        thr["medium"] = config.thresholds.medium
-    if config.thresholds.low != thr_defaults.low:
-        thr["low"] = config.thresholds.low
+    for name in _THRESHOLD_FIELDS:
+        current = getattr(config.thresholds, name)
+        if _scalar_belongs_to_repo(
+            current,
+            getattr(base.thresholds, name),
+            getattr(ThresholdConfig(), name),
+            name in existing_thr,
+        ):
+            thr[name] = current
     if thr:
         out["thresholds"] = thr
 
-    # --- context_adjustment (only the 3 toggles exposed in TUI) ---
+    # --- context_adjustment (3 toggles edited here, numeric values hand-edited) ---
+    existing_ca = _table(existing.get("context_adjustment"))
     ca_defaults = ContextAdjustmentConfig()
     ca: dict[str, Any] = {}
-    for fname in (
-        "structured_lowering_enabled",
-        "test_context_enabled",
-        "file_type_adjustment_enabled",
-    ):
-        current = getattr(config.context_adjustment, fname)
-        default = getattr(ca_defaults, fname)
-        if current != default:
-            ca[fname] = current
-    # Preserve any numeric calibration values that were in the original TOML
     for f in dataclass_fields(ContextAdjustmentConfig):
-        if f.name in ca:
-            continue
-        if f.name in (
-            "structured_lowering_enabled",
-            "test_context_enabled",
-            "file_type_adjustment_enabled",
-        ):
-            continue
         current = getattr(config.context_adjustment, f.name)
-        default = getattr(ca_defaults, f.name)
-        if current != default:
+        if _scalar_belongs_to_repo(
+            current,
+            getattr(base.context_adjustment, f.name),
+            getattr(ca_defaults, f.name),
+            f.name in existing_ca,
+        ):
             ca[f.name] = current
     if ca:
         out["context_adjustment"] = ca
 
     # --- plugins ---
+    existing_plugins = _table(existing.get("plugins"))
     plugins_section: dict[str, Any] = {}
-    if config.plugins_enabled is not None:
-        # Only write if it differs from the default set
-        default_set = set(registry.default_names)
-        if set(config.plugins_enabled) != default_set:
-            plugins_section["enabled"] = sorted(config.plugins_enabled)
 
-    # Per-plugin configs: only write non-default values
-    schema_keys: dict[str, set[str]] = {}
-    for plugin_name, schema in plugin_schemas.items():
+    # ``None`` means "the default-enabled set"; compare as sets.
+    def _enabled_set(value: list[str] | None) -> set[str]:
+        return set(registry.default_names) if value is None else set(value)
+
+    current_enabled = _enabled_set(config.plugins_enabled)
+    if _scalar_belongs_to_repo(
+        current_enabled,
+        _enabled_set(base.plugins_enabled),
+        _enabled_set(None),
+        "enabled" in existing_plugins,
+    ):
+        plugins_section["enabled"] = sorted(current_enabled)
+
+    covered_hints = frozenset(_string_list(existing.get("false_positive_hints")))
+    for plugin_name in sorted(set(plugin_schemas) | set(config.plugin_configs)):
+        schema = {opt.key: opt for opt in plugin_schemas.get(plugin_name, [])}
         pconf = config.plugin_configs.get(plugin_name, {})
-        non_default: dict[str, Any] = {}
-        known_keys: set[str] = set()
-        for opt in schema:
-            known_keys.add(opt.key)
-            val = pconf.get(opt.key, opt.default)
-            if not _is_default_value(val, opt.default):
-                non_default[opt.key] = val
-        # Preserve hand-edited keys not covered by the schema
-        for k, v in pconf.items():
-            if k not in known_keys:
-                non_default[k] = v
-        schema_keys[plugin_name] = known_keys
-        if non_default:
-            plugins_section[plugin_name] = non_default
-
-    # Also preserve plugin configs that have no schema (hand-edited TOML)
-    for plugin_name, pconf in config.plugin_configs.items():
-        if plugin_name not in plugin_schemas and pconf:
-            plugins_section[plugin_name] = pconf
+        bconf = base.plugin_configs.get(plugin_name, {})
+        rconf = _table(existing_plugins.get(plugin_name))
+        section: dict[str, Any] = {}
+        # Schema keys first (stable order), then hand-edited keys.
+        for key in [*schema, *(k for k in pconf if k not in schema)]:
+            default = schema[key].default if key in schema else _MISSING
+            current = pconf.get(key, default)
+            if current is _MISSING:
+                continue
+            inherited_value = bconf.get(key, default)
+            if (plugin_name, key) in _ADDITIVE_LIST_FIELDS and isinstance(current, list):
+                covered = covered_hints if (plugin_name, key) in _HINT_SHORTHAND_TARGETS else set()
+                entries = _repo_list_entries(
+                    current,
+                    _string_list(inherited_value),
+                    _string_list(rconf.get(key)),
+                    covered,
+                )
+                if entries:
+                    section[key] = entries
+            elif _scalar_belongs_to_repo(current, inherited_value, default, key in rconf):
+                section[key] = current
+        if section:
+            plugins_section[plugin_name] = section
 
     if plugins_section:
         out["plugins"] = plugins_section
 
     return out
+
+
+def _merge_into_existing(
+    existing: dict[str, Any],
+    managed: dict[str, Any],
+    plugin_schemas: dict[str, list[ConfigOption]],
+) -> dict[str, Any]:
+    """Combine *managed* (from ``_config_to_toml_dict``) with the existing repo file.
+
+    Keys the screen does not manage (``[tui]``, the ``false_positive_hints``
+    shorthand, unknown keys) are kept verbatim, as are unknown keys inside
+    ``[thresholds]`` and ``[context_adjustment]``, non-table entries under
+    ``[plugins]``, and tables for plugins that have no schema and that
+    *managed* does not mention. Everything the screen manages is replaced by
+    *managed*: a managed key absent from it is removed from the file.
+    """
+    doc: dict[str, Any] = {
+        key: value
+        for key, value in existing.items()
+        if key not in _MANAGED_TOP_LEVEL_KEYS and key not in _MANAGED_TABLES
+    }
+    for key in _MANAGED_TOP_LEVEL_KEYS:
+        if key in managed:
+            doc[key] = managed[key]
+
+    known_fields = {
+        "thresholds": set(_THRESHOLD_FIELDS),
+        "context_adjustment": {f.name for f in dataclass_fields(ContextAdjustmentConfig)},
+    }
+    for table, known in known_fields.items():
+        merged = {k: v for k, v in _table(existing.get(table)).items() if k not in known}
+        merged.update(managed.get(table, {}))
+        if merged:
+            doc[table] = merged
+
+    managed_plugins = managed.get("plugins", {})
+    plugins: dict[str, Any] = {}
+    for name, value in _table(existing.get("plugins")).items():
+        if name == "enabled" or name in managed_plugins:
+            continue
+        if not isinstance(value, dict) or name not in plugin_schemas:
+            plugins[name] = value
+    plugins.update(managed_plugins)
+    if plugins:
+        doc["plugins"] = plugins
+
+    return doc
+
+
+def _uncleared_inherited_entries(
+    config: ZeppelinConfig,
+    inherited: ZeppelinConfig,
+    existing: dict[str, Any],
+) -> list[str]:
+    """Inherited additive-list entries the user removed, which a save cannot remove.
+
+    Additive lists only ever grow across layers, so an org (or shipped, or
+    top-level shorthand) entry deleted in a list editor comes back on the next
+    load. Returned as ``"<field>: <entry>"`` so the screen can say so instead
+    of pretending the removal was saved. ``presidio_pii.technical_terms`` is
+    skipped: its editor shows inherited entries read-only and keeps only the
+    repository's own entries in memory.
+    """
+    lost: list[str] = []
+    for entry in inherited.exclude_paths:
+        if entry not in config.exclude_paths:
+            lost.append(f"exclude_paths: {entry}")
+    shorthand = _string_list(existing.get("false_positive_hints"))
+    for plugin_name, key in sorted(_ADDITIVE_LIST_FIELDS):
+        if (plugin_name, key) == ("presidio_pii", "technical_terms"):
+            continue
+        current = config.plugin_configs.get(plugin_name, {}).get(key)
+        if not isinstance(current, list):
+            continue
+        sources = _string_list(inherited.plugin_configs.get(plugin_name, {}).get(key))
+        if (plugin_name, key) in _HINT_SHORTHAND_TARGETS:
+            sources = [*sources, *shorthand]
+        for entry in dict.fromkeys(sources):
+            if entry not in current:
+                lost.append(f"{plugin_name}.{key}: {entry}")
+    return lost
 
 
 # ---------------------------------------------------------------------------
@@ -1844,66 +2038,35 @@ class SettingsScreen(ZeppelinScreen):
 
         toml_path = self.scan_path / ".zeppelin.toml"
 
-        # Build the TOML dict with only non-default values
-        toml_dict = _config_to_toml_dict(self.config, self._plugin_schemas)
-
-        # Merge with existing TOML (preserve keys we don't manage)
+        # Read the repository file as it is on disk now. If it cannot be
+        # parsed (for example it was hand-edited during this session), refuse
+        # to save: treating it as empty would overwrite its content.
+        existing: dict[str, Any] = {}
         if toml_path.is_file():
             try:
                 with open(toml_path, "rb") as f:
                     existing = tomllib.load(f)
-            except Exception:
-                existing = {}
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                self.notify(
+                    f"Not saved: {toml_path.name} could not be read ({exc}). "
+                    "Fix the file, then save again.",
+                    severity="error",
+                )
+                return
 
-            # Preserve keys from existing that we don't generate
-            # (e.g., context_adjustment numeric values not in TUI)
-            merged = dict(existing)
+        # What the repository inherits (defaults plus the org layer this
+        # session was launched with); only the difference is written.
+        org_config_dir = getattr(self.app, "_org_config_dir", None)
+        try:
+            inherited = load_inherited_config(org_config_dir)
+        except ZeppelinConfigError as exc:
+            self.notify(f"Not saved: {exc}", severity="error")
+            return
 
-            # Overwrite sections we manage
-            for key in ("exclude_paths", "scan_history", "use_default_excludes", "cache"):
-                if key in toml_dict:
-                    merged[key] = toml_dict[key]
-                elif key in merged:
-                    del merged[key]
-
-            if "thresholds" in toml_dict:
-                merged["thresholds"] = toml_dict["thresholds"]
-            elif "thresholds" in merged:
-                del merged["thresholds"]
-
-            if "context_adjustment" in toml_dict:
-                # Merge: keep existing numeric values, overwrite toggle bools
-                existing_ca = merged.get("context_adjustment", {})
-                existing_ca.update(toml_dict["context_adjustment"])
-                merged["context_adjustment"] = existing_ca
-            # Don't delete context_adjustment from merged -- may have hand-edited values
-
-            if "plugins" in toml_dict:
-                existing_plugins = merged.get("plugins", {})
-                new_plugins = toml_dict["plugins"]
-                # Merge per-plugin: TUI-managed keys are overwritten,
-                # hand-edited keys in existing plugins are preserved
-                for pname, pconf in new_plugins.items():
-                    if pname == "enabled":
-                        existing_plugins["enabled"] = pconf
-                    elif pname in existing_plugins and isinstance(existing_plugins[pname], dict):
-                        existing_plugins[pname].update(pconf)
-                    else:
-                        existing_plugins[pname] = pconf
-                # Remove plugins that the TUI dropped (all values back to default)
-                for pname in list(existing_plugins):
-                    if pname == "enabled":
-                        if "enabled" not in new_plugins:
-                            del existing_plugins["enabled"]
-                    elif pname in self._plugin_schemas and pname not in new_plugins:
-                        # Only remove if plugin has schema (TUI manages it)
-                        # and no non-default values remain
-                        del existing_plugins[pname]
-                merged["plugins"] = existing_plugins
-            elif "plugins" in merged:
-                del merged["plugins"]
-
-            toml_dict = merged
+        managed = _config_to_toml_dict(
+            self.config, self._plugin_schemas, inherited=inherited, existing=existing
+        )
+        toml_dict = _merge_into_existing(existing, managed, self._plugin_schemas)
 
         try:
             with open(toml_path, "wb") as f:
@@ -1917,6 +2080,13 @@ class SettingsScreen(ZeppelinScreen):
         # Flip the Footer back from "Save*" to "Save".
         self.refresh_bindings()
         self.notify(f"Saved to {toml_path.name}")
+        uncleared = _uncleared_inherited_entries(self.config, inherited, existing)
+        if uncleared:
+            self.notify(
+                "Inherited list entries cannot be removed from the repository file "
+                "and still apply after reload: " + ", ".join(uncleared),
+                severity="warning",
+            )
 
         # Update the app's config so re-scans use the new settings
         app_config = getattr(self.app, "config", None)

@@ -147,6 +147,60 @@ A configuration change saved via `SettingsScreen` SHALL take effect for the rema
 - **THEN** it contains the new value
 - **AND** a scan launched later in the same session applies the same new value
 
+### Requirement: settings-save-writes-repo-layer-only
+
+`SettingsScreen` edits the merged configuration (built-in defaults, the optional org layer given with `--org-config`, and the repository `.zeppelin.toml`). Saving SHALL write only values that belong to the repository layer to the repository `.zeppelin.toml`; values contributed only by the org layer SHALL NOT be written there.
+
+The repository layer SHALL be determined against the inherited configuration (built-in defaults plus the org layer, without the repository file) and the repository file as it is on disk at save time, per merge kind:
+
+- An overriding value (global scalar, threshold, context-adjustment field, `plugins.enabled`, plugin option) SHALL be written when it differs from the inherited value. When it equals the inherited value it SHALL be written only if the repository file already sets that key explicitly and the value is not the built-in default.
+- An additive list (`exclude_paths` and the additive plugin list fields) SHALL be written as the entries the inherited layers do not contribute, plus the entries the repository file already lists explicitly. Entries contributed by the repository's own top-level `false_positive_hints` SHALL NOT be repeated in the plugin tables.
+- Keys the screen does not manage SHALL be preserved unchanged.
+
+After a save, loading the configuration again with the same org layer SHALL give the same effective configuration as the screen saved, and saving again without changes SHALL leave the file unchanged. When the user removes an inherited entry from an additive list, the save SHALL warn that the entry still applies, since a repository file cannot remove it.
+
+If the existing repository `.zeppelin.toml` cannot be parsed at save time, the save SHALL be refused with an error message and the file SHALL be left untouched.
+
+#### Scenario: save without changes under an org layer
+
+- **GIVEN** an org `.zeppelin.toml` that sets `exclude_paths`, `false_positive_hints`, `scan_history`, a threshold, a context-adjustment value, `plugins.enabled` and a plugin option
+- **AND** a repository `.zeppelin.toml` that sets only `exclude_paths = ["build/**"]`
+- **AND** the TUI was launched with `--org-config` pointing at the org directory
+- **WHEN** the user opens Settings and saves without changing anything
+- **THEN** the repository file contains only `exclude_paths = ["build/**"]`
+- **AND** loading the configuration again with the same org layer gives the same effective configuration
+
+#### Scenario: overriding an org value writes only the override
+
+- **GIVEN** the org layer sets `thresholds.low = 0.5`
+- **WHEN** the user changes `thresholds.low` to `0.45` and saves
+- **THEN** the repository file gains `[thresholds] low = 0.45` and no other org value
+
+#### Scenario: overriding an org value with the built-in default
+
+- **GIVEN** the org layer sets a plugin option to a non-default value
+- **WHEN** the user sets that option back to its built-in default and saves
+- **THEN** the repository file contains the option with the built-in default value, so the org value no longer applies after reload
+
+#### Scenario: adding to an additive list writes only the repository entry
+
+- **GIVEN** the org layer sets `exclude_paths = ["org-vendor/**"]` and the repository sets `exclude_paths = ["build/**"]`
+- **WHEN** the user adds `dist/**` to the exclude paths and saves
+- **THEN** the repository file contains `exclude_paths = ["build/**", "dist/**"]`
+- **AND** the effective `exclude_paths` after reload is `["org-vendor/**", "build/**", "dist/**"]` without duplicates
+
+#### Scenario: explicit repository values equal to org values survive
+
+- **GIVEN** the repository file explicitly sets values that equal the org layer's values
+- **WHEN** the user saves without changing them
+- **THEN** the repository file still contains them
+
+#### Scenario: unparseable repository file is not overwritten
+
+- **GIVEN** the repository `.zeppelin.toml` became unparseable while the settings screen was open
+- **WHEN** the user saves
+- **THEN** an error is shown, the file content is unchanged, and the screen keeps its unsaved changes
+
 ### Requirement: scan-review-mask-state-indicator
 
 The Scan Review status bar SHALL display a mask-state indicator reflecting whether the visible rows are masked, revealed, or a mix.
