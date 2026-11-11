@@ -68,6 +68,36 @@ _DISABLE_HINT = (
     "(CLI: --disable-plugin gitleaks; TUI: Settings screen)"
 )
 
+# Longest rendering of a single report field in a log line.
+_LOG_FIELD_MAX_CHARS = 80
+
+
+def _log_safe(value: object) -> str:
+    """Render one untrusted gitleaks report field for a log message.
+
+    The report comes from an external process, so a field may have any JSON
+    type. Strings and numbers are shown escaped (no newlines or control
+    characters that could forge log lines) and truncated; containers and other
+    types are shown by type name only, because their contents could carry the
+    matched secret or commit author data.
+    """
+    if value is None:
+        return "-"
+    if isinstance(value, str):
+        # Truncate before escaping so the cost is bounded; repr() escapes
+        # newlines and control characters, [1:-1] drops its quotes.
+        text = repr(value[:_LOG_FIELD_MAX_CHARS])[1:-1]
+        if len(value) > _LOG_FIELD_MAX_CHARS:
+            text += f"...({len(value)} chars)"
+        return text
+    if isinstance(value, int | float):
+        # repr() of a huge int raises ValueError (int max_str_digits); this
+        # helper runs inside an exception handler and must never raise.
+        with contextlib.suppress(ValueError):
+            return repr(value)[:_LOG_FIELD_MAX_CHARS]
+    return f"<{type(value).__name__}>"
+
+
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
     {
@@ -456,6 +486,17 @@ class GitleaksPlugin:
                     "fingerprint": item.get("Fingerprint", ""),
                 },
             )
-        except Exception:
-            logger.warning("Failed to convert gitleaks finding: %r", item)
+        except Exception as exc:
+            # Never log the item, its Secret/Match, its author data, or the
+            # exception text (e.g. float() echoes the offending value). Only
+            # identifying fields, each rendered safely.
+            fields = item if isinstance(item, dict) else {}
+            logger.warning(
+                "Skipped gitleaks finding that could not be converted (%s): "
+                "rule=%s file=%s line=%s",
+                type(exc).__name__,
+                _log_safe(fields.get("RuleID")),
+                _log_safe(fields.get("File")),
+                _log_safe(fields.get("StartLine")),
+            )
             return None

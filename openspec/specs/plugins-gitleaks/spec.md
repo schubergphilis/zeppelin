@@ -136,6 +136,8 @@ The system SHALL set Finding.plugin to "gitleaks".
 
 The system SHALL skip malformed report items (returning None) without crashing, and continue processing remaining items.
 
+The system SHALL log a warning for each skipped item that identifies it only by its RuleID, File and StartLine fields and the exception type. The warning SHALL NOT contain the item itself, its Secret or Match values, its Author, Email or Message, any other report field, or the exception message. Each identifying field SHALL be rendered safely regardless of its JSON type: strings escaped (no raw newlines or control characters) and truncated, numbers as text, and any other type (such as a list or an object) by its type name only, so that a malformed field cannot carry a matched value or commit author data into the log.
+
 Parses the JSON report written by gitleaks detect and converts each entry into a Zeppelin Finding object.
 
 #### Scenario: valid report with one finding
@@ -179,6 +181,19 @@ Parses the JSON report written by gitleaks detect and converts each entry into a
 - GIVEN a report containing [null, {valid finding}]
 - WHEN the report is parsed
 - THEN one Finding is returned (the valid one) and the malformed item is skipped
+
+#### Scenario: conversion warning never contains matched values or commit author data
+
+- GIVEN a report item with RuleID "github-pat", File "config/settings.py", StartLine 7, Entropy null, a Secret and Match carrying a token value, and Author, Email and Message set
+- WHEN the item fails conversion and is skipped
+- THEN a warning is logged naming rule "github-pat", file "config/settings.py" and line 7
+- AND the warning contains neither the Secret value, the Match value, the Author, the Email nor the Message
+
+#### Scenario: hostile identifying fields cannot smuggle content into the warning
+
+- GIVEN a report item that fails conversion whose RuleID is a list containing a token value, or whose File is a 10 000-character string, or whose RuleID contains a newline
+- WHEN the warning is logged
+- THEN a list field is rendered as its type name only, a long string is truncated, and a newline is escaped so the warning stays on one line
 
 #### Scenario: null report
 
