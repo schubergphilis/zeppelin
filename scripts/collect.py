@@ -61,6 +61,11 @@ MAX_ARCHIVE_BYTES = 4 * 1024 * 1024
 # 16 leaves room for a future companion file while rejecting archives padded
 # with entries, which no legitimate upload produces.
 MAX_ARCHIVE_ENTRIES = 16
+# Only these compression methods are read. The bounded read relies on zipfile
+# passing a length limit to the decompressor, which the standard library does
+# for deflate (and stored needs none) but not for bzip2, LZMA or zstd on every
+# supported Python 3.13/3.14 patch release. upload-artifact writes deflate.
+ALLOWED_COMPRESSION_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 # Segments that match REPO_NAME_RE but are path-traversal specials. Rejected
@@ -348,7 +353,15 @@ def _read_entry_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
     reaches the declared size, which for an oversize stream would report a
     CRC mismatch instead of the size problem. The CRC is verified here
     instead, once the length is known to be right.
+
+    Entries that are not stored or deflate are rejected before opening (see
+    ``ALLOWED_COMPRESSION_METHODS``), because the read is not bounded for them.
     """
+    if info.compress_type not in ALLOWED_COMPRESSION_METHODS:
+        raise CollectionError(
+            f"{RESULT_FILENAME} uses zip compression method {info.compress_type}; "
+            "only stored (0) and deflate (8) are accepted"
+        )
     if info.file_size > MAX_RESULT_BYTES:
         raise CollectionError(
             f"{RESULT_FILENAME} declares {info.file_size} bytes, which exceeds the "

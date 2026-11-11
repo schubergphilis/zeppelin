@@ -639,6 +639,8 @@ def test_size_limits_are_module_constants() -> None:
     assert collect.MAX_RESULT_BYTES == 1024 * 1024
     assert collect.MAX_ARCHIVE_BYTES == 4 * 1024 * 1024
     assert collect.MAX_ARCHIVE_ENTRIES == 16
+    allowed = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+    assert allowed == collect.ALLOWED_COMPRESSION_METHODS
 
 
 def test_extract_rejects_lying_header_bomb(small_limits) -> None:
@@ -676,6 +678,75 @@ def test_extract_still_verifies_crc() -> None:
     archive = _make_lying_zip(content, declared_size=len(content), crc_of=b"something else")
     with pytest.raises(collect.CollectionError, match="CRC"):
         collect._extract_result_json(archive)
+
+
+def _make_method_zip(content: bytes, method: int) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=method) as zf:
+        zf.writestr(collect.RESULT_FILENAME, content)
+    return buf.getvalue()
+
+
+def _falsify_declared_size(archive: bytes, *, declared_size: int, crc_of: bytes) -> bytes:
+    """Rewrite size and CRC of a one-entry zip in both headers, any method."""
+    data = bytearray(archive)
+    crc = zlib.crc32(crc_of)
+    local = data.index(b"PK\x03\x04")
+    struct.pack_into("<I", data, local + 14, crc)
+    struct.pack_into("<I", data, local + 22, declared_size)
+    central = data.index(b"PK\x01\x02")
+    struct.pack_into("<I", data, central + 16, crc)
+    struct.pack_into("<I", data, central + 24, declared_size)
+    return bytes(data)
+
+
+_UNBOUNDED_METHODS = [
+    pytest.param(zipfile.ZIP_BZIP2, id="bzip2"),
+    pytest.param(zipfile.ZIP_LZMA, id="lzma"),
+]
+
+
+@pytest.mark.parametrize("method", _UNBOUNDED_METHODS)
+def test_extract_rejects_honest_non_deflate_entry(method: int) -> None:
+    """A small, valid result is still rejected if not stored or deflate.
+
+    zipfile does not bound decompression for these methods on every
+    supported Python patch release, so the entry is never opened.
+    """
+    archive = _make_method_zip(json.dumps({"classification": "GREEN"}).encode(), method)
+    assert zipfile.ZipFile(io.BytesIO(archive)).getinfo(collect.RESULT_FILENAME).compress_type == (
+        method
+    )
+    with pytest.raises(collect.CollectionError, match=f"compression method {method}"):
+        collect._extract_result_json(archive)
+
+
+@pytest.mark.parametrize("method", _UNBOUNDED_METHODS)
+def test_extract_rejects_lying_non_deflate_bomb(method: int, small_limits) -> None:
+    """Declared size tiny, real stream large, method without a bounded read."""
+    prefix = b'{"classification": "GREEN"}'
+    archive = _falsify_declared_size(
+        _make_method_zip(prefix + b" " * (64 * 1024), method),
+        declared_size=len(prefix),
+        crc_of=prefix,
+    )
+    info = zipfile.ZipFile(io.BytesIO(archive)).getinfo(collect.RESULT_FILENAME)
+    assert (info.compress_type, info.file_size) == (method, len(prefix))
+    with pytest.raises(collect.CollectionError, match=f"compression method {method}"):
+        collect._extract_result_json(archive)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param(zipfile.ZIP_STORED, id="stored"),
+        pytest.param(zipfile.ZIP_DEFLATED, id="deflate"),
+    ],
+)
+def test_extract_accepts_stored_and_deflate(method: int) -> None:
+    payload = {"schema_version": 1, "repo": "example-org/foo", "classification": "AMBER"}
+    archive = _make_method_zip(json.dumps(payload).encode(), method)
+    assert collect._extract_result_json(archive) == payload
 
 
 def test_extract_rejects_honest_oversize_entry(small_limits) -> None:

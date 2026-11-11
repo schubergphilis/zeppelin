@@ -50,6 +50,7 @@ The collection workflow SHALL treat artifact bytes as untrusted and SHALL bound 
 
 - The downloaded artifact archive SHALL be rejected when it is larger than 4 MiB. A declared `Content-Length` above the limit SHALL be rejected before the body is read; without one, the collector SHALL stop reading one byte past the limit.
 - An archive with more than 16 entries SHALL be rejected. A legitimate artifact contains the single file `zeppelin-result.json`.
+- A result entry compressed with any method other than stored (0) or deflate (8) SHALL be rejected without being decompressed. `upload-artifact` writes deflate, and the standard library does not bound decompression for the other methods (bzip2, LZMA, zstd) on every supported Python patch release.
 - The decompressed `zeppelin-result.json` entry SHALL be rejected when it is larger than 1 MiB. The limit SHALL be enforced on the bytes actually decompressed, read in a bounded way, and not only on the uncompressed size declared in the zip headers, because whoever builds the archive controls those headers.
 - An entry whose decompressed length differs from its declared size, or whose CRC-32 does not match, SHALL be rejected.
 
@@ -70,6 +71,13 @@ A real result file is about 1 KB, so these limits leave roughly a thousandfold h
 - WHEN the collector extracts it
 - THEN at most 1 MiB plus one byte is decompressed
 - AND the artifact is rejected rather than accepted as the truncated 100-byte result
+
+#### Scenario: entry compressed with another method is rejected
+
+- GIVEN an artifact whose result entry is compressed with bzip2 or LZMA, whether it holds a small valid result or a bomb with a falsified size header
+- WHEN the collector extracts it
+- THEN the artifact is rejected before the entry is decompressed
+- AND the repository's result has `classification: null` and an `error` naming the compression method
 
 #### Scenario: oversized download is rejected
 
