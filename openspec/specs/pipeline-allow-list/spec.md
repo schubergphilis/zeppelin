@@ -317,8 +317,6 @@ The system SHALL apply a directory-scoped entry (path ending with `/`) only to f
 
 The system SHALL apply entries without a path scope to all findings within the allow file's directory scope, provided the entry has an exact `match` value.
 
-An allow file is UTF-8 TOML, so `path` and `match` SHALL be compared with the printable spelling of the finding's file path and match (`undecodable-file-names` in `shared-data-models`). For a file name that is valid UTF-8 the printable spelling is the name itself; for one that is not, it is the spelling every report prints, so the name can be copied from a report into an entry. Names are compared exactly, never Unicode-normalised.
-
 Path scoping is one facet of entry coverage; the `entry-coverage` requirement is the single authority and this requirement SHALL NOT be read as an independent definition. The path check applies identically to exact-match and wildcard entries, running before and independently of the `match` comparison.
 
 File-based allow entries can optionally restrict their scope to a specific file or directory subtree. When `match` is omitted, the `path` field is required -- an entry without either `match` or `path` is skipped with a warning.
@@ -338,13 +336,6 @@ File-based allow entries can optionally restrict their scope to a specific file 
 #### Scenario: directory-scoped entry matches finding in subdirectory
 
 - GIVEN an entry with path "src/" and a matching finding in "src/deep/file.py"
-- WHEN allow-list resolution runs
-- THEN the finding is marked as allowed
-
-#### Scenario: entry for a file name that is not valid UTF-8
-
-- GIVEN a finding in a file whose name is the bytes `schl\xfcssel.jks`
-- AND an entry with `path = "schl\\xfcssel.jks"` (TOML for the printed name)
 - WHEN allow-list resolution runs
 - THEN the finding is marked as allowed
 

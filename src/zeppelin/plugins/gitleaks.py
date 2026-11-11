@@ -140,8 +140,8 @@ class _LossyNameResolver:
     r"""Attribute findings gitleaks reported under a lossy name, for one scan.
 
     gitleaks writes each byte of a file name that is not valid UTF-8 as
-    U+FFFD, so several files can share one reported name (``confé.env``
-    and ``confè.env`` both read ``conf�.env``, as does a file
+    U+FFFD, so several files can share one reported name (``conf\xe9.env``
+    and ``conf\xe8.env`` both read ``conf\ufffd.env``, as does a file
     literally named with U+FFFD). The candidates for a reported name are all
     files on disk with that spelling, in scope or not. For each report item,
     in order:

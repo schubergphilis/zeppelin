@@ -16,8 +16,6 @@ The crash file SHALL contain:
 - Context label: `"tui"` for TUI crashes, or the Click command name (e.g., `"scan"`, `"baseline"`) for CLI crashes
 - Full Python traceback
 
-The crash file SHALL be written as UTF-8 with any character UTF-8 cannot encode written as a backslash escape, so a traceback that quotes a file name that is not valid UTF-8 cannot make the crash handler itself fail.
-
 #### Scenario: Crash file created in XDG data directory
 - **WHEN** an unhandled exception occurs
 - **THEN** the system SHALL write the crash file to `$XDG_DATA_HOME/zeppelin/crashes/` (defaulting to `~/.local/share/zeppelin/crashes/` on Linux/macOS and `%LOCALAPPDATA%\zeppelin\crashes\` on Windows)
