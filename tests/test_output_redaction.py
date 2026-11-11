@@ -67,6 +67,9 @@ PW_CUT = {
     for name, char in CUT_CHARS.items()
 }
 PW_BARE_V6 = "Zq8BareV6SynthPw3x"
+# A URL literal split across two lines inside its password, after an "@": the
+# first line reads as a complete URL whose host is the middle part.
+PW_SPLIT = ("Zq8SplitHeadSynth@SplitMidSynth", "SplitTailSynth7x")
 # Oracle easy-connect: credentials inside the ODBC server value.
 PW_EZ = "Zq8EzHeadSynth7x"
 PW_EZ_PASSWORD = "Zq8EzPwSynth7x"
@@ -152,6 +155,9 @@ NEEDLES = [
     "Docker3SynthPw3x",
     _docker_auth(1)[4:],
     "BareV6SynthPw3x",
+    "SplitHeadSynth",
+    "SplitMidSynth",
+    "SplitTailSynth",
     *(f"Cut{name}{part}Synth" for name in CUT_CHARS for part in ("Head", "Mid", "Tail")),
 ]
 
@@ -223,6 +229,10 @@ def _write_repo(root: Path) -> None:
         # A public host: the only case in which the ODBC host finding is not
         # merged into the infrastructure plugin's internal-hostname finding.
         f'PUB = "Server=sql-01.exampleco.example,1433;Database=app;Password={PW_ODBC_PUBLIC};"\n'
+        "SPLIT = (\n"
+        f'    "postgres://svc_app:{PW_SPLIT[0]}"\n'
+        f'    "{PW_SPLIT[1]}@db-12.{host}:5432/app"\n'
+        ")\n"
     )
     (root / ".docker").mkdir()
     (root / ".docker" / "config.json").write_text(
@@ -275,6 +285,18 @@ def _write_repo(root: Path) -> None:
 
 def _files_under(root: Path) -> set[Path]:
     return {p for p in root.rglob("*") if p.is_file()}
+
+
+# Metadata keys that say where a host is. A credential finding has none of them.
+HOST_DERIVED_KEYS = {
+    "hostname",
+    "host",
+    "host_class",
+    "source_url",
+    "source_connection_string",
+    "registry",
+    "registry_key",
+}
 
 
 def _assert_no_needle(label: str, text: str, needles: list[str] = NEEDLES) -> None:
@@ -370,12 +392,12 @@ class TestCredentialedUrlsNeverReachOutput:
             assert rules.get(rule), f"fixture no longer triggers {rule}: {rules}"
 
     def test_context_stays_in_json_metadata(self, repo, tmp_path):
-        """The fix masks credentials; it must not throw the context away.
+        """The fix removes credentials and hosts from where they do not belong;
+        it must not throw the rest of the context away.
 
-        Scheme, host, host class and the adjustment reasons are still there,
-        ``source_url`` still exists (credential-free), and no value of a
-        built-in plugin is withheld — which also pins that every key the
-        built-in plugins write is declared public.
+        The credential finding keeps its scheme and the adjustment reasons; the
+        host finding keeps host class and a credential-free ``source_url``; and
+        no value of a built-in plugin is withheld.
         """
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
         findings = json.loads(result.stdout)["findings"]
@@ -386,8 +408,6 @@ class TestCredentialedUrlsNeverReachOutput:
         )
         assert secret["file_path"] == ".env"
         assert secret["metadata"]["scheme"] == "postgres"
-        assert secret["metadata"]["hostname"] == "db-01.corp.exampleco.internal"
-        assert secret["metadata"]["host_class"] == "internal"
         assert secret["metadata"]["file_type_context"] == "key=DATABASE_URL"
 
         # Host findings with a certain host (the ambiguous ones are checked in
@@ -405,18 +425,45 @@ class TestCredentialedUrlsNeverReachOutput:
             assert source.startswith(f"{host['metadata']['scheme']}://")
             assert host["match_redacted"] in source
             assert "@" not in source and "?" not in source and "/" not in source.split("://")[1]
+            assert host["metadata"]["host_class"] in ("internal", "private", "public")
 
-        # Docker registry keys written with credentials: the host stays, and
-        # only the host — whether or not the key had a scheme to recognise.
-        registries = sorted(
-            f["metadata"]["registry"] for f in findings if f["rule_id"] == "docker-auth-password"
+        # Docker: the registry finding names its registry as host[:port] —
+        # masked, because that host is its own match — and never the key.
+        registry_keys = sorted(
+            f["metadata"]["registry_key"]
+            for f in findings
+            if f["rule_id"] == "docker-auth-registry"
         )
-        assert registries == [
-            "registry.corp.exampleco.internal",
-            "registry2.corp.exampleco.internal",
-            "registry3.corp.exampleco.internal:5000",
-            "registry4.corp.exampleco.internal",
+        assert registry_keys == sorted(
+            [
+                _masked("registry3.corp.exampleco.internal") + ":5000",
+                _masked("registry4.corp.exampleco.internal"),
+            ]
+        )
+
+    def test_no_credential_finding_carries_a_host(self, repo, tmp_path):
+        """SPEC cli-interface/no-unmasked-finding-data-in-output — hosts.
+
+        Over every SECRET finding of every plugin, suppressed ones included:
+        no key that says where a host is, and no host name of the fixture
+        anywhere in what is printed for the finding.
+        """
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json-show-suppressed"])
+        payload = json.loads(result.stdout)
+        secrets = [
+            f for f in payload["findings"] + payload["suppressed"] if f["category"] == "secret"
         ]
+        assert len(secrets) >= 30
+        for f in secrets:
+            assert not HOST_DERIVED_KEYS & set(f["metadata"]), (f["rule_id"], f["metadata"])
+            printed = json.dumps({k: v for k, v in f.items() if k != "file_path"})
+            assert "exampleco" not in printed.lower(), f
+
+        # The hosts are still reported — by INFRASTRUCTURE findings, masked.
+        hosts = [f for f in payload["findings"] if f["category"] == "infrastructure"]
+        assert len(hosts) >= 20
+        for f in hosts:
+            assert f["match_redacted"].endswith("*")
 
     def test_ambiguous_hosts_keep_no_host_metadata(self, repo, tmp_path):
         """A password with "@" then "#", "?" or "/": the parsed host is a fragment.
@@ -466,6 +513,80 @@ class TestCredentialedUrlsNeverReachOutput:
         for meta in (plain, odd):
             assert (meta["has_exp"], meta["has_sub"], meta["has_iss"]) == (True, True, True)
             assert meta["claim_count"] == 3
+
+
+class TestMatchFieldsAreUnchanged:
+    """SPEC cli-interface/output-formats — ``match_redacted`` and ``match_length``.
+
+    Consumers key on these two fields. Whatever changes around them (which
+    metadata a finding carries, how it is projected), they are a function of
+    the raw match and nothing else: the first four characters followed by
+    asterisks, and the length.
+    """
+
+    @staticmethod
+    def _raw_matches(repo: Path) -> dict[str, str]:
+        """Finding id -> raw match, from the scanner itself."""
+        from zeppelin.config import load_config
+        from zeppelin.scanner import Scanner
+
+        result = Scanner(load_config(repo), cache_mode="off").scan(repo)
+        return {f.id: f.match for f in result.findings + result.suppressed}
+
+    def test_json_match_fields_are_a_function_of_the_raw_match(self, repo, tmp_path):
+        raw = self._raw_matches(repo)
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json-show-suppressed"])
+        payload = json.loads(result.stdout)
+        findings = payload["findings"] + payload["suppressed"]
+        assert {f["id"] for f in findings} == set(raw)
+        assert len(findings) >= 80
+        for f in findings:
+            match = raw[f["id"]]
+            expected = match[:4] + "*" * (len(match) - 4) if len(match) > 4 else "*" * len(match)
+            assert f["match_redacted"] == expected, f["rule_id"]
+            assert f["match_length"] == len(match), f["rule_id"]
+
+    def test_json_match_fields_for_a_credentialed_url_and_its_host(self, repo, tmp_path):
+        """Literal values, so a change to the masking itself fails here too."""
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
+        by_rule = {
+            f["rule_id"]: f
+            for f in json.loads(result.stdout)["findings"]
+            if f["file_path"] == ".env" and f["line_number"] == 1
+        }
+        url = f"postgres://svc_app:{PW_PLAIN}@db-01.corp.exampleco.internal:5432/app"
+        assert len(url) == 75
+        secret, host = by_rule["connection-string"], by_rule["connection-string-host"]
+        assert (secret["match_redacted"], secret["match_length"]) == ("post" + "*" * 71, 75)
+        assert (host["match_redacted"], host["match_length"]) == ("db-0" + "*" * 25, 29)
+
+    def test_plain_output_shows_the_same_redacted_match_and_length(self, repo, tmp_path):
+        raw = self._raw_matches(repo)
+        json_run, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
+        plain_run, _ = _scan(repo, tmp_path, "--non-interactive")
+        lines = plain_run.stdout.splitlines()
+        for f in json.loads(json_run.stdout)["findings"]:
+            cell = f"{f['match_redacted']} (len={len(raw[f['id']])})"
+            location = f"{f['file_path']}:{f['line_number'] or '?'}"
+            assert any(
+                f" {f['rule_id']} " in line and location in line and line.rstrip().endswith(cell)
+                for line in lines
+            ), (f["rule_id"], location)
+
+    def test_sarif_carries_no_match_and_no_metadata(self, repo, tmp_path):
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["sarif"])
+        run = json.loads(result.stdout)["runs"][0]
+        assert len(run["results"]) >= 80
+        for entry in run["results"]:
+            assert set(entry) <= {
+                "ruleId",
+                "level",
+                "message",
+                "locations",
+                "properties",
+                "suppressions",
+            }
+            assert set(entry["properties"]) == {"trustLevel"}
 
 
 class TestEveryEmittedKeyIsDeclared:
@@ -837,70 +958,87 @@ class TestStaleCachedMetadata:
 
 
 class TestStaleCacheIsNotReplayed:
-    """End to end: a cache written by the previous plugin versions.
+    """End to end: a cache written by earlier plugin versions.
 
-    ``secrets_regex`` 0.1.7 stored the matched URL under ``source_url``;
-    ``credential_files`` 0.1.0 stored the Docker ``auths`` key as written
-    under ``registry`` / ``registry_key`` — including a scheme-less
-    ``user:password@host`` that no output scrub recognises. The version bumps
-    are what keeps those entries out of a report, so this pins them: the old
-    entries must be rescanned, not replayed.
+    Earlier versions stored things in metadata that must no longer reach a
+    report: the matched URL under ``source_url``, the Docker ``auths`` key as
+    written under ``registry`` / ``registry_key`` (including a scheme-less
+    ``user:password@host`` that no output scrub recognises), and a host on
+    the credential findings (``hostname``, ``host``, ``registry``,
+    ``host_class``). The version bumps are what keeps those entries out of a
+    report, so this pins them: old entries must be rescanned, not replayed.
     """
 
     STALE = "Zq8StaleCacheSynthPw3x"
-    OLD_VERSIONS: ClassVar[dict[str, str]] = {
-        "secrets_regex": "0.1.7",
-        "credential_files": "0.1.0",
-    }
 
     def _scan_with_cache(self, repo: Path):
         return CliRunner().invoke(
-            main, ["scan", str(repo), "--non-interactive", "--format", "json"]
+            main, ["scan", str(repo), "--non-interactive", "--format", "json", "--show-suppressed"]
         )
 
-    def test_entries_of_the_old_plugin_versions_are_rescanned(self, repo):
+    @pytest.mark.parametrize(
+        "old_versions",
+        [
+            {"secrets_regex": "0.1.7", "credential_files": "0.1.0"},
+            {"secrets_regex": "0.1.8", "credential_files": "0.1.1"},
+        ],
+        ids=["last-release", "earlier-on-this-branch"],
+    )
+    def test_entries_of_older_plugin_versions_are_rescanned(self, repo, old_versions):
         first = self._scan_with_cache(repo)
         assert first.exit_code == EXIT_CODES[TLPLevel.RED], first.output
         cache_path = repo / ".zeppelin-cache.json"
         cache = json.loads(cache_path.read_text())
 
         # Rewrite the entries as the old versions would have left them.
+        raw_url = f"postgres://svc_app:{self.STALE}@db-01.corp.exampleco.internal/app"
+        bare = f"deploy:{self.STALE}@registry.corp.exampleco.internal"
+        old_metadata = {
+            "source_url": raw_url,
+            "registry": bare,
+            "registry_key": bare,
+            "hostname": "stalecachehost.corp.exampleco.internal",
+            "host": "stalecachehost.corp.exampleco.internal",
+            "host_class": "internal",
+        }
         poisoned = 0
         for plugins in cache["entries"].values():
-            for plugin, version in self.OLD_VERSIONS.items():
+            for plugin, version in old_versions.items():
                 entry = plugins.get(plugin)
                 if entry is None:
                     continue
                 entry["plugin_version"] = version
                 for finding in entry["findings"]:
-                    raw_url = f"postgres://svc_app:{self.STALE}@db-01.corp.exampleco.internal/app"
-                    bare = f"deploy:{self.STALE}@registry.corp.exampleco.internal"
-                    finding["metadata"].update(
-                        {"source_url": raw_url, "registry": bare, "registry_key": bare}
-                    )
+                    finding["metadata"].update(old_metadata)
                     poisoned += 1
         assert poisoned >= 10, "the fixture should give both plugins cached findings"
         cache_path.write_text(json.dumps(cache))
 
         second = self._scan_with_cache(repo)
         assert second.exit_code == EXIT_CODES[TLPLevel.RED], second.output
-        _assert_no_needle("stdout", second.stdout, [self.STALE[4:]])
-        _assert_no_needle("stderr", second.stderr, [self.STALE[4:]])
+        for needle in (self.STALE[4:], "stalecachehost"):
+            _assert_no_needle("stdout", second.stdout, [needle])
+            _assert_no_needle("stderr", second.stderr, [needle])
 
         # Same findings as the clean run: the stale entries changed nothing.
         # (Order differs between a cold and a warm cache, so compare by id.)
         def by_id(run):
-            return sorted(json.loads(run.stdout)["findings"], key=lambda f: f["id"])
+            payload = json.loads(run.stdout)
+            return sorted(payload["findings"] + payload["suppressed"], key=lambda f: f["id"])
 
         assert by_id(second) == by_id(first)
+        for f in by_id(second):
+            if f["category"] == "secret":
+                assert not HOST_DERIVED_KEYS & set(f["metadata"]), f
 
         # And the cache itself was rewritten by the current versions.
         rewritten = json.loads(cache_path.read_text())
         for plugins in rewritten["entries"].values():
-            for plugin, old in self.OLD_VERSIONS.items():
+            for plugin, old in old_versions.items():
                 if plugin in plugins:
                     assert plugins[plugin]["plugin_version"] != old
         assert self.STALE not in cache_path.read_text()
+        assert "stalecachehost" not in cache_path.read_text()
 
 
 # ---------------------------------------------------------------------------

@@ -319,8 +319,7 @@ The declarations of the built-in plugins, and what each value is:
 |---|---|---|
 | `credential_files` | `format` | constant (`pgpass`, `docker-config`) |
 | | `host_class` | classifier vocabulary |
-| | `host` | the `.pgpass` host field, kept only if it is `*` or a plain host |
-| | `registry`, `registry_key` | `host[:port]` of the Docker `auths` key via `credential_free_host`; omitted when not certain |
+| | `registry_key` | on the registry (INFRASTRUCTURE) finding only: `host[:port]` of the Docker `auths` key via `credential_free_host`; omitted when not certain |
 | `gitleaks` | `gitleaks_rule` | the rule id from the gitleaks rule set (the finding's `rule_id`) |
 | | `entropy` | number |
 | | `fingerprint` | gitleaks' `[commit:]file:rule:line` — the finding's location, which every report prints anyway |
@@ -328,16 +327,15 @@ The declarations of the built-in plugins, and what each value is:
 | | `presidio_score`, `hint_fired_count`, `hint_penalty_applied` | numbers |
 | | `co_occurrence_applied` | boolean |
 | `secrets_regex` | `scheme` | one of the detector's URI schemes |
-| | `host_class` | classifier vocabulary |
-| | `hostname` | the parsed host, kept only when certain and plain |
-| | `source_url` | `scheme://host[:port]` rebuilt from parsed parts |
-| | `source_connection_string` | `Server=<plain host>` |
+| | `host_class` | on the host (INFRASTRUCTURE) finding only: classifier vocabulary |
+| | `source_url` | on the host finding only: `scheme://host[:port]`, the host being that finding's match |
+| | `source_connection_string` | on the host finding only: `Server=<plain host>` |
 | | `alg`, `typ` | a known JOSE name, else the word `other` |
 | | `has_exp`, `has_sub`, `has_iss`, `claim_count` | booleans and a count |
 | `structured_pii` | `co_occurrence_applied`, `pii_dataset` | booleans |
 | `infrastructure`, `regex_pii`, `test_plugin` | — | none (they store nothing in `metadata`) |
 
-Host names are stored and printed on purpose (see `cli-interface` / `no-unmasked-finding-data-in-output` for what that means for a consumer).
+A credential finding carries no host. A plugin that reports a credential together with the host it belongs to SHALL emit the host as a separate INFRASTRUCTURE finding, with the host as its match, and SHALL NOT store the host, or anything derived from it, in the metadata of the `Category.SECRET` finding. Host-derived keys (`host_class`, `source_url`, `source_connection_string`, `registry_key`) appear on INFRASTRUCTURE findings only, where the host is the finding's own match and is therefore masked by the projection.
 
 #### Scenario: plugin without the attribute declares nothing
 

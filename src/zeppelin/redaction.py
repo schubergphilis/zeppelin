@@ -25,9 +25,11 @@ reads flags from it (``co_occurrence_applied``, ``test_context``,
 ``pii_dataset``) and the scan cache round-trips it.
 
 The projection is the last line. The first is that a plugin does not store
-credential-bearing text in the first place; ``credential_free_host`` and
-``is_plain_host`` are the helpers for the most common case, a host taken out
-of a connection string.
+credential-bearing text in the first place. Two rules do most of that work:
+a credential finding carries no host (the host is a finding of its own, an
+INFRASTRUCTURE one, where it is the match and therefore masked), and what an
+INFRASTRUCTURE finding records about its host is reduced with
+``credential_free_host`` / ``is_plain_host``.
 """
 
 from __future__ import annotations
@@ -145,10 +147,10 @@ def parse_credential_free_host(location: str) -> HostPort | None:
 
     ``location`` is a URL or a scheme-less ``[user[:password]@]host[:port][/path]``
     string as found in scanned content. The result is the only part of it that
-    is safe to keep in finding metadata, and the single source of truth for
-    it: a caller keeps what this returns, not what another parser made of the
-    same string. ``None`` means the host cannot be determined unambiguously,
-    and the caller must then keep nothing derived from it:
+    is safe to keep in finding metadata — on an INFRASTRUCTURE finding; a
+    credential finding carries no host at all. ``None`` means the host cannot
+    be determined unambiguously, and the caller must then keep nothing derived
+    from it:
 
     - an ``@`` after the authority (in the path, query or fragment) means a
       password with an unencoded ``/``, ``?`` or ``#`` may have ended the

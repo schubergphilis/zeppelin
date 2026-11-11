@@ -349,6 +349,11 @@ _URI_SCHEME_PATTERN = "|".join(_URI_SCHEMES)
 def _certain_host(match: re.Match[str], full_text: str, parse_url: str) -> HostPort | None:
     """Return the host of a matched connection URL if it is certain, else None.
 
+    Decides how much the INFRASTRUCTURE finding says about its host. The
+    finding is emitted either way; when the host is not certain its match may
+    be a piece of a password, and the finding then records ``scheme`` only —
+    no host class and no source URL (whose port could be password digits).
+
     The host is certain only if nothing could be a continuation of the
     userinfo. Two things can be:
 
@@ -385,8 +390,10 @@ def _emit_connection_string(
     Returns a list of Finding-kwargs dicts.  Each dict will be merged
     with ``file_path``, ``line_number``, and ``plugin`` by the caller.
 
-    Metadata never carries the matched URL or any part of its credentials:
-    it is printed in reports, where the match itself is masked.
+    The SECRET finding carries no host and nothing derived from one: the
+    host is reported by the INFRASTRUCTURE finding, where it is the match and
+    therefore masked. Neither finding's metadata carries the matched URL or
+    any part of its credentials.
     """
     url = match.group(0)
     findings: list[dict[str, Any]] = []
@@ -408,24 +415,6 @@ def _emit_connection_string(
 
     host_class = classify_host(hostname) if hostname else HostClass.UNKNOWN
     is_local = host_class == HostClass.LOCALHOST
-
-    # Metadata is printed in reports, so nothing derived from the host goes
-    # there unless the host is certain (see _certain_host). What is stored is
-    # the host that check approved, not urlparse's reading of the same string;
-    # where the two disagree (an unbracketed IPv6 literal, of which urlparse
-    # returns only the first group) nothing is stored. Detection is unchanged;
-    # only the metadata is withheld.
-    host_metadata: dict[str, Any] = {}
-    source_metadata: dict[str, Any] = {}
-    certain = _certain_host(match, full_text, parse_url)
-    if certain is not None and certain.host.lower() == hostname:
-        approved = HostPort(certain.host.lower(), str(int(certain.port)) if certain.port else "")
-        host_metadata = {"hostname": approved.host, "host_class": str(host_class)}
-        source_metadata = {
-            "host_class": str(host_class),
-            # scheme://host[:port] — no userinfo, path or query; never the match.
-            "source_url": f"{parsed.scheme}://{approved}",
-        }
 
     # --- SECRET finding for password ---
     if password:
@@ -452,13 +441,24 @@ def _emit_connection_string(
                     "confidence": confidence,
                     "match": url,
                     "description": "Database/service connection string with embedded password",
-                    "metadata": {"scheme": parsed.scheme, **host_metadata},
+                    # No host, no host class: see the docstring.
+                    "metadata": {"scheme": parsed.scheme},
                 }
             )
 
     # --- INFRASTRUCTURE finding for host (if private, internal, or public) ---
     if hostname and host_class in (HostClass.PRIVATE, HostClass.INTERNAL, HostClass.PUBLIC):
         host_confidence = 0.70 if host_class == HostClass.PUBLIC else 0.90
+        source_metadata: dict[str, Any] = {}
+        certain = _certain_host(match, full_text, parse_url)
+        if certain is not None:
+            port = str(int(certain.port)) if certain.port else ""
+            source_metadata = {
+                "host_class": str(host_class),
+                # scheme://host[:port] — no userinfo, path or query. The host
+                # is this finding's match, so reports mask it here as well.
+                "source_url": f"{parsed.scheme}://{HostPort(hostname, port)}",
+            }
         findings.append(
             {
                 "rule_id": "connection-string-host",
@@ -537,9 +537,10 @@ def _emit_odbc_connection_string(
             hostname = re.split(r"[,:]", server_value)[0].strip()
             break
 
-    # Nothing derived from the server value goes into metadata unless it is a
-    # plain host: "Data Source=user/password@host" (Oracle easy connect) and
-    # similar forms put credentials in that value.
+    # The INFRASTRUCTURE finding records its host class and source only when
+    # the server value is a plain host: "Data Source=user/password@host"
+    # (Oracle easy connect) and similar forms put credentials in that value.
+    # The SECRET finding records nothing about the host at all.
     host_is_plain = "@" not in server_value and _is_plain_odbc_server(hostname)
 
     host_class = classify_host(hostname) if hostname else HostClass.UNKNOWN
@@ -562,9 +563,7 @@ def _emit_odbc_connection_string(
                 "confidence": confidence,
                 "match": raw,
                 "description": "ODBC/ADO.NET connection string with embedded password",
-                "metadata": (
-                    {"hostname": hostname, "host_class": str(host_class)} if host_is_plain else {}
-                ),
+                "metadata": {},
             }
         )
 
@@ -1209,15 +1208,19 @@ class SecretsRegexPlugin:
     """
 
     name = "secrets_regex"
-    # 0.1.8: connection-string metadata no longer stores the matched URL /
-    # connection string (``source_url``, ``source_connection_string``). Bumped
-    # so cached findings that still carry the raw value are not replayed.
-    version = "0.1.8"
+    # 0.1.9: the SECRET findings for connection strings carry no host
+    # (``hostname``, ``host_class``); the INFRASTRUCTURE findings no longer
+    # store the matched URL / connection string (``source_url``,
+    # ``source_connection_string``), and JWT ``alg`` / ``typ`` are a
+    # vocabulary. Bumped so cached findings with the old metadata are not
+    # replayed. Detection is unchanged.
+    version = "0.1.9"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     # Values printed in reports (see zeppelin.redaction). Connection strings:
-    # scheme, host and host class, and the credential-free source. JWT: the
-    # header's ``alg`` / ``typ`` and structural facts about the payload —
-    # never a claim value, never the token.
+    # the scheme on both findings; host class and the credential-free source
+    # on the INFRASTRUCTURE finding only — a SECRET finding carries no host.
+    # JWT: a known ``alg`` / ``typ`` name and structural facts about the
+    # payload — never a claim value, never the token.
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
         {
             "alg",
@@ -1226,7 +1229,6 @@ class SecretsRegexPlugin:
             "has_iss",
             "has_sub",
             "host_class",
-            "hostname",
             "scheme",
             "source_connection_string",
             "source_url",

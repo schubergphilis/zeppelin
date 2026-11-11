@@ -55,7 +55,7 @@ from zeppelin.fileutil import read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.net_classify import HostClass, classify_host
 from zeppelin.plugins.base import ConfigOption, registry
-from zeppelin.redaction import credential_free_host, is_plain_host
+from zeppelin.redaction import credential_free_host
 
 logger = logging.getLogger(__name__)
 
@@ -164,12 +164,9 @@ def _scan_pgpass(text: str, file_path: str, plugin_name: str) -> list[Finding]:
                     match=password,
                     description="Password in .pgpass file (field 5)",
                     plugin=plugin_name,
-                    # The host field as written, but only when it is a host
-                    # (or the "*" wildcard): metadata is printed in reports.
-                    metadata={
-                        **({"host": host} if host == "*" or is_plain_host(host) else {}),
-                        "format": "pgpass",
-                    },
+                    # No host here: a credential finding carries none. The
+                    # host is reported by the pgpass-host finding below.
+                    metadata={"format": "pgpass"},
                 )
             )
 
@@ -225,8 +222,9 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
             continue
 
         # The key as written can carry credentials ("user:password@host", a
-        # token in the path or query). Metadata is printed in reports, so only
-        # its host[:port] is kept there — or nothing, when that is not certain.
+        # token in the path or query). Metadata is printed in reports, so the
+        # registry finding keeps only its host[:port] — or nothing, when that
+        # is not certain. The password finding keeps nothing about the host.
         registry_location = (
             credential_free_host(registry_host) if isinstance(registry_host, str) else None
         )
@@ -261,10 +259,7 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
                     match=password,
                     description="Password in Docker config.json (base64 auth)",
                     plugin=plugin_name,
-                    metadata={
-                        **({"registry": registry_location} if registry_location else {}),
-                        "format": "docker-config",
-                    },
+                    metadata={"format": "docker-config"},
                 )
             )
 
@@ -362,18 +357,18 @@ class CredentialFilesPlugin:
     """
 
     name = "credential_files"
-    # 0.1.1: metadata no longer stores the Docker ``auths`` key or the .pgpass
-    # host field as written (``registry``, ``registry_key``, ``host``) — only a
-    # verified host[:port]. Bumped so cached findings that still carry the raw
-    # key are not replayed. Detection is unchanged.
-    version = "0.1.1"
+    # 0.1.2: the SECRET findings carry no host (``host``, ``registry``), and
+    # the registry finding stores host[:port] instead of the Docker ``auths``
+    # key as written (``registry_key``). Bumped so cached findings with the
+    # old metadata are not replayed. Detection is unchanged.
+    version = "0.1.2"
     categories: ClassVar[list[Category]] = [Category.SECRET, Category.INFRASTRUCTURE]
-    # Values printed in reports (see zeppelin.redaction). ``host`` is a
-    # verified bare host (or "*"); ``registry`` and ``registry_key`` are the
-    # host[:port] of the registry key, never the key as written. ``format``
-    # and ``host_class`` are fixed vocabularies.
+    # Values printed in reports (see zeppelin.redaction). ``format`` and
+    # ``host_class`` are fixed vocabularies; ``registry_key``, on the registry
+    # (INFRASTRUCTURE) finding only, is the host[:port] of the Docker key,
+    # never the key as written. A SECRET finding carries no host.
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
-        {"format", "host", "host_class", "registry", "registry_key"}
+        {"format", "host_class", "registry_key"}
     )
 
     def __init__(self) -> None:

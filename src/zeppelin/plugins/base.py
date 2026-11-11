@@ -113,8 +113,9 @@ class ScannerPlugin(Protocol):
             ``metadata`` is then replaced by ``[redacted]`` in every output.
             List a key only when its value can never be, or contain, a
             credential or personal data taken from the scanned content — a
-            flag, a score, a classification, a host name. Never the raw match
-            or the text around it. See ``zeppelin.redaction``.
+            flag, a score, a classification. Never the raw match or the text
+            around it, and never a host on a credential finding: the host is
+            a finding of its own. See ``zeppelin.redaction``.
     """
 
     name: str  # Unique plugin identifier (e.g., "regex_pii", "gitleaks")

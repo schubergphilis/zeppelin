@@ -189,7 +189,7 @@ No output of the `scan` command SHALL carry a finding's own raw match, or plugin
 - `--format result-json` and `--summary-json-out` carry no finding-level detail (see `output-formats`).
 - Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
 
-This requirement is about a finding's *own* match. It does NOT promise that a value which is the match of one finding never appears on another: a SECRET finding's metadata names the host its credential belongs to (`hostname`, `host`, `registry`), and that host is the raw match of the sibling INFRASTRUCTURE finding, where it is masked. Host names of internal systems therefore DO appear unmasked in JSON output and in the TUI inspector, by design: they are the context that says which system a credential is for. A consumer that must not publish internal host names SHALL treat JSON output accordingly.
+This requirement is about a finding's *own* match, and one value is the match of two findings: the host of a credentialed connection is reported as an INFRASTRUCTURE finding of its own. For that case the rule is: **a credential finding carries no host; the host is reported by its INFRASTRUCTURE sibling.** No `Category.SECRET` finding SHALL carry a host, or a value derived from one, in its metadata, in any output. A host name therefore appears in output only on the INFRASTRUCTURE finding whose match it is — masked, as `match_redacted` and inside that finding's own metadata.
 
 The interactive finding inspector of the TUI SHALL use the same projection for the description and the metadata. It shows the full match by design (it is the review surface, on the operator's own terminal); it SHALL NOT show a second copy of it, or another finding's credential, through metadata.
 
@@ -200,14 +200,20 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - GIVEN a file containing "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"
 - WHEN the user runs `zeppelin scan --format json`
 - THEN "Zq8SyntheticPw3x" does not occur anywhere in stdout or stderr
-- AND the `connection-string` finding's metadata still contains `scheme`, `hostname` and `host_class`
+- AND the `connection-string` finding's metadata still contains `scheme`
 
-#### Scenario: host name appears on the credential finding and is masked on its own
+#### Scenario: credential finding carries no host
 
 - GIVEN a file containing "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"
 - WHEN the user runs `zeppelin scan --format json`
-- THEN the `connection-string` finding's metadata contains `"hostname": "db-01.corp.exampleco.internal"` unmasked
+- THEN the `connection-string` finding's metadata contains no `hostname`, `host`, `host_class`, `registry` or source key, and "db-01.corp.exampleco.internal" does not occur in anything printed for that finding
 - AND the `connection-string-host` finding, whose match is that host, shows it only as "db-0*************************", in `match_redacted` and inside its own `source_url`
+
+#### Scenario: match fields are unaffected by what metadata a finding carries
+
+- GIVEN any scan
+- WHEN the user runs `zeppelin scan --format json`
+- THEN every finding's `match_redacted` is the first four characters of its raw match followed by asterisks (all asterisks for a match of four characters or fewer) and its `match_length` is the length of the raw match
 
 #### Scenario: no format prints the credential
 
@@ -251,10 +257,10 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 #### Scenario: cache written by an older plugin version is not replayed
 
-- GIVEN a scan cache whose `secrets_regex` entries were written by version 0.1.7 and whose `credential_files` entries by version 0.1.0, with the matched URL under `source_url` and the Docker registry key as written (`deploy:<password>@<host>`) under `registry`
+- GIVEN a scan cache whose `secrets_regex` and `credential_files` entries were written by an earlier version (0.1.7 / 0.1.0, or 0.1.8 / 0.1.1), with the matched URL under `source_url`, the Docker registry key as written (`deploy:<password>@<host>`) under `registry`, and a host under `hostname` / `host` on the credential findings
 - WHEN the user runs `zeppelin scan --format json` with the cache enabled
 - THEN those files are rescanned by the current plugin versions
-- AND none of the cached credentials occurs anywhere in the output, and the cache is rewritten without them
+- AND none of the cached credentials or hosts occurs anywhere in the output, no credential finding carries a host key, and the cache is rewritten without them
 
 #### Scenario: a replayed finding with a credentialed URL is still scrubbed
 

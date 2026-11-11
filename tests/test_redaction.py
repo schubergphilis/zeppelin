@@ -414,7 +414,7 @@ class TestDeclaredPublicKeys:
     @pytest.mark.parametrize(
         ("plugin", "keys"),
         [
-            ("credential_files", {"format", "host", "host_class", "registry", "registry_key"}),
+            ("credential_files", {"format", "host_class", "registry_key"}),
             ("gitleaks", {"entropy", "fingerprint", "gitleaks_rule"}),
             ("structured_pii", {"co_occurrence_applied", "pii_dataset"}),
             (
@@ -437,7 +437,6 @@ class TestDeclaredPublicKeys:
                     "has_iss",
                     "has_sub",
                     "host_class",
-                    "hostname",
                     "scheme",
                     "source_connection_string",
                     "source_url",

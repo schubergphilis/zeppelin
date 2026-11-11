@@ -155,26 +155,29 @@ The ODBC regex requires both a server key and a password key to match. Connectio
 
 Finding metadata is printed in reports, where the match is masked. The connection-string detectors (URI and ODBC/ADO.NET) SHALL therefore never store the matched connection string, its user name, its password, its path or its query string in `Finding.metadata`.
 
+**A credential finding carries no host; the host is reported by its INFRASTRUCTURE sibling.** The SECRET finding SHALL NOT store the host or anything derived from it — no `hostname`, no `host_class`, no source. The INFRASTRUCTURE finding reports the host as its match, which every report masks.
+
 For a URI connection string:
 
-- The SECRET finding's metadata SHALL contain `scheme`, `host_class`, and `hostname`.
-- The INFRASTRUCTURE finding's metadata SHALL contain `scheme`, `host_class`, and `source_url`. `source_url` SHALL be `scheme://host` or `scheme://host:port`. An IPv6 host SHALL be bracketed.
-- Everything derived from the host — `hostname`, `host_class` and `source_url` — SHALL be stored only when the host is certain; otherwise the metadata SHALL contain `scheme` only. Detection (which findings are emitted, their match and confidence) is unchanged either way.
-- **The host is certain only if nothing could be a continuation of the userinfo: it SHALL be treated as uncertain whenever an `@` occurs anywhere after the authority — inside the match (path, query or fragment) or in the rest of the line after the match.** The first half covers a password with an unencoded `/`, `?` or `#`, which ends the authority early. The second covers a password containing a character the detector's pattern stops at (a quote, a backtick, `<`, `>`, whitespace): the match is then cut off inside the password and looks like a complete URL. The rule is deliberately independent of which character ended the match, and deliberately conservative: an e-mail address or a second URL later on the line also withholds the host metadata.
-- The host SHALL also be treated as uncertain when it is not a plain host name or a bracketed IPv6 literal, or when the port is not a valid port number (`credential_free_host`, `shared-data-models` / `finding-report-projection`). An IPv6 literal without brackets is uncertain: it cannot be told from `host:port`, and a URL parser returns only its first group.
-- What is stored SHALL be the host that check approved (lower-cased), not another parser's reading of the same string; where the two differ, nothing SHALL be stored.
+- The SECRET finding's metadata SHALL be `scheme` and nothing else.
+- The INFRASTRUCTURE finding's metadata SHALL contain `scheme`, and — when the host is certain — `host_class` and `source_url`. `source_url` SHALL be `scheme://host` or `scheme://host:port`, where the host is the finding's match; an IPv6 host SHALL be bracketed.
+- The INFRASTRUCTURE finding SHALL be emitted whether or not the host is certain. When it is not, the finding's match may be a piece of a password, and its metadata SHALL be `scheme` only: no class and no source URL (whose port could be password digits) for a guessed host.
+- The host is certain only if nothing could be a continuation of the userinfo: it SHALL be treated as uncertain whenever an `@` occurs anywhere after the authority — inside the match (path, query or fragment) or in the rest of the line after the match. The first half covers a password with an unencoded `/`, `?` or `#`, which ends the authority early. The second covers a password containing a character the detector's pattern stops at (a quote, a backtick, `<`, `>`, whitespace): the match is then cut off inside the password and looks like a complete URL. The rule does not depend on which character ended the match, and is conservative on purpose: an e-mail address or a second URL later on the line also makes the host uncertain.
+- The host SHALL also be treated as uncertain when it is not a plain host name or a bracketed IPv6 literal, or when the port is not a valid port number (`credential_free_host`, `shared-data-models` / `finding-report-projection`).
 
 For an ODBC/ADO.NET connection string:
 
-- The SECRET finding's metadata SHALL contain `hostname` and `host_class`.
-- The INFRASTRUCTURE finding's metadata SHALL contain `host_class` and `source_connection_string`. `source_connection_string` SHALL be `Server=<host>`: the server part only, because keys other than `Password` / `Pwd` (`AccountKey`, `SharedAccessKey`, ...) can carry credentials too.
-- These SHALL be stored only when the server value is a plain host, optionally followed by `\INSTANCE`, and contains no `@`. A server value such as `svc_app/<password>@host:1521/ORCL` (Oracle easy connect) carries credentials; the metadata of both findings SHALL then be empty.
+- The SECRET finding's metadata SHALL be empty.
+- The INFRASTRUCTURE finding's metadata SHALL contain `host_class` and `source_connection_string`, where `source_connection_string` is `Server=<host>`: the server part only, because keys other than `Password` / `Pwd` (`AccountKey`, `SharedAccessKey`, ...) can carry credentials too. These SHALL be stored only when the server value is a plain host, optionally followed by `\INSTANCE`, and contains no `@`. A server value such as `svc_app/<password>@host:1521/ORCL` (Oracle easy connect) carries credentials; the INFRASTRUCTURE finding's metadata SHALL then be empty.
 
-#### Scenario: source_url carries no credentials, path or query
+Detection — which findings are emitted, their match and their confidence — does not depend on any of this.
+
+#### Scenario: credential finding carries the scheme and no host
 
 - GIVEN text containing "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app?sslmode=require"
 - WHEN the connection-string detector runs
-- THEN the INFRASTRUCTURE finding's metadata is {"scheme": "postgres", "host_class": "internal", "source_url": "postgres://db-01.corp.exampleco.internal:5432"}
+- THEN the SECRET finding's metadata is {"scheme": "postgres"}
+- AND the INFRASTRUCTURE finding's match is "db-01.corp.exampleco.internal" and its metadata is {"scheme": "postgres", "host_class": "internal", "source_url": "postgres://db-01.corp.exampleco.internal:5432"}
 
 #### Scenario: password in the query string is not stored
 
@@ -188,51 +191,51 @@ For an ODBC/ADO.NET connection string:
 - WHEN the connection-string detector runs
 - THEN no metadata value of any finding contains "Zq8SyntheticPw3x"
 
-#### Scenario: ambiguous authority stores nothing derived from the host
+#### Scenario: password fragment taken for the host
 
-- GIVEN text containing "mongodb://svc_app:Zq8Synthetic@midsynth.corp.exampleco.internal/Pw3x@db-01.corp.exampleco.internal:27017/app"
+- GIVEN text containing "mongodb://svc_app:Zq8Synthetic@midsynth.corp.exampleco.internal/Pw3x@db-01.corp.exampleco.internal:27017/app", or the same with "#", "?", an apostrophe, a double quote, a backtick, "<", ">" or a space in place of the "/"
 - WHEN the connection-string detector runs
-- THEN a SECRET finding is produced
-- AND the metadata of every finding from that match is {"scheme": "mongodb"}
+- THEN the SECRET finding's metadata is {"scheme": "mongodb"}
+- AND an INFRASTRUCTURE finding is emitted whose match is "midsynth.corp.exampleco.internal" and whose metadata is {"scheme": "mongodb"}
 
-#### Scenario: password ending the authority with "#" or "?"
+#### Scenario: URL literal split across lines inside its password
 
-- GIVEN text containing "postgres://svc_app:Zq8Synthetic@MidSynthFragment#Pw3x@db-01.corp.exampleco.internal:5432/app", and the same with "?" in place of "#"
+- GIVEN a string literal split across two lines after an "@" in the password: a first line ending in "postgres://svc_app:Zq8Synthetic@MidSynthFragment" and a second line starting with "Pw3x@db-01.corp.exampleco.internal:5432/app"
 - WHEN the connection-string detector runs
-- THEN the metadata of every finding is {"scheme": "postgres"}
-- AND "midsynthfragment" does not occur in any metadata value in any letter case
+- THEN the SECRET finding's metadata is {"scheme": "postgres"}
+- AND "midsynthfragment" occurs in no metadata value of any finding, in any letter case
 
-#### Scenario: password cut off by the detector's pattern
-
-- GIVEN a line containing "postgres://svc_app:Zq8Synthetic@MidSynthFragment'Pw3x@db-01.corp.exampleco.internal:5432/app", and the same with a double quote, a backtick, "<", ">" or a space in place of the apostrophe
-- WHEN the connection-string detector runs
-- THEN the match ends before that character, and the metadata of every finding is {"scheme": "postgres"}
-- AND "midsynthfragment" does not occur in any metadata value in any letter case
-
-#### Scenario: an "@" later on the line withholds host metadata and nothing else
+#### Scenario: an "@" later on the line withholds the host finding's class and source, and nothing else
 
 - GIVEN the line "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app?sslmode=require  # owner: jan.devries@exampleco.example"
 - WHEN the connection-string detector runs
 - THEN the same findings are produced as for the line without the comment, with the same match and confidence — the SECRET finding and the INFRASTRUCTURE finding for the host
-- AND the SECRET finding's metadata is {"scheme": "postgres"}
+- AND the INFRASTRUCTURE finding's metadata is {"scheme": "postgres"}
 
 #### Scenario: an "@" on another line does not matter
 
 - GIVEN the same URL on a line of its own, with an e-mail address on the line before and on the line after
 - WHEN the connection-string detector runs
-- THEN the SECRET finding's metadata is {"scheme": "postgres", "hostname": "db-01.corp.exampleco.internal", "host_class": "internal"}
+- THEN the INFRASTRUCTURE finding's metadata contains "source_url": "postgres://db-01.corp.exampleco.internal:5432"
 
-#### Scenario: unencoded "@" inside the password alone keeps the host
+#### Scenario: unencoded "@" inside the password alone keeps the source
 
 - GIVEN text containing "mysql://svc_app:Zq8Synthetic@Pw3x@db-01.corp.exampleco.internal:3306/app"
 - WHEN the connection-string detector runs
-- THEN the SECRET finding's metadata is {"scheme": "mysql", "hostname": "db-01.corp.exampleco.internal", "host_class": "internal"}
+- THEN the INFRASTRUCTURE finding's match is "db-01.corp.exampleco.internal" and its metadata contains "source_url": "mysql://db-01.corp.exampleco.internal:3306"
 
-#### Scenario: IPv6 host without brackets is not stored
+#### Scenario: IPv6 host without brackets
 
 - GIVEN text containing "postgres://svc_app:Zq8SyntheticPw3x@fd00:10::5/app"
 - WHEN the connection-string detector runs
-- THEN a SECRET finding is produced and the metadata of every finding is {"scheme": "postgres"} (not "hostname": "fd00")
+- THEN the SECRET finding's metadata is {"scheme": "postgres"} and no finding stores "fd00" as a host
+
+#### Scenario: ODBC credential finding carries no host
+
+- GIVEN text containing "Server=db-01.corp.exampleco.internal,1433;Database=app;User Id=svc_app;Password=Zq8SyntheticPw3x;"
+- WHEN the ODBC detector runs
+- THEN the SECRET finding's metadata is empty
+- AND the INFRASTRUCTURE finding's metadata is {"host_class": "internal", "source_connection_string": "Server=db-01.corp.exampleco.internal"}
 
 #### Scenario: credentials inside an ODBC server value
 
@@ -240,19 +243,9 @@ For an ODBC/ADO.NET connection string:
 - WHEN the ODBC detector runs
 - THEN a SECRET finding is produced and the metadata of every finding is empty
 
-#### Scenario: ODBC source carries the server only
+#### Known tradeoff: an `@` in a path drops the host finding's class and source
 
-- GIVEN text containing "Server=db-01.corp.exampleco.internal,1433;Database=app;User Id=svc_app;Password=Zq8SyntheticPw3x;"
-- WHEN the ODBC detector runs
-- THEN the INFRASTRUCTURE finding's metadata is {"host_class": "internal", "source_connection_string": "Server=db-01.corp.exampleco.internal"}
-
-#### Known tradeoff: an `@` in a path drops host context
-
-A URL with an `@` in its path — an SFTP URL into a home directory named after an e-mail address, say — has an unambiguous host, but is indistinguishable from the ambiguous case without guessing. Its findings lose `hostname`, `host_class` and `source_url`; the findings themselves, and the host as the INFRASTRUCTURE finding's (masked) match, are unaffected.
-
-#### Known tradeoff: a URL literal split across lines inside its password
-
-The rule looks at one line. A string literal that is split across lines after an `@` in the password — a first line ending in `"postgres://svc_app:<head>@<middle>"` and a second starting with `"<tail>@<host>/app"` — reads, on its first line, as a complete URL whose host is `<middle>`, and nothing on that line says otherwise. `<middle>` is then stored as `hostname`. This needs a password that contains an `@` and a line break placed inside that password.
+A URL with an `@` in its path — an SFTP URL into a home directory named after an e-mail address, say — has an unambiguous host, but is indistinguishable from the ambiguous case without guessing. Its INFRASTRUCTURE finding loses `host_class` and `source_url`; the finding itself, with the host as its (masked) match, is unaffected.
 
 ### Requirement: hardcoded-secret-detection
 
