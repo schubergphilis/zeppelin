@@ -158,13 +158,14 @@ Finding metadata is printed in reports, where the match is masked. The connectio
 For a URI connection string:
 
 - The SECRET finding's metadata SHALL contain `scheme`, `host_class`, and `hostname` (the parsed host).
-- The INFRASTRUCTURE finding's metadata SHALL contain `scheme`, `host_class`, and `source_url`. `source_url` SHALL be `scheme://host` or `scheme://host:port`, rebuilt from the parsed scheme, host and port. An IPv6 host SHALL be bracketed. A port that is not a number SHALL be omitted.
-- When the URI contains an `@` after its authority, the split between userinfo and host is ambiguous: a password with an unencoded `@` and `/` makes the parser take a fragment of the password for the host. In that case `hostname` and `source_url` SHALL be omitted. Detection (which findings are emitted, their match and confidence) is unchanged.
+- The INFRASTRUCTURE finding's metadata SHALL contain `scheme`, `host_class`, and `source_url`. `source_url` SHALL be `scheme://host` or `scheme://host:port`, rebuilt from the parsed scheme, host and port. An IPv6 host SHALL be bracketed.
+- Everything derived from the host — `hostname`, `host_class` and `source_url` — SHALL be stored only when the host is certain, as decided by `credential_free_host` (`shared-data-models` / `finding-report-projection`). It is not certain when an `@` follows the authority, in the path, the query or the fragment: a password with an unencoded `/`, `?` or `#` ends the authority early, and what a URL parser then returns as the host is a piece of the password or the user name. It is not certain either when the host is not a plain host name or IP literal, or the port is not a number. In those cases the metadata SHALL contain `scheme` only. Detection (which findings are emitted, their match and confidence) is unchanged.
 
 For an ODBC/ADO.NET connection string:
 
 - The SECRET finding's metadata SHALL contain `hostname` and `host_class`.
 - The INFRASTRUCTURE finding's metadata SHALL contain `host_class` and `source_connection_string`. `source_connection_string` SHALL be `Server=<host>`: the server part only, because keys other than `Password` / `Pwd` (`AccountKey`, `SharedAccessKey`, ...) can carry credentials too.
+- These SHALL be stored only when the server value is a plain host, optionally followed by `\INSTANCE`, and contains no `@`. A server value such as `svc_app/<password>@host:1521/ORCL` (Oracle easy connect) carries credentials; the metadata of both findings SHALL then be empty.
 
 #### Scenario: source_url carries no credentials, path or query
 
@@ -184,12 +185,31 @@ For an ODBC/ADO.NET connection string:
 - WHEN the connection-string detector runs
 - THEN no metadata value of any finding contains "Zq8UserTokenSynth7x"
 
-#### Scenario: ambiguous authority omits the host
+#### Scenario: ambiguous authority stores nothing derived from the host
 
-- GIVEN text containing "mongodb://svc_app:Zq8Head@Mid/Tail@db-01.corp.exampleco.internal:27017/app"
+- GIVEN text containing "mongodb://svc_app:Zq8Head@midsynth.corp.exampleco.internal/Tail@db-01.corp.exampleco.internal:27017/app"
 - WHEN the connection-string detector runs
-- THEN a SECRET finding is produced whose metadata has no `hostname` key
-- AND no metadata value of any finding contains "mid" in any letter case
+- THEN a SECRET finding is produced
+- AND the metadata of every finding from that match is {"scheme": "mongodb"}
+
+#### Scenario: password ending the authority with "#" or "?"
+
+- GIVEN text containing "postgres://svc_app:Zq8Head@MidSynthFragment#Tail9@db-01.corp.exampleco.internal:5432/app", and the same with "?" in place of "#"
+- WHEN the connection-string detector runs
+- THEN the metadata of every finding is {"scheme": "postgres"}
+- AND "midsynthfragment" does not occur in any metadata value in any letter case
+
+#### Scenario: unencoded "@" inside the password alone keeps the host
+
+- GIVEN text containing "mysql://svc_app:Zq8Head@Tail7x@db-01.corp.exampleco.internal:3306/app"
+- WHEN the connection-string detector runs
+- THEN the SECRET finding's metadata is {"scheme": "mysql", "hostname": "db-01.corp.exampleco.internal", "host_class": "internal"}
+
+#### Scenario: credentials inside an ODBC server value
+
+- GIVEN text containing "Data Source=svc_app/Zq8EzSynthPw3x@db-01.corp.exampleco.internal:1521/ORCL;Password=Zq8SyntheticPw3x;"
+- WHEN the ODBC detector runs
+- THEN a SECRET finding is produced and the metadata of every finding is empty
 
 #### Scenario: ODBC source carries the server only
 
@@ -199,7 +219,7 @@ For an ODBC/ADO.NET connection string:
 
 #### Known tradeoff: an `@` in a path drops host context
 
-A URL such as "sftp://deploy:pw@files.exampleco.internal/home/svc@exampleco/drop" has an unambiguous host, but is indistinguishable from the ambiguous case without re-parsing. Its findings lose `hostname` and `source_url`; the findings themselves, and the host as the INFRASTRUCTURE finding's (masked) match, are unaffected.
+A URL such as "sftp://deploy:pw@files.exampleco.internal/home/svc@exampleco/drop" has an unambiguous host, but is indistinguishable from the ambiguous case without guessing. Its findings lose `hostname`, `host_class` and `source_url`; the findings themselves, and the host as the INFRASTRUCTURE finding's (masked) match, are unaffected.
 
 ### Requirement: hardcoded-secret-detection
 
@@ -392,7 +412,7 @@ The system SHALL assign confidence 0.70 when only the header decodes to valid JS
 
 The system SHALL produce findings with category SECRET and severity HIGH.
 
-The system SHALL extract metadata: alg, typ (if present), and from the payload: has_exp, has_sub, has_iss, claim_count.
+The system SHALL extract metadata: alg, typ (if present), and from the payload: has_exp, has_sub, has_iss, claim_count. The header is decoded from the token, so its values are scanned content: `alg` and `typ` SHALL be stored only when they are a known JOSE algorithm or type name (compared without letter case, and for `typ` without an `application/` prefix); any other value, of any JSON type, SHALL be stored as the word `other`. No claim value SHALL be stored.
 
 Detects JSON Web Tokens by matching the three-part base64url-encoded structure (header.payload.signature), then decoding and validating the header and payload as JSON. Confidence is tiered based on how much of the token successfully decodes.
 

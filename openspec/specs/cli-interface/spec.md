@@ -181,13 +181,15 @@ The `result-json` format is exempt because it carries no finding-level detail, a
 
 ### Requirement: no-unmasked-finding-data-in-output
 
-No output of the `scan` command SHALL carry a finding's raw match, or plugin-supplied finding data that has not passed the report projection (`shared-data-models` / `finding-report-projection`). This holds for every format and every flag combination, for stdout, for stderr, and for the file written by `--summary-json-out`:
+No output of the `scan` command SHALL carry a finding's own raw match, or plugin-supplied finding data that has not passed the report projection (`shared-data-models` / `finding-report-projection`). This holds for every format and every flag combination, for stdout, for stderr, and for the file written by `--summary-json-out`:
 
-- `--format json` SHALL emit each finding's `description` and `metadata` as their report projection. No key of a finding's `metadata` SHALL be dropped; only values change (a withheld value is the string `[redacted]`).
+- `--format json` SHALL emit each finding's `description` and `metadata` as their report projection. A metadata entry the producing plugin has not declared public SHALL be emitted as `"[redacted-key-N]": "[redacted]"` — one entry per withheld key, carrying neither its value nor its name.
 - `--format sarif` SHALL emit the description projection in `results[].message.text` and `tool.driver.rules[].shortDescription.text`.
 - The terminal table and the plain text output print neither `description` nor `metadata`; they SHALL continue to print only the redacted match.
 - `--format result-json` and `--summary-json-out` carry no finding-level detail (see `output-formats`).
 - Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
+
+This requirement is about a finding's *own* match. It does NOT promise that a value which is the match of one finding never appears on another: a SECRET finding's metadata names the host its credential belongs to (`hostname`, `host`, `registry`), and that host is the raw match of the sibling INFRASTRUCTURE finding, where it is masked. Host names of internal systems therefore DO appear unmasked in JSON output and in the TUI inspector, by design: they are the context that says which system a credential is for. A consumer that must not publish internal host names SHALL treat JSON output accordingly.
 
 The interactive finding inspector of the TUI SHALL use the same projection for the description and the metadata. It shows the full match by design (it is the review surface, on the operator's own terminal); it SHALL NOT show a second copy of it, or another finding's credential, through metadata.
 
@@ -200,6 +202,13 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - THEN "Zq8SyntheticPw3x" does not occur anywhere in stdout or stderr
 - AND the `connection-string` finding's metadata still contains `scheme`, `hostname` and `host_class`
 
+#### Scenario: host name appears on the credential finding and is masked on its own
+
+- GIVEN a file containing "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"
+- WHEN the user runs `zeppelin scan --format json`
+- THEN the `connection-string` finding's metadata contains `"hostname": "db-01.corp.exampleco.internal"` unmasked
+- AND the `connection-string-host` finding, whose match is that host, shows it only as "db-0*************************", in `match_redacted` and inside its own `source_url`
+
 #### Scenario: no format prints the credential
 
 - GIVEN a repository with credentialed connection URLs (passwords containing `@`, `:`, `/` and percent-encoding, a password in the query string, URLs inside JSON and YAML values), an ODBC connection string, a `.pgpass` file and a Docker `config.json`
@@ -210,9 +219,22 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 - GIVEN a plugin that stores the raw match under an undeclared metadata key, under a declared key, and in the description
 - WHEN the user runs `zeppelin scan --format json`
-- THEN the undeclared key's value is "[redacted]"
+- THEN the undeclared entry is emitted as "[redacted-key-1]": "[redacted]"
 - AND the declared key's value and the description show the redacted match
 - AND the raw match does not occur anywhere in the output
+
+#### Scenario: plugin whose metadata key name is itself secret-like
+
+- GIVEN a plugin that stores a value under an undeclared key whose name is "Zq8SyntheticPw3x"
+- WHEN the user runs `zeppelin scan --format json`
+- THEN "Zq8SyntheticPw3x" does not occur anywhere in the output, not even masked
+
+#### Scenario: plugin that writes under a key name the pipeline owns
+
+- GIVEN a plugin that stores "plugin wrote Zq8SyntheticPw3x" under `boost_reason` and "key=Zq8SyntheticPw3x" under `file_type_context`
+- WHEN the user runs `zeppelin scan --format json`
+- THEN "Zq8SyntheticPw3x" does not occur anywhere in the output
+- AND `boost_reason` and `file_type_context`, if present on the finding, hold what the pipeline wrote
 
 #### Scenario: plugin that stores a different secret than its match
 
@@ -227,9 +249,16 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - THEN the DEBUG lines on stderr name the candidate as "Klau*********"
 - AND the full name does not occur anywhere on stderr
 
-#### Scenario: findings replayed from a cache written by an older version
+#### Scenario: cache written by an older plugin version is not replayed
 
-- GIVEN a cached `connection-string-host` finding whose metadata still holds the full credentialed URL under `source_url`
+- GIVEN a scan cache whose `secrets_regex` entries were written by version 0.1.7 and whose `credential_files` entries by version 0.1.0, with the matched URL under `source_url` and the Docker registry key as written (`deploy:<password>@<host>`) under `registry`
+- WHEN the user runs `zeppelin scan --format json` with the cache enabled
+- THEN those files are rescanned by the current plugin versions
+- AND none of the cached credentials occurs anywhere in the output, and the cache is rewritten without them
+
+#### Scenario: a replayed finding with a credentialed URL is still scrubbed
+
+- GIVEN a `connection-string-host` finding whose metadata holds the full credentialed URL under `source_url`
 - WHEN the finding is rendered with `--format json`
 - THEN the URL's userinfo is replaced by `***` and the password does not occur in the output
 

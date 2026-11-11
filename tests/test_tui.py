@@ -2304,7 +2304,8 @@ class TestFindingInspectorMetadataProjection:
                 assert "scheme: postgres" in metadata
                 assert "host_class: internal" in metadata
                 # Shown literally — not swallowed as a Textual style tag.
-                assert "undeclared_copy: [redacted]" in metadata
+                assert "[redacted-key-1]: [redacted]" in metadata
+                assert "undeclared_copy" not in metadata
                 assert "source_url: postgres://***@" in metadata
 
         _run(_test())

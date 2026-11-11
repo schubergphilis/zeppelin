@@ -637,6 +637,12 @@ class TestPluginInterface:
         assert len(parts) == 3
         assert all(p.isdigit() for p in parts)
 
+    def test_version(self):
+        # 0.1.1: metadata no longer stores the Docker auths key or the .pgpass
+        # host field as written. Cached findings carrying the raw key must not
+        # be replayed, so the version is pinned here. Detection is unchanged.
+        assert CredentialFilesPlugin().version == "0.1.1"
+
     def test_categories(self):
         plugin = CredentialFilesPlugin()
         assert Category.SECRET in plugin.categories
@@ -808,3 +814,115 @@ class TestDockerConfigEmptyPassword:
         assert not any(f.rule_id == "docker-auth-password" for f in findings)
         # But the registry host should still produce an infra finding.
         assert any(f.rule_id == "docker-auth-registry" for f in findings)
+
+
+# ---------------------------------------------------------------------------
+# Metadata never stores the registry key or host field as written
+# ---------------------------------------------------------------------------
+
+_REG = "registry.corp.exampleco.internal"
+
+
+def _metadata_text(findings: list) -> str:
+    return repr([f.metadata for f in findings]).lower()
+
+
+class TestDockerRegistryMetadataIsHostOnly:
+    """Metadata is printed in reports; the Docker ``auths`` key is scanned text.
+
+    Spec: docker-config-detection (metadata)
+
+    These assert on ``Finding.metadata`` itself: the plugin must not hold the
+    key as written at all, so neither the cache nor a renderer can pick a
+    credential up from it.
+    """
+
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            (_REG, _REG),
+            (f"{_REG}:5000", f"{_REG}:5000"),
+            (f"https://{_REG}/v2/", _REG),
+            ("https://index.docker.io/v1/", "index.docker.io"),
+            # Credentials written into the key, with and without a scheme.
+            (f"https://deploy:Zq8RegKeySynthPw3x@{_REG}", _REG),
+            (f"deploy:Zq8RegKeySynthPw3x@{_REG}", _REG),
+            (f"deploy:Zq8RegKey@SynthPw3x@{_REG}:5000", f"{_REG}:5000"),
+            # A token in the path or the query string of the key.
+            (f"https://{_REG}/v2/Zq8RegKeySynthPw3x/", _REG),
+            (f"{_REG}/?token=Zq8RegKeySynthPw3x", _REG),
+        ],
+    )
+    def test_secret_finding_registry_is_host_and_port(self, tmp_path, key, expected):
+        content = _docker_config({key: {"auth": _b64_auth("deploy", "Str0ng!Pass#1")}})
+        findings = _scan_files(tmp_path, {".docker/config.json": content})
+        secret = next(f for f in findings if f.rule_id == "docker-auth-password")
+        assert secret.metadata == {"registry": expected, "format": "docker-config"}
+        assert "regkey" not in _metadata_text(findings)
+        assert "deploy" not in _metadata_text(findings)
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            # A reserved character in the password ends the authority early:
+            # the host cannot be told from a piece of the password.
+            f"deploy:Zq8RegKey/SynthPw3x@{_REG}",
+            f"deploy:1234/SynthPw3x@{_REG}",
+            f"https://deploy:Zq8RegKey@midsynth.corp.exampleco.internal#SynthPw3x@{_REG}",
+            f"https://deploy:Zq8RegKey@midsynth.corp.exampleco.internal?SynthPw3x@{_REG}",
+            # Not a host at all.
+            f"deploy Zq8RegKeySynthPw3x {_REG}",
+            f"{_REG}:port",
+        ],
+    )
+    def test_registry_is_omitted_when_the_host_is_not_certain(self, tmp_path, key):
+        content = _docker_config({key: {"auth": _b64_auth("deploy", "Str0ng!Pass#1")}})
+        findings = _scan_files(tmp_path, {".docker/config.json": content})
+        secret = next(f for f in findings if f.rule_id == "docker-auth-password")
+        # The password finding itself is unaffected.
+        assert secret.match == "Str0ng!Pass#1"
+        assert secret.metadata == {"format": "docker-config"}
+        for f in findings:
+            assert "registry_key" not in f.metadata
+        text = _metadata_text(findings)
+        for needle in ("regkey", "synthpw3x", "midsynth", "deploy", "1234"):
+            assert needle not in text
+
+    def test_infrastructure_finding_registry_key_is_host_and_port(self, tmp_path):
+        key = f"https://{_REG}:5000/v2/Zq8RegKeySynthPw3x/?token=Zq8RegKeySynthPw3x"
+        content = _docker_config({key: {"auth": _b64_auth("deploy", "Str0ng!Pass#1")}})
+        findings = _scan_files(tmp_path, {".docker/config.json": content})
+        infra = next(f for f in findings if f.rule_id == "docker-auth-registry")
+        assert infra.match == _REG
+        assert infra.metadata == {
+            "host_class": "internal",
+            "registry_key": f"{_REG}:5000",
+            "format": "docker-config",
+        }
+
+
+class TestPgpassHostMetadataIsAHost:
+    """Spec: pgpass-detection (metadata)"""
+
+    @pytest.mark.parametrize(
+        "host", ["db-04.corp.exampleco.internal", "10.2.3.4", "localhost", "*"]
+    )
+    def test_host_or_wildcard_is_kept(self, tmp_path, host):
+        findings = _scan_files(tmp_path, {".pgpass": f"{host}:5432:app:svc_app:Str0ng!Pass#1\n"})
+        secret = next(f for f in findings if f.rule_id == "pgpass-password")
+        assert secret.metadata == {"host": host, "format": "pgpass"}
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "/var/run/postgresql",  # socket directory: a path, not a host
+            "svc_app@db-04.corp.exampleco.internal",
+            "db-04.corp.exampleco.internal?token=Zq8PgHostSynthPw3x",
+            "Zq8PgHost SynthPw3x",
+        ],
+    )
+    def test_anything_else_is_omitted(self, tmp_path, host):
+        findings = _scan_files(tmp_path, {".pgpass": f"{host}:5432:app:svc_app:Str0ng!Pass#1\n"})
+        secret = next(f for f in findings if f.rule_id == "pgpass-password")
+        assert secret.match == "Str0ng!Pass#1"
+        assert secret.metadata == {"format": "pgpass"}

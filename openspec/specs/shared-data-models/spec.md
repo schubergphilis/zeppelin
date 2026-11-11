@@ -177,8 +177,10 @@ A Finding carries three pieces of plugin-supplied text: `match`, `description` a
 The metadata projection SHALL be default-deny:
 
 - A metadata key SHALL be printed with its value only when the key is declared public, either by the plugin that produced the finding (see `shared-plugin-system` / `plugin-public-metadata-keys`) or by the pipeline for the keys the pipeline itself writes during context adjustment (`boost_reason`, `co_occurrence_applied`, `confidence_boost`, `confidence_lowered`, `file_type`, `file_type_adjustment`, `file_type_context`, `lowering_reason`, `pii_dataset`, `test_context`).
-- The value of any other key SHALL be replaced by the literal string `[redacted]`, whatever its type. The key SHALL remain present so the omission is visible.
+- Any other entry SHALL be printed as `"[redacted-key-N]": "[redacted]"`, whatever its type: neither its value nor its name, because an undeclared name is as untrusted as its value. `N` counts the withheld keys of the finding from 1, in insertion order, so each withheld key remains visible as one entry.
 - A finding whose plugin is not registered, or declares no public keys, SHALL expose pipeline keys only.
+- `co_occurrence_applied` and `pii_dataset` are flags that plugins and the pipeline both write. They SHALL be printed only while their value is a boolean; any other value SHALL be withheld like an undeclared key.
+- The other pipeline keys are reserved for the pipeline. The scanner SHALL discard whatever a plugin stored under them — on fresh findings and on findings replayed from the cache — before any pipeline pass writes them, so that a value printed under a reserved key was written by the pipeline.
 
 The value of a declared key, and the description, SHALL additionally be scrubbed before printing:
 
@@ -187,13 +189,48 @@ The value of a declared key, and the description, SHALL additionally be scrubbed
 
 Scrubbing SHALL recurse into lists and mappings (including mapping keys). Booleans, numbers and null under a declared key SHALL be emitted unchanged. A value that is not a JSON scalar or container SHALL be converted to text and scrubbed as a string.
 
-The projection exists because a value derived from the raw match — the connection URL a host was parsed from, for instance — printed next to a masked match defeats the masking. Declaring a key public states what a plugin intends to store there; the scrub covers the two ways that intent is most easily broken (copying the match, keeping a credentialed URL). It is not a general secret detector: a declared key holding a credential that is neither the finding's own match nor in a URL credential position is printed, which is why the set of declared keys is small and reviewed.
+The projection exists because a value derived from the raw match — the connection URL a host was parsed from, for instance — printed next to a masked match defeats the masking. Declaring a key public states what a plugin intends to store there; the scrub covers the two ways that intent is most easily broken (copying the match, keeping a credentialed URL).
+
+The scrub is a safety net with known limits, not a secret detector. Under a declared key, and in the description, the following ARE printed: a credential that is neither the finding's own match nor in a URL credential position (another secret, a `key=value` pair, a scheme-less `user:password@host`, a token in a URL path); a transformed copy of the match (different letter case, percent- or base64-encoded, split across values); a URL whose password contains whitespace or a quote; and the keys of a mapping stored as a value. The first line of defence is therefore that a plugin stores no scanned text under a declared key without first reducing it to something that cannot contain a credential (see `shared-plugin-system` / `plugin-public-metadata-keys`), which is why the set of declared keys is small and reviewed.
+
+The system SHALL provide two helpers for that reduction. `is_plain_host(text)` SHALL be true only for a bare host name (letters, digits, `_`, `-`, `.`) or an IP literal. `credential_free_host(location)` SHALL reduce a URL, or a scheme-less `[user[:password]@]host[:port][/path]` string, to `host[:port]`, taking the host after the last `@` of the authority, and SHALL return nothing when the host is not certain: when an `@` follows the authority (in the path, query or fragment), when the host is not a plain host, or when the port is not a number.
 
 #### Scenario: undeclared key is withheld
 
 - GIVEN a finding from a plugin that declares no public metadata keys, with metadata {"raw_line": "PASSWORD=An0therSyntheticPw9"}
 - WHEN the metadata projection is built
-- THEN the result is {"raw_line": "[redacted]"}
+- THEN the result is {"[redacted-key-1]": "[redacted]"}
+
+#### Scenario: undeclared key name is not printed
+
+- GIVEN a finding with metadata {"note": "ok", "An0therSyntheticPw9": true, "raw": "x"} whose plugin declares only "note"
+- WHEN the metadata projection is built
+- THEN the result is {"note": "ok", "[redacted-key-1]": "[redacted]", "[redacted-key-2]": "[redacted]"}
+
+#### Scenario: pipeline flag carrying a string is withheld
+
+- GIVEN a finding with metadata {"pii_dataset": "Zq8SyntheticPw3x"}
+- WHEN the metadata projection is built
+- THEN the result is {"[redacted-key-1]": "[redacted]"}
+
+#### Scenario: plugin value under a reserved pipeline key is discarded
+
+- GIVEN a plugin that returns a finding with metadata {"boost_reason": "plugin wrote Zq8SyntheticPw3x", "note": "kept"}
+- WHEN the scanner takes the finding into the pipeline
+- THEN the finding's metadata no longer contains the plugin's `boost_reason`
+- AND "note" is unchanged
+
+#### Scenario: host cannot be determined from an ambiguous location
+
+- GIVEN the location "postgres://svc_app:Zq8Head@MidSynthFragment#Tail9@db-01.corp.exampleco.internal:5432/app"
+- WHEN it is reduced with credential_free_host
+- THEN the result is nothing (not "midsynthfragment", which is a piece of the password)
+
+#### Scenario: scheme-less location with credentials is reduced to its host
+
+- GIVEN the location "deploy:Zq8SyntheticPw3x@registry.corp.exampleco.internal:5000"
+- WHEN it is reduced with credential_free_host
+- THEN the result is "registry.corp.exampleco.internal:5000"
 
 #### Scenario: declared key holding the raw match is masked
 
@@ -217,7 +254,7 @@ The projection exists because a value derived from the raw match — the connect
 
 - GIVEN a finding from an unregistered plugin with metadata {"test_context": true, "confidence_boost": 0.24, "internal": "x"}
 - WHEN the metadata projection is built
-- THEN the result is {"test_context": true, "confidence_boost": 0.24, "internal": "[redacted]"}
+- THEN the result is {"test_context": true, "confidence_boost": 0.24, "[redacted-key-1]": "[redacted]"}
 
 #### Scenario: description embedding the match is masked
 

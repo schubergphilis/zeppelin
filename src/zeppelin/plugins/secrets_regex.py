@@ -94,6 +94,7 @@ from zeppelin.fileutil import line_index, line_number, read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.net_classify import HostClass, classify_host
 from zeppelin.plugins.base import ConfigOption, registry
+from zeppelin.redaction import credential_free_host, is_plain_host
 
 logger = logging.getLogger(__name__)
 
@@ -353,6 +354,8 @@ def _credential_free_url(parsed: urllib.parse.ParseResult, hostname: str) -> str
     original string: the userinfo, the path and the query string can each carry
     the password (``?password=...``, or a path that is really the tail of a
     password containing an unencoded ``/``), so none of them is copied.
+
+    Only call this for a URL whose host ``credential_free_host`` accepted.
     """
     host = f"[{hostname}]" if ":" in hostname else hostname
     try:
@@ -396,11 +399,21 @@ def _emit_connection_string(
     host_class = classify_host(hostname) if hostname else HostClass.UNKNOWN
     is_local = host_class == HostClass.LOCALHOST
 
-    # An "@" after the authority means the userinfo/host split is ambiguous: a
-    # password with an unencoded "@" and "/" makes urlparse take a fragment of
-    # the password for the host. Detection is unchanged, but that "host" must
-    # not be copied into metadata, where it would be printed unmasked.
-    host_is_reliable = "@" not in parsed.path
+    # Metadata is printed in reports, so nothing derived from the host goes
+    # there unless the host is certain. It is not when an "@" follows the
+    # authority — in the path, the query or the fragment: a password with an
+    # unencoded "/", "?" or "#" ends the authority early, and what urlparse
+    # then returns as the host is a piece of the password or the user name.
+    # Detection is unchanged; only the metadata is withheld.
+    host_metadata: dict[str, Any] = {}
+    source_metadata: dict[str, Any] = {}
+    if hostname and credential_free_host(parse_url) is not None:
+        host_metadata = {"hostname": hostname, "host_class": str(host_class)}
+        source_metadata = {
+            "host_class": str(host_class),
+            # Credentials, path and query stripped — never the match.
+            "source_url": _credential_free_url(parsed, hostname),
+        }
 
     # --- SECRET finding for password ---
     if password:
@@ -427,11 +440,7 @@ def _emit_connection_string(
                     "confidence": confidence,
                     "match": url,
                     "description": "Database/service connection string with embedded password",
-                    "metadata": {
-                        "scheme": parsed.scheme,
-                        **({"hostname": hostname} if host_is_reliable else {}),
-                        "host_class": str(host_class),
-                    },
+                    "metadata": {"scheme": parsed.scheme, **host_metadata},
                 }
             )
 
@@ -446,16 +455,7 @@ def _emit_connection_string(
                 "confidence": host_confidence,
                 "match": hostname,
                 "description": f"Host in connection string ({host_class})",
-                "metadata": {
-                    "scheme": parsed.scheme,
-                    "host_class": str(host_class),
-                    # Credentials, path and query stripped — never the match.
-                    **(
-                        {"source_url": _credential_free_url(parsed, hostname)}
-                        if host_is_reliable
-                        else {}
-                    ),
-                },
+                "metadata": {"scheme": parsed.scheme, **source_metadata},
             }
         )
 
@@ -471,6 +471,14 @@ _ODBC_PASSWORD_KEYS = frozenset({"password", "pwd"})
 _ODBC_SERVER_KEYS = frozenset({"server", "data source", "host", "addr", "address"})
 _ODBC_TRUSTED_KEYS = frozenset({"trusted_connection", "integrated security"})
 _ODBC_TRUSTED_VALUES = frozenset({"true", "yes", "sspi"})
+
+
+def _is_plain_odbc_server(server: str) -> bool:
+    """Whether an ODBC server value is a bare host, optionally ``host\\INSTANCE``."""
+    host, sep, instance = server.partition("\\")
+    if sep and not re.fullmatch(r"[A-Za-z0-9_$#]+", instance):
+        return False
+    return is_plain_host(host)
 
 
 def _parse_odbc_kvpairs(raw: str) -> dict[str, str]:
@@ -509,12 +517,18 @@ def _emit_odbc_connection_string(
 
     # Extract server/host
     hostname = ""
+    server_value = ""
     for skey in _ODBC_SERVER_KEYS:
         if skey in kvpairs:
-            hostname = kvpairs[skey]
+            server_value = kvpairs[skey]
             # Strip port suffix if present (e.g. "myserver,1433" or "myserver:1433")
-            hostname = re.split(r"[,:]", hostname)[0].strip()
+            hostname = re.split(r"[,:]", server_value)[0].strip()
             break
+
+    # Nothing derived from the server value goes into metadata unless it is a
+    # plain host: "Data Source=user/password@host" (Oracle easy connect) and
+    # similar forms put credentials in that value.
+    host_is_plain = "@" not in server_value and _is_plain_odbc_server(hostname)
 
     host_class = classify_host(hostname) if hostname else HostClass.UNKNOWN
     is_local = host_class == HostClass.LOCALHOST
@@ -536,10 +550,9 @@ def _emit_odbc_connection_string(
                 "confidence": confidence,
                 "match": raw,
                 "description": "ODBC/ADO.NET connection string with embedded password",
-                "metadata": {
-                    "hostname": hostname,
-                    "host_class": str(host_class),
-                },
+                "metadata": (
+                    {"hostname": hostname, "host_class": str(host_class)} if host_is_plain else {}
+                ),
             }
         )
 
@@ -554,13 +567,17 @@ def _emit_odbc_connection_string(
                 "confidence": host_confidence,
                 "match": hostname,
                 "description": f"Host in ODBC connection string ({host_class})",
-                "metadata": {
-                    "host_class": str(host_class),
-                    # The server part only. The other key-value pairs are not
-                    # copied: besides Password/Pwd, keys such as AccountKey or
-                    # SharedAccessKey carry credentials too.
-                    "source_connection_string": f"Server={hostname}",
-                },
+                # The server part only. The other key-value pairs are not
+                # copied: besides Password/Pwd, keys such as AccountKey or
+                # SharedAccessKey carry credentials too.
+                "metadata": (
+                    {
+                        "host_class": str(host_class),
+                        "source_connection_string": f"Server={hostname}",
+                    }
+                    if host_is_plain
+                    else {}
+                ),
             }
         )
 
@@ -760,6 +777,89 @@ def _base64url_decode(s: str) -> bytes | None:
         return None
 
 
+# JOSE "alg" values (IANA JSON Web Signature and Encryption Algorithms registry).
+_JWT_ALGORITHMS: frozenset[str] = frozenset(
+    name.lower()
+    for name in [
+        "none",
+        "HS256",
+        "HS384",
+        "HS512",
+        "RS256",
+        "RS384",
+        "RS512",
+        "ES256",
+        "ES256K",
+        "ES384",
+        "ES512",
+        "PS256",
+        "PS384",
+        "PS512",
+        "EdDSA",
+        "Ed25519",
+        "Ed448",
+        "RSA1_5",
+        "RSA-OAEP",
+        "RSA-OAEP-256",
+        "RSA-OAEP-384",
+        "RSA-OAEP-512",
+        "A128KW",
+        "A192KW",
+        "A256KW",
+        "dir",
+        "ECDH-ES",
+        "ECDH-ES+A128KW",
+        "ECDH-ES+A192KW",
+        "ECDH-ES+A256KW",
+        "A128GCMKW",
+        "A192GCMKW",
+        "A256GCMKW",
+        "PBES2-HS256+A128KW",
+        "PBES2-HS384+A192KW",
+        "PBES2-HS512+A256KW",
+    ]
+)
+
+# Common JOSE "typ" values, compared without an "application/" prefix.
+_JWT_TYPES: frozenset[str] = frozenset(
+    name.lower()
+    for name in [
+        "JWT",
+        "JWS",
+        "JWE",
+        "JOSE",
+        "JOSE+JSON",
+        "at+jwt",
+        "dpop+jwt",
+        "secevent+jwt",
+        "logout+jwt",
+        "kb+jwt",
+        "token-introspection+jwt",
+        "oauth-authz-req+jwt",
+        "entity-statement+jwt",
+        "sd-jwt",
+        "vc+sd-jwt",
+        "jwk+json",
+        "jwk-set+json",
+    ]
+)
+
+_UNKNOWN_HEADER_VALUE = "other"
+
+
+def _known_header_value(value: Any, vocabulary: frozenset[str]) -> str:
+    """Return a JWT header value if it is a known name, else ``"other"``.
+
+    Matching ignores case and an ``application/`` prefix; the value is
+    returned as written, which is safe because it then equals a known name.
+    """
+    if isinstance(value, str):
+        name = value.lower().removeprefix("application/")
+        if name in vocabulary:
+            return value
+    return _UNKNOWN_HEADER_VALUE
+
+
 def _emit_jwt(
     match: re.Match[str],
     full_text: str,
@@ -819,12 +919,14 @@ def _emit_jwt(
     else:
         confidence = 0.70
 
-    # Extract structural metadata
+    # Extract structural metadata. The header is decoded from the token, so
+    # its values are scanned content: only a recognised algorithm / type name
+    # is kept, anything else is recorded as "other".
     metadata: dict[str, Any] = {
-        "alg": header.get("alg"),
+        "alg": _known_header_value(header.get("alg"), _JWT_ALGORITHMS),
     }
     if has_typ:
-        metadata["typ"] = header.get("typ")
+        metadata["typ"] = _known_header_value(header.get("typ"), _JWT_TYPES)
     if payload_valid:
         metadata["has_exp"] = "exp" in payload_data
         metadata["has_sub"] = "sub" in payload_data

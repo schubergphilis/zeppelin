@@ -55,6 +55,7 @@ from zeppelin.fileutil import read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.net_classify import HostClass, classify_host
 from zeppelin.plugins.base import ConfigOption, registry
+from zeppelin.redaction import credential_free_host, is_plain_host
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +164,12 @@ def _scan_pgpass(text: str, file_path: str, plugin_name: str) -> list[Finding]:
                     match=password,
                     description="Password in .pgpass file (field 5)",
                     plugin=plugin_name,
-                    metadata={"host": host, "format": "pgpass"},
+                    # The host field as written, but only when it is a host
+                    # (or the "*" wildcard): metadata is printed in reports.
+                    metadata={
+                        **({"host": host} if host == "*" or is_plain_host(host) else {}),
+                        "format": "pgpass",
+                    },
                 )
             )
 
@@ -218,6 +224,13 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
         if not isinstance(entry, dict):
             continue
 
+        # The key as written can carry credentials ("user:password@host", a
+        # token in the path or query). Metadata is printed in reports, so only
+        # its host[:port] is kept there — or nothing, when that is not certain.
+        registry_location = (
+            credential_free_host(registry_host) if isinstance(registry_host, str) else None
+        )
+
         auth_value = entry.get("auth")
         if not isinstance(auth_value, str) or not auth_value:
             continue
@@ -249,7 +262,7 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
                     description="Password in Docker config.json (base64 auth)",
                     plugin=plugin_name,
                     metadata={
-                        "registry": registry_host,
+                        **({"registry": registry_location} if registry_location else {}),
                         "format": "docker-config",
                     },
                 )
@@ -283,7 +296,11 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
                             plugin=plugin_name,
                             metadata={
                                 "host_class": str(host_class),
-                                "registry_key": registry_host,
+                                **(
+                                    {"registry_key": registry_location}
+                                    if registry_location
+                                    else {}
+                                ),
                                 "format": "docker-config",
                             },
                         )
@@ -345,12 +362,16 @@ class CredentialFilesPlugin:
     """
 
     name = "credential_files"
-    version = "0.1.0"
+    # 0.1.1: metadata no longer stores the Docker ``auths`` key or the .pgpass
+    # host field as written (``registry``, ``registry_key``, ``host``) — only a
+    # verified host[:port]. Bumped so cached findings that still carry the raw
+    # key are not replayed. Detection is unchanged.
+    version = "0.1.1"
     categories: ClassVar[list[Category]] = [Category.SECRET, Category.INFRASTRUCTURE]
-    # Values printed in reports (see zeppelin.redaction). ``host``, ``registry``
-    # and ``registry_key`` are the host field / registry key as written in the
-    # file — infrastructure context, not the password. ``format`` and
-    # ``host_class`` are fixed vocabularies.
+    # Values printed in reports (see zeppelin.redaction). ``host`` is a
+    # verified bare host (or "*"); ``registry`` and ``registry_key`` are the
+    # host[:port] of the registry key, never the key as written. ``format``
+    # and ``host_class`` are fixed vocabularies.
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
         {"format", "host", "host_class", "registry", "registry_key"}
     )

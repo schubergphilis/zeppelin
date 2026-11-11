@@ -52,8 +52,43 @@ PW_ODBC = "Zq8OdbcSynthPw3x"
 PW_DOCKER = "Zq8DockerSynthPw3x"
 PW_REGISTRY = "Zq8RegistrySynthPw3x"
 PW_PGPASS = "Zq8PgpassSynthPw3x"
+# "@" followed by a character that ends the URL authority: the text between
+# them is what a URL parser takes for the host.
+PW_AT_HASH = "Zq8HashHeadSynth@HashMidSynth#HashTailSynth7x"
+PW_AT_QM = "Zq8QmHeadSynth@QmMidSynth?QmTailSynth7x"
+PW_AT_SLASH_HOSTLIKE = "Zq8HlkHeadSynth@hlkmidsynth.corp.exampleco.internal/HlkTailSynth7x"
+PW_BRACKET_OPEN = "Zq8BrkHeadSynth[BrkTailSynth7x"
+PW_BRACKET_CLOSE = "Zq8BrcHeadSynth]BrcTailSynth7x"
+# Oracle easy-connect: credentials inside the ODBC server value.
+PW_EZ = "Zq8EzHeadSynth7x"
+PW_EZ_PASSWORD = "Zq8EzPwSynth7x"
+PW_ODBC_PUBLIC = "Zq8OdbcPubSynthPw3x"
+# Docker registry keys written with a credential in them.
+PW_REG_BARE = "Zq8RegBareSynthPw3x"
+PW_REG_PATH = "Zq8RegPathSynthPw3x"
+PW_REG_QUERY = "Zq8RegQuerySynthPw3x"
+# A JSON key that is itself a credentialed URL.
+PW_KEY_URL = "Zq8KeyUrlSynthPw3x"
+PW_KEY_VALUE = "Zq8KeyValSynthPw3x"
+# A JWT whose header carries free text where the algorithm name belongs.
+PW_JWT_ALG = "Zq8JwtAlgSynthPw3x"
+JWT_SIG = "Zq8JwtSigSynthValueForTestingOnly7x1234"
 
 DOCKER_AUTH = base64.b64encode(f"deploy:{PW_DOCKER}".encode()).decode()
+
+
+def _docker_auth(n: int) -> str:
+    """A distinct base64 ``auth`` per registry, so the findings do not merge."""
+    return base64.b64encode(f"deploy:Zq8Docker{n}SynthPw3x".encode()).decode()
+
+
+def _b64url(obj: dict) -> str:
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+
+JWT_PAYLOAD = _b64url({"sub": "svc-payments", "iss": "exampleco", "exp": 1700003600})
+JWT_PLAIN = f"{_b64url({'alg': 'HS256', 'typ': 'JWT'})}.{JWT_PAYLOAD}.{JWT_SIG}"
+JWT_ODD_HEADER = f"{_b64url({'alg': PW_JWT_ALG, 'typ': PW_JWT_ALG})}.{JWT_PAYLOAD}.{JWT_SIG}"
 
 # What must never appear, anywhere. Masking legitimately shows the first four
 # characters of a match, so each needle is the part *after* a possible visible
@@ -81,6 +116,33 @@ NEEDLES = [
     "RegistrySynthPw3x",
     "PgpassSynthPw3x",
     DOCKER_AUTH[4:],
+    "HashHeadSynth",
+    "HashMidSynth",
+    "HashTailSynth",
+    "QmHeadSynth",
+    "QmMidSynth",
+    "QmTailSynth",
+    "HlkHeadSynth",
+    "HlkMidSynth",
+    "HlkTailSynth",
+    "BrkHeadSynth",
+    "BrkTailSynth",
+    "BrcHeadSynth",
+    "BrcTailSynth",
+    "EzHeadSynth",
+    "EzPwSynth",
+    "OdbcPubSynthPw3x",
+    "RegBareSynth",
+    "RegPathSynth",
+    "RegQuerySynth",
+    "KeyUrlSynth",
+    "KeyValSynth",
+    "JwtAlgSynth",
+    "JwtSigSynthValue",
+    "Docker1SynthPw3x",
+    "Docker2SynthPw3x",
+    "Docker3SynthPw3x",
+    _docker_auth(1)[4:],
 ]
 
 PERSON_NEEDLES = ["Mueller", "de Vries"]
@@ -102,6 +164,13 @@ def _write_repo(root: Path) -> None:
                 f"?password={PW_QUERY}&sslmode=require",
                 f"EXPORT_URL=https://api.{host}/v1/export?token={PW_TOKEN}",
                 f"DROP_URL=ftp://deploy:{PW_FTP}@files.{host}/drop",
+                f"HASH_URL=postgres://svc_app:{PW_AT_HASH}@db-05.{host}:5432/app",
+                f"QM_URL=postgres://svc_app:{PW_AT_QM}@db-06.{host}:5432/app",
+                f"HLK_URL=postgres://svc_app:{PW_AT_SLASH_HOSTLIKE}@db-07.{host}:5432/app",
+                f"BRK_URL=postgres://svc_app:{PW_BRACKET_OPEN}@db-08.{host}:5432/app",
+                f"BRC_URL=postgres://svc_app:{PW_BRACKET_CLOSE}@db-09.{host}:5432/app",
+                f"SESSION_JWT={JWT_PLAIN}",
+                f"LEGACY_JWT={JWT_ODD_HEADER}",
                 "",
             ]
         )
@@ -124,13 +193,33 @@ def _write_repo(root: Path) -> None:
         "broker:\n"
         f'  url: "amqps://svc_app:{PW_YAML}@mq-02.{host}:5671/vhost"\n'
     )
+    (root / "config" / "keys.json").write_text(
+        json.dumps(
+            {f"postgres://svc_app:{PW_KEY_URL}@db-10.{host}/db_password": PW_KEY_VALUE},
+            indent=2,
+        )
+        + "\n"
+    )
     (root / "settings.py").write_text(
         f'CONN = "Server=sql-01.{host},1433;Database=app;User Id=svc_app;Password={PW_ODBC};"\n'
+        f'ORA = "Data Source=svc_app/{PW_EZ}@ora-01.{host}:1521/ORCL;Password={PW_EZ_PASSWORD};"\n'
+        # A public host: the only case in which the ODBC host finding is not
+        # merged into the infrastructure plugin's internal-hostname finding.
+        f'PUB = "Server=sql-01.exampleco.example,1433;Database=app;Password={PW_ODBC_PUBLIC};"\n'
     )
     (root / ".docker").mkdir()
     (root / ".docker" / "config.json").write_text(
         json.dumps(
-            {"auths": {f"https://deploy:{PW_REGISTRY}@registry.{host}": {"auth": DOCKER_AUTH}}}
+            {
+                "auths": {
+                    f"https://deploy:{PW_REGISTRY}@registry.{host}": {"auth": DOCKER_AUTH},
+                    # No scheme: nothing for a URL scrubber to recognise.
+                    f"deploy:{PW_REG_BARE}@registry2.{host}": {"auth": _docker_auth(1)},
+                    f"https://registry3.{host}:5000/v2/{PW_REG_PATH}/": {"auth": _docker_auth(2)},
+                    f"registry4.{host}/?token={PW_REG_QUERY}": {"auth": _docker_auth(3)},
+                }
+            },
+            indent=1,
         )
         + "\n"
     )
@@ -138,6 +227,24 @@ def _write_repo(root: Path) -> None:
     (root / "notes.txt").write_text(
         "Meeting notes\n\n"
         "The contract was signed by Klaus Mueller and reviewed by Jan de Vries on Monday.\n"
+    )
+    (root / "config" / "contact.json").write_text(
+        json.dumps(
+            {
+                "owner": {
+                    "first_name": "Klaus",
+                    "last_name": "Mueller",
+                    "date_of_birth": "1980-02-29",
+                }
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    (root / "people.csv").write_text(
+        "name,email,phone\n"
+        "Klaus Mueller,klaus.mueller@exampleco.example,+49 30 1234567\n"
+        "Jan de Vries,jan.devries@exampleco.example,+31 6 12345678\n"
     )
 
 
@@ -232,6 +339,8 @@ class TestCredentialedUrlsNeverReachOutput:
             "odbc-connection-string",
             "pgpass-password",
             "docker-auth-password",
+            "docker-auth-registry",
+            "jwt",
         ):
             assert rules.get(rule), f"fixture no longer triggers {rule}: {rules}"
 
@@ -245,7 +354,7 @@ class TestCredentialedUrlsNeverReachOutput:
         """
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
         findings = json.loads(result.stdout)["findings"]
-        assert "[redacted]" not in result.stdout
+        assert "[redacted" not in result.stdout
 
         secret = next(
             f for f in findings if f["rule_id"] == "connection-string" and f["line_number"] == 1
@@ -256,8 +365,14 @@ class TestCredentialedUrlsNeverReachOutput:
         assert secret["metadata"]["host_class"] == "internal"
         assert secret["metadata"]["file_type_context"] == "key=DATABASE_URL"
 
-        hosts = [f for f in findings if f["rule_id"] == "connection-string-host"]
-        assert hosts
+        # Host findings with a certain host (the ambiguous ones are checked in
+        # the next test) point at their origin without credentials.
+        hosts = [
+            f
+            for f in findings
+            if f["rule_id"] == "connection-string-host" and "source_url" in f["metadata"]
+        ]
+        assert len(hosts) >= 5
         for host in hosts:
             source = host["metadata"]["source_url"]
             # scheme://<masked host>:port — the host is this finding's own
@@ -266,9 +381,142 @@ class TestCredentialedUrlsNeverReachOutput:
             assert host["match_redacted"] in source
             assert "@" not in source and "?" not in source and "/" not in source.split("://")[1]
 
-        docker = next(f for f in findings if f["rule_id"] == "docker-auth-password")
-        assert docker["metadata"]["registry"] == "https://***@registry.corp.exampleco.internal"
-        assert docker["metadata"]["format"] == "docker-config"
+        # Docker registry keys written with credentials: the host stays, and
+        # only the host — whether or not the key had a scheme to recognise.
+        registries = sorted(
+            f["metadata"]["registry"] for f in findings if f["rule_id"] == "docker-auth-password"
+        )
+        assert registries == [
+            "registry.corp.exampleco.internal",
+            "registry2.corp.exampleco.internal",
+            "registry3.corp.exampleco.internal:5000",
+            "registry4.corp.exampleco.internal",
+        ]
+
+    def test_ambiguous_hosts_keep_no_host_metadata(self, repo, tmp_path):
+        """A password with "@" then "#", "?" or "/": the parsed host is a fragment.
+
+        Looked for by line, so it stays specific: those lines must carry no
+        host-derived metadata from the connection-string detector at all.
+        """
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
+        findings = json.loads(result.stdout)["findings"]
+        ambiguous_lines = {10, 11, 12}  # HASH_URL, QM_URL, HLK_URL in .env
+        hits = [
+            f
+            for f in findings
+            if f["file_path"] == ".env"
+            and f["line_number"] in ambiguous_lines
+            and f["rule_id"] in ("connection-string", "connection-string-host")
+        ]
+        assert {f["line_number"] for f in hits} == ambiguous_lines
+        for f in hits:
+            assert not {"hostname", "host_class", "source_url"} & set(f["metadata"]), f
+
+    def test_odbc_server_value_with_credentials_keeps_no_host_metadata(self, repo, tmp_path):
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
+        findings = json.loads(result.stdout)["findings"]
+        (ora,) = [
+            f
+            for f in findings
+            if f["rule_id"] == "odbc-connection-string" and f["line_number"] == 2
+        ]
+        assert not {"hostname", "host_class", "source_connection_string"} & set(ora["metadata"])
+
+    def test_jwt_header_metadata_is_a_vocabulary(self, repo, tmp_path):
+        # Without gitleaks: its own "jwt" rule wins deduplication when the
+        # binary is installed, and this is about the secrets_regex metadata.
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"], "--disable-plugin", "gitleaks")
+        findings = json.loads(result.stdout)["findings"]
+        tokens = {
+            f["line_number"]: f["metadata"]
+            for f in findings
+            if f["rule_id"] == "jwt" and f["file_path"] == ".env"
+        }
+        plain, odd = tokens[15], tokens[16]  # SESSION_JWT, LEGACY_JWT
+        assert (plain["alg"], plain["typ"]) == ("HS256", "JWT")
+        assert (odd["alg"], odd["typ"]) == ("other", "other")
+        for meta in (plain, odd):
+            assert (meta["has_exp"], meta["has_sub"], meta["has_iss"]) == (True, True, True)
+            assert meta["claim_count"] == 3
+
+
+class TestEveryEmittedKeyIsDeclared:
+    """Drift guard: a key a plugin starts writing must be declared or reduced.
+
+    An undeclared key fails safe (it is printed as ``[redacted-key-N]``), but
+    silently: the context just disappears from reports. This makes it loud.
+    """
+
+    # Keys that must show up in the fixture's output — so the check below is
+    # not vacuous for a plugin whose findings quietly stopped appearing.
+    EXPECTED: ClassVar[dict[str, set[str]]] = {
+        "secrets_regex": {
+            "alg",
+            "claim_count",
+            "has_exp",
+            "has_iss",
+            "has_sub",
+            "host_class",
+            "hostname",
+            "scheme",
+            "source_connection_string",
+            "source_url",
+            "typ",
+        },
+        "credential_files": {"format", "host", "host_class", "registry", "registry_key"},
+        "presidio_pii": {"entity_type", "presidio_score", "recognizer"},
+        "structured_pii": {"co_occurrence_applied", "pii_dataset"},
+    }
+
+    def test_no_builtin_key_is_withheld_and_every_plugin_is_exercised(self, repo, tmp_path):
+        from zeppelin.redaction import PIPELINE_METADATA_KEYS
+
+        # gitleaks is disabled so the result does not depend on the binary
+        # (where installed, its rules win deduplication over secrets_regex
+        # for JWTs); its keys are covered by the unit test below.
+        result, _ = _scan(
+            repo, tmp_path, *FORMAT_ARGS["json-show-suppressed"], "--disable-plugin", "gitleaks"
+        )
+        payload = json.loads(result.stdout)
+        seen: dict[str, set[str]] = {}
+        for f in payload["findings"] + payload.get("suppressed", []):
+            seen.setdefault(f["plugin"], set()).update(f["metadata"])
+
+        for plugin, keys in seen.items():
+            withheld = {k for k in keys if k.startswith("[redacted-key-")}
+            assert not withheld, f"{plugin} writes metadata keys it does not declare"
+            undeclared = keys - registry.public_metadata_keys(plugin) - PIPELINE_METADATA_KEYS
+            assert not undeclared, f"{plugin}: {undeclared}"
+
+        for plugin, expected in self.EXPECTED.items():
+            missing = expected - seen.get(plugin, set())
+            assert not missing, f"fixture no longer exercises {plugin} keys {missing}"
+
+    def test_gitleaks_keys_are_declared(self, tmp_path):
+        """Unit-level, so it does not depend on the gitleaks binary."""
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+        from zeppelin.redaction import public_metadata
+
+        finding = GitleaksPlugin()._convert(
+            {
+                "RuleID": "generic-api-key",
+                "File": "src/settings.py",
+                "StartLine": 12,
+                "Secret": "Zq8GitleaksSynthPw3x",
+                "Match": "api_key = 'Zq8GitleaksSynthPw3x'",
+                "Description": "Detected a Generic API Key",
+                "Entropy": 3.9,
+                "Fingerprint": "src/settings.py:generic-api-key:12",
+            },
+            tmp_path,
+        )
+        assert set(finding.metadata) == registry.public_metadata_keys("gitleaks")
+        assert public_metadata(finding) == {
+            "gitleaks_rule": "generic-api-key",
+            "entropy": 3.9,
+            "fingerprint": "src/settings.py:generic-api-key:12",
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -336,11 +584,13 @@ LEAK_MATCH = "Zq8LeakyMatchSynthPw3x"
 LEAK_OTHER = "Zq8LeakyOtherSynthPw3x"
 LEAK_URL_PW = "Zq8LeakyUrlSynthPw3x"
 LEAK_SUPPRESSED = "Zq8LeakySuppressedSynthPw3x"
+LEAK_KEY_NAME = "Zq8LeakyKeyNameSynthPw3x"
 LEAK_NEEDLES = [
     "LeakyMatchSynthPw3x",
     "LeakyOtherSynthPw3x",
     "LeakyUrlSynthPw3x",
     "LeakySuppressedSynthPw3x",
+    "LeakyKeyNameSynthPw3x",
 ]
 
 
@@ -386,6 +636,14 @@ class _LeakyPlugin:
                     "raw_line": f"api_key = {LEAK_MATCH}",
                     "other_secret": LEAK_OTHER,
                     "numeric": 123456782,
+                    # The key *name* is the secret.
+                    LEAK_KEY_NAME: True,
+                    # Key names the pipeline owns, written by the plugin, and
+                    # a pipeline flag used to carry a string.
+                    "boost_reason": f"plugin wrote {LEAK_OTHER}",
+                    "file_type_context": f"key={LEAK_OTHER}",
+                    "lowering_reason": LEAK_OTHER,
+                    "pii_dataset": LEAK_OTHER,
                     # Declared public, and still wrong.
                     "declared_copy": LEAK_MATCH,
                     "declared_url": url,
@@ -423,8 +681,7 @@ class _LeakyPlugin:
 
 def _own_keys(metadata: dict) -> dict:
     """Metadata without the keys the pipeline adds (boosts, file-type context)."""
-    own = {"raw_match", "raw_line", "other_secret", "numeric", "source_url"}
-    return {k: v for k, v in metadata.items() if k in own or k.startswith("declared_")}
+    return {k: v for k, v in metadata.items() if k.startswith(("declared_", "[redacted-key-"))}
 
 
 @pytest.fixture
@@ -478,26 +735,33 @@ class TestFuturePluginCannotLeak:
 
         assert secret["match_redacted"] == masked
         assert secret["description"] == f"Leaky secret {masked} taken from {safe_url}"
+        # raw_match, raw_line, other_secret, numeric, the secret-named key and
+        # the misused flag: six entries, neither name nor value.
         assert _own_keys(secret["metadata"]) == {
-            "raw_match": "[redacted]",
-            "raw_line": "[redacted]",
-            "other_secret": "[redacted]",
-            "numeric": "[redacted]",
+            **{f"[redacted-key-{n}]": "[redacted]" for n in range(1, 7)},
             "declared_copy": masked,
             "declared_url": safe_url,
             "declared_nested": {"values": [masked, {"dsn": safe_url}]},
         }
+        # What the plugin wrote under the pipeline's own key names is gone; if
+        # the key is there, the pipeline wrote it.
+        assert secret["metadata"].get("boost_reason") in (
+            None,
+            "co-occurring findings within 2 lines",
+        )
+        assert "lowering_reason" not in secret["metadata"]
+        assert "file_type_context" not in secret["metadata"]
 
         host = next(f for f in payload["findings"] if f["rule_id"] == "leaky-host")
         # Own match (the host) masked, sibling's password masked, key withheld.
         masked_host = _masked("db-09.corp.exampleco.internal")
         assert _own_keys(host["metadata"]) == {
             "declared_url": f"postgres://***@{masked_host}:5432/app",
-            "source_url": "[redacted]",
+            "[redacted-key-1]": "[redacted]",
         }
 
         (suppressed,) = payload["suppressed"]
-        assert suppressed["metadata"]["raw_match"] == "[redacted]"
+        assert suppressed["metadata"]["[redacted-key-1]"] == "[redacted]"
         assert "LeakySuppressed" not in json.dumps(suppressed)
 
     def test_sarif_description_is_scrubbed_in_rule_and_result(
@@ -556,6 +820,73 @@ class TestStaleCachedMetadata:
         assert json.loads(out)["findings"][0]["metadata"]["source_url"] == (
             f"postgres://***@{_masked('db-01.corp.exampleco.internal')}:5432/app"
         )
+
+
+class TestStaleCacheIsNotReplayed:
+    """End to end: a cache written by the previous plugin versions.
+
+    ``secrets_regex`` 0.1.7 stored the matched URL under ``source_url``;
+    ``credential_files`` 0.1.0 stored the Docker ``auths`` key as written
+    under ``registry`` / ``registry_key`` — including a scheme-less
+    ``user:password@host`` that no output scrub recognises. The version bumps
+    are what keeps those entries out of a report, so this pins them: the old
+    entries must be rescanned, not replayed.
+    """
+
+    STALE = "Zq8StaleCacheSynthPw3x"
+    OLD_VERSIONS: ClassVar[dict[str, str]] = {
+        "secrets_regex": "0.1.7",
+        "credential_files": "0.1.0",
+    }
+
+    def _scan_with_cache(self, repo: Path):
+        return CliRunner().invoke(
+            main, ["scan", str(repo), "--non-interactive", "--format", "json"]
+        )
+
+    def test_entries_of_the_old_plugin_versions_are_rescanned(self, repo):
+        first = self._scan_with_cache(repo)
+        assert first.exit_code == EXIT_CODES[TLPLevel.RED], first.output
+        cache_path = repo / ".zeppelin-cache.json"
+        cache = json.loads(cache_path.read_text())
+
+        # Rewrite the entries as the old versions would have left them.
+        poisoned = 0
+        for plugins in cache["entries"].values():
+            for plugin, version in self.OLD_VERSIONS.items():
+                entry = plugins.get(plugin)
+                if entry is None:
+                    continue
+                entry["plugin_version"] = version
+                for finding in entry["findings"]:
+                    raw_url = f"postgres://svc_app:{self.STALE}@db-01.corp.exampleco.internal/app"
+                    bare = f"deploy:{self.STALE}@registry.corp.exampleco.internal"
+                    finding["metadata"].update(
+                        {"source_url": raw_url, "registry": bare, "registry_key": bare}
+                    )
+                    poisoned += 1
+        assert poisoned >= 10, "the fixture should give both plugins cached findings"
+        cache_path.write_text(json.dumps(cache))
+
+        second = self._scan_with_cache(repo)
+        assert second.exit_code == EXIT_CODES[TLPLevel.RED], second.output
+        _assert_no_needle("stdout", second.stdout, [self.STALE[4:]])
+        _assert_no_needle("stderr", second.stderr, [self.STALE[4:]])
+
+        # Same findings as the clean run: the stale entries changed nothing.
+        # (Order differs between a cold and a warm cache, so compare by id.)
+        def by_id(run):
+            return sorted(json.loads(run.stdout)["findings"], key=lambda f: f["id"])
+
+        assert by_id(second) == by_id(first)
+
+        # And the cache itself was rewritten by the current versions.
+        rewritten = json.loads(cache_path.read_text())
+        for plugins in rewritten["entries"].values():
+            for plugin, old in self.OLD_VERSIONS.items():
+                if plugin in plugins:
+                    assert plugins[plugin]["plugin_version"] != old
+        assert self.STALE not in cache_path.read_text()
 
 
 # ---------------------------------------------------------------------------

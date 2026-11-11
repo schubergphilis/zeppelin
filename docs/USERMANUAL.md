@@ -593,7 +593,9 @@ File-type context adjustments also record their reason in `metadata`:
 }
 ```
 
-`metadata` never contains the matched value or anything it was taken from. Each plugin declares which of its metadata keys may be printed; the value of any other key is shown as `"[redacted]"`. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
+A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
+
+> **Host names are not masked in metadata.** The finding for a credential names the system that credential belongs to — `hostname` on `connection-string` and `odbc-connection-string`, `host` on `pgpass-password`, `registry` on `docker-auth-password` — in clear. That host is itself reported as a separate INFRASTRUCTURE finding, and is masked *there* (in `match_redacted` and in that finding's own metadata). So JSON output does contain internal host names. If your JSON reports go somewhere internal host names must not, strip `metadata` before publishing, or use `--format sarif` or `--format result-json`, which carry no metadata.
 
 For a connection string this means the password finding names the system it belongs to, and the host finding points at its origin without the credentials:
 
@@ -2669,7 +2671,7 @@ Press `Enter` on any finding to open the full-screen finding inspector. It shows
 - 5+ lines of source context with the matching line highlighted
 - Full (unmasked) match value
 - All details: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin, description
-- Plugin metadata, in the same form as in JSON output: values the plugin has not declared printable are shown as `[redacted]`, and the match and URL credentials are masked inside the others. The inspector shows the match once, in full, in its own section — not a second time through metadata
+- Plugin metadata, in the same form as in JSON output: entries the plugin has not declared printable are shown as `[redacted-key-N]: [redacted]`, and the match and URL credentials are masked inside the others. Host names appear in clear here as they do in JSON. The inspector shows the match once, in full, in its own section — not a second time through metadata
 - Allow-list status and reason (if accepted)
 
 Press `a` from the inspector to open the allow-list dialog for that finding. Press `Esc` to return to the results table.

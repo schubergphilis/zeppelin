@@ -2170,3 +2170,116 @@ class TestEnvFileVariants:
         assert f.metadata.get("file_type_adjustment") is True
         assert f.metadata.get("file_type") == "env"
         assert f.metadata.get("file_type_context") is not None
+
+
+# ---------------------------------------------------------------------------
+# Recorded key / column names are names, not content
+# ---------------------------------------------------------------------------
+
+
+class TestRecordedNamesArePrintable:
+    """SPEC pipeline-context-adjustment/recorded-names.
+
+    ``file_type_context`` and ``lowering_reason`` are printed in reports and
+    in ``-v`` logs. They name the key or column that triggered the adjustment;
+    a key "name" that is really content must not be copied there.
+    """
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "DATABASE_URL",
+            "db.password",
+            "smtp-password",
+            "order_id",
+            "First Name",
+            "E-mail (work)",
+        ],
+    )
+    def test_ordinary_names_are_recorded_as_written(self, name):
+        from zeppelin.context_adjustment import _printable_name
+
+        assert _printable_name(name) == name
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "postgres://svc_app:Zq8NameSynthPw3x@db-01.corp.exampleco.internal/app",
+            "svc_app:Zq8NameSynthPw3x@db-01.corp.exampleco.internal",
+            "jan.devries@exampleco.example",
+            "password=Zq8NameSynthPw3x",
+            "path/to/Zq8NameSynthPw3x",
+            'quoted "Zq8NameSynthPw3x"',
+            "x" * 65,
+            "",
+            None,
+        ],
+    )
+    def test_content_in_a_name_position_is_not_recorded(self, name):
+        from zeppelin.context_adjustment import _printable_name
+
+        assert _printable_name(name) is None
+
+    def test_json_key_that_is_a_credentialed_url_is_not_recorded(self, tmp_path: Path, caplog):
+        """The JSON key itself is a connection URL carrying a password."""
+        key = "postgres://svc_app:Zq8NameSynthPw3x@db-01.corp.exampleco.internal/db_password"
+        (tmp_path / "app.json").write_text('{\n  "' + key + '": "Zq8ValueSynthPw3x"\n}\n')
+        f = _make_finding(
+            rule_id="hardcoded-secret",
+            category=Category.SECRET,
+            severity=Severity.HIGH,
+            confidence=0.70,
+            file_path="app.json",
+            line_number=2,
+            match="Zq8ValueSynthPw3x",
+        )
+        with caplog.at_level("INFO", logger="zeppelin.context_adjustment"):
+            adjust_confidence([f], _default_config(), tmp_path)
+
+        # The adjustment itself still happens — only the name is withheld.
+        assert f.metadata.get("file_type") == "json"
+        assert f.metadata["file_type_context"] == "key_match"
+        assert "NameSynth" not in repr(f.metadata)
+        assert "NameSynth" not in caplog.text
+
+    def test_classified_csv_header_is_always_a_registry_keyword(self, tmp_path: Path):
+        """Why the column name needs no reduction: free text never classifies.
+
+        A column gets a category only when its normalised header equals a
+        keyword, so a header-less export whose first row is a person's data —
+        or a header with anything appended — records no column name at all.
+        """
+        for header in (
+            "order_id jan.devries@exampleco.example",
+            "jan.devries@exampleco.example order_id",
+            "order_id:Zq8NameSynthPw3x",
+            "order_id_Zq8NameSynthPw3x",
+        ):
+            (tmp_path / "data.csv").write_text(f"{header},amount\n123456782,99.99\n")
+            f = _make_finding(
+                rule_id="bsn",
+                category=Category.PII,
+                severity=Severity.HIGH,
+                confidence=0.95,
+                file_path="data.csv",
+                line_number=2,
+                match="123456782",
+            )
+            adjust_confidence([f], _default_config(), tmp_path)
+            assert "file_type_context" not in f.metadata, header
+            assert "lowering_reason" not in f.metadata, header
+
+    def test_ordinary_csv_header_is_still_recorded_by_name(self, tmp_path: Path):
+        (tmp_path / "data.csv").write_text("order_id,amount\n123456782,99.99\n")
+        f = _make_finding(
+            rule_id="bsn",
+            category=Category.PII,
+            severity=Severity.HIGH,
+            confidence=0.95,
+            file_path="data.csv",
+            line_number=2,
+            match="123456782",
+        )
+        adjust_confidence([f], _default_config(), tmp_path)
+        assert f.metadata["file_type_context"] == "column=order_id"
+        assert f.metadata["lowering_reason"] == "numeric pattern in business column 'order_id'"

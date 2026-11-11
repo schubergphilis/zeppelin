@@ -10,9 +10,9 @@ field. The projection is default-deny:
 
 1. A metadata key is printed only when it is declared public — by the plugin
    that produced the finding (``public_metadata_keys`` on the plugin class) or
-   by the pipeline (``PIPELINE_METADATA_KEYS``). The value of any other key is
-   replaced by ``REDACTED_VALUE``; the key stays visible so the omission is
-   noticed.
+   by the pipeline (``PIPELINE_METADATA_KEYS``). Any other entry is printed as
+   ``"[redacted-key-N]": "[redacted]"``: neither its value nor its name, but
+   still one entry per key, so the omission is noticed.
 2. The value of a declared key, and the description, still pass through
    ``scrub_text``: every occurrence of the finding's own raw match is masked,
    and so are the credential positions of any URL (userinfo and query string).
@@ -20,15 +20,21 @@ field. The projection is default-deny:
    store there; the scrub covers the two ways that intent is most easily
    broken.
 
-``Finding.metadata`` itself is left untouched: the pipeline reads flags from
-it (``co_occurrence_applied``, ``test_context``, ``pii_dataset``) and the scan
-cache round-trips it.
+``Finding.metadata`` itself is left untouched by the projection: the pipeline
+reads flags from it (``co_occurrence_applied``, ``test_context``,
+``pii_dataset``) and the scan cache round-trips it.
+
+The projection is the last line. The first is that a plugin does not store
+credential-bearing text in the first place; ``credential_free_host`` and
+``is_plain_host`` are the helpers for the most common case, a host taken out
+of a connection string.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from zeppelin.models import Finding
@@ -39,24 +45,39 @@ REDACTED_VALUE = "[redacted]"
 # What a credential position inside a URL is replaced with.
 _URL_MASK = "***"
 
-# Metadata keys written by the pipeline itself (context adjustment), on
-# findings of any plugin. Their values are flags, numbers, fixed sentences, or
-# the *name* of the key / column / file that triggered an adjustment — never
-# the value stored under that name.
-PIPELINE_METADATA_KEYS: frozenset[str] = frozenset(
+# What the name of an undeclared metadata key is replaced with (N counts the
+# undeclared keys of one finding, from 1, in insertion order).
+REDACTED_KEY_TEMPLATE = "[redacted-key-{}]"
+
+# Metadata keys only the pipeline writes (context adjustment), on findings of
+# any plugin. Their values are flags, numbers, fixed sentences, or the *name*
+# of the key / column / file that triggered an adjustment — never the value
+# stored under that name. They are reserved: the scanner discards whatever a
+# plugin stored under them before the pipeline runs (``discard_reserved``), so
+# a value printed under one of these names was written by the pipeline.
+PIPELINE_RESERVED_KEYS: frozenset[str] = frozenset(
     {
         "boost_reason",
-        "co_occurrence_applied",
         "confidence_boost",
         "confidence_lowered",
         "file_type",
         "file_type_adjustment",
         "file_type_context",
         "lowering_reason",
-        "pii_dataset",
         "test_context",
     }
 )
+
+# Flags that plugins and the pipeline both write, and the pipeline reads. They
+# are public for every plugin, but only as what they are: a boolean.
+PIPELINE_FLAG_KEYS: frozenset[str] = frozenset({"co_occurrence_applied", "pii_dataset"})
+
+# Everything the pipeline declares public.
+PIPELINE_METADATA_KEYS: frozenset[str] = PIPELINE_RESERVED_KEYS | PIPELINE_FLAG_KEYS
+
+# A bare DNS name (or IPv4 literal): letters, digits, "_", "-" and ".", nothing
+# that could separate a user name, a password, a path or a query from a host.
+_HOSTNAME_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.\-]{0,251}[A-Za-z0-9_])?")
 
 # A URL-shaped token: a scheme, "://", then everything up to whitespace or a
 # quote. Deliberately loose — it has to recognise URLs whose password contains
@@ -74,6 +95,84 @@ def mask(text: str, visible_chars: int = 4) -> str:
     if len(text) <= visible_chars:
         return "*" * len(text)
     return text[:visible_chars] + "*" * (len(text) - visible_chars)
+
+
+def is_plain_host(host: str) -> bool:
+    """Return whether ``host`` is a bare host name or IP literal and nothing else.
+
+    A plugin may keep a host in metadata; this is the check that what it is
+    about to keep really is one. It rejects anything containing a character
+    that separates credentials, paths or queries from a host (``@``, ``/``,
+    ``:`` outside an IPv6 literal, ``?``, ``=``, whitespace, ...).
+    """
+    if _HOSTNAME_RE.fullmatch(host):
+        return True
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+        return True
+    return False
+
+
+def credential_free_host(location: str) -> str | None:
+    """Reduce a URL-like location to ``host[:port]``, or ``None`` if unsure.
+
+    ``location`` is a URL or a scheme-less ``[user[:password]@]host[:port][/path]``
+    string as found in scanned content. The result is the only part of it that
+    is safe to keep in finding metadata. ``None`` means the host cannot be
+    determined unambiguously, and the caller must then keep nothing derived
+    from it:
+
+    - an ``@`` after the authority (in the path, query or fragment) means a
+      password with an unencoded ``/``, ``?`` or ``#`` may have ended the
+      authority early, in which case the apparent host is a piece of the
+      password (or the user name);
+    - a host that is not a bare name or IP literal, or a port that is not a
+      number, means the text was not a host in the first place.
+
+    Within the authority the host is what follows the *last* ``@``, so an
+    unencoded ``@`` in the password cannot move it.
+    """
+    rest = location.partition("://")[2] if "://" in location else location
+    cut = min((i for i in (rest.find(c) for c in "/?#") if i >= 0), default=len(rest))
+    authority, tail = rest[:cut], rest[cut:]
+    if "@" in tail:
+        return None
+    hostport = authority.rpartition("@")[2]
+
+    if hostport.startswith("["):
+        host, closed, after = hostport[1:].partition("]")
+        if not closed or ":" not in host or (after and not after.startswith(":")):
+            return None
+        port = after[1:]
+    elif hostport.count(":") > 1:
+        host, port = hostport, ""  # only a bare IPv6 literal may look like this
+        if not is_plain_host(host):
+            return None
+    else:
+        host, _, port = hostport.partition(":")
+        if ":" in hostport and not port:
+            return None
+    if port and not (port.isdigit() and len(port) <= 5):
+        return None
+    if not is_plain_host(host):
+        return None
+    return hostport
+
+
+def discard_reserved(findings: Iterable[Finding]) -> None:
+    """Drop what plugins stored under keys reserved for the pipeline.
+
+    Called by the scanner on the findings plugins return (fresh or replayed
+    from the cache), before any pipeline pass writes those keys itself. Without
+    it a plugin could get an arbitrary string printed by storing it under, say,
+    ``boost_reason`` — a key the projection lets through for every plugin.
+    """
+    for finding in findings:
+        for key in PIPELINE_RESERVED_KEYS.intersection(finding.metadata):
+            del finding.metadata[key]
 
 
 def scrub_url_credentials(text: str) -> str:
@@ -127,17 +226,24 @@ def public_metadata(
 
     ``public_keys`` defaults to the keys declared by the finding's plugin plus
     ``PIPELINE_METADATA_KEYS``. A finding whose plugin is not registered (or
-    declares nothing) therefore exposes pipeline keys only.
+    declares nothing) therefore exposes pipeline keys only. A pipeline flag
+    (``PIPELINE_FLAG_KEYS``) is public only while its value is a boolean.
     """
     if public_keys is None:
         public_keys = declared_public_keys(finding.plugin)
     projected: dict[str, Any] = {}
+    withheld = 0
     for key, value in finding.metadata.items():
-        safe_key = scrub_text(str(key), finding)
-        if key in public_keys:
-            projected[safe_key] = _scrub_value(value, finding)
+        is_flag = key in PIPELINE_FLAG_KEYS
+        if key in public_keys and (not is_flag or isinstance(value, bool)):
+            # A declared key is a literal from the plugin's (or pipeline's)
+            # own code, so its name is printed as it is.
+            projected[key] = _scrub_value(value, finding)
         else:
-            projected[safe_key] = REDACTED_VALUE
+            # Neither the value nor the name: an undeclared name is as
+            # untrusted as its value (a plugin may build it from content).
+            withheld += 1
+            projected[REDACTED_KEY_TEMPLATE.format(withheld)] = REDACTED_VALUE
     return projected
 
 

@@ -309,18 +309,35 @@ The system SHALL support an optional `public_metadata_keys` attribute on plugin 
 
 The registry SHALL expose the declared set for a plugin by name without instantiating the plugin, and SHALL return an empty set for an unregistered name.
 
-A plugin SHALL declare a key public only when its value can never be, or contain, a credential or personal data taken from the scanned content — a flag, a score, a classification, a host name. The raw match, the text around it, and any string the match was parsed from SHALL NOT be stored under a declared key.
+A plugin SHALL declare a key public only when its value can never be, or contain, a credential or personal data taken from the scanned content. The raw match, the text around it, and any string the match was parsed from SHALL NOT be stored under a declared key.
 
-The declarations of the built-in plugins are:
+For every declared key, the value SHALL be one of: a boolean or a number computed by the plugin; a word from a fixed vocabulary; or text from the scanned content that has been *reduced at the source* to a form that cannot contain a credential — for a host, `is_plain_host` / `credential_free_host` (`shared-data-models` / `finding-report-projection`). Text copied from the scanned content as written SHALL NOT be stored under a declared key, whatever it is expected to contain.
 
-| Plugin | Public metadata keys |
-|---|---|
-| `credential_files` | `format`, `host`, `host_class`, `registry`, `registry_key` |
-| `gitleaks` | `entropy`, `fingerprint`, `gitleaks_rule` |
-| `presidio_pii` | `co_occurrence_applied`, `entity_type`, `hint_fired_count`, `hint_penalty_applied`, `presidio_score`, `recognizer` |
-| `secrets_regex` | `alg`, `claim_count`, `has_exp`, `has_iss`, `has_sub`, `host_class`, `hostname`, `scheme`, `source_connection_string`, `source_url`, `typ` |
-| `structured_pii` | `co_occurrence_applied`, `pii_dataset` |
-| `infrastructure`, `regex_pii`, `test_plugin` | none (they store nothing in `metadata`) |
+The declarations of the built-in plugins, and what each value is:
+
+| Plugin | Key | Value |
+|---|---|---|
+| `credential_files` | `format` | constant (`pgpass`, `docker-config`) |
+| | `host_class` | classifier vocabulary |
+| | `host` | the `.pgpass` host field, kept only if it is `*` or a plain host |
+| | `registry`, `registry_key` | `host[:port]` of the Docker `auths` key via `credential_free_host`; omitted when not certain |
+| `gitleaks` | `gitleaks_rule` | the rule id from the gitleaks rule set (the finding's `rule_id`) |
+| | `entropy` | number |
+| | `fingerprint` | gitleaks' `[commit:]file:rule:line` — the finding's location, which every report prints anyway |
+| `presidio_pii` | `entity_type`, `recognizer` | names from the Presidio configuration |
+| | `presidio_score`, `hint_fired_count`, `hint_penalty_applied` | numbers |
+| | `co_occurrence_applied` | boolean |
+| `secrets_regex` | `scheme` | one of the detector's URI schemes |
+| | `host_class` | classifier vocabulary |
+| | `hostname` | the parsed host, kept only when certain and plain |
+| | `source_url` | `scheme://host[:port]` rebuilt from parsed parts |
+| | `source_connection_string` | `Server=<plain host>` |
+| | `alg`, `typ` | a known JOSE name, else the word `other` |
+| | `has_exp`, `has_sub`, `has_iss`, `claim_count` | booleans and a count |
+| `structured_pii` | `co_occurrence_applied`, `pii_dataset` | booleans |
+| `infrastructure`, `regex_pii`, `test_plugin` | — | none (they store nothing in `metadata`) |
+
+Host names are stored and printed on purpose (see `cli-interface` / `no-unmasked-finding-data-in-output` for what that means for a consumer).
 
 #### Scenario: plugin without the attribute declares nothing
 

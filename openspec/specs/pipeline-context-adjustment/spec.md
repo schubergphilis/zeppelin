@@ -139,7 +139,7 @@ The system SHALL NOT boost a finding when its category does not match the key's 
 
 The system SHALL cap all boosts at the configured boost cap (default 0.95).
 
-The system SHALL record metadata: file_type_adjustment=True, file_type="env", file_type_context with the key name.
+The system SHALL record metadata: file_type_adjustment=True, file_type="env", file_type_context with the key name (see `recorded-names`).
 
 Boosts findings in .env files when the KEY name on the same line matches the finding's category through segment-based keyword matching.
 
@@ -275,7 +275,7 @@ The system SHALL NOT boost findings whose category does not match the key's cate
 
 The system SHALL NOT apply lowering in JSON/YAML (unlike CSV).
 
-The system SHALL record metadata: file_type_adjustment=True, file_type="json" or "yaml", file_type_context with the key name.
+The system SHALL record metadata: file_type_adjustment=True, file_type="json" or "yaml", file_type_context with the key name, or the generic label "key_match" when the key is not printable as a name (see `recorded-names`).
 
 Boosts findings in JSON and YAML files when the line-level key name matches the finding's category.
 
@@ -373,6 +373,35 @@ Blanket boost for findings in files whose filename alone is sufficient evidence 
 - true positive: `credentials`, `.credentials`, `.htpasswd`, `.netrc`, `_netrc`, `.pgpass`
 - true negative: `credentials.bak` (not exact match)
 - true negative: `my_credentials` (prefix, not exact match)
+### Requirement: recorded-names
+
+`file_type_context` and `lowering_reason` name the key, column or file that triggered an adjustment. They are printed in reports and in `--verbose` logs, so they SHALL hold a *name*, never content.
+
+A key name (`.env`, INI/properties, JSON, YAML) SHALL be recorded as written only when it is at most 64 characters long and contains none of the characters that structure a URL, a path, a key-value pair or a quoted string: `:` `/` `@` `=` `?` `&` `;` `|` `\` `"` `'` `<` `>` or a control character. Otherwise the adjustment SHALL still be applied, and `file_type_context` SHALL be the generic label for the file type (`env_key_match`, `ini_key_match`, `key_match`) — in the metadata and in the log line alike. Key classification looks for a keyword within the key, so the rest of a classified key is free text; a JSON key that is itself a connection URL is the case this rule exists for.
+
+A CSV column name needs no such rule: a column is classified only when its normalised header equals a registry keyword, so the name of a classified column is one of a fixed vocabulary. A credential file name is the finding's own file name.
+
+A key name that is an ordinary identifier is recorded as written even if a secret-like string is part of it (`db_password_<token>`): names are locations, like file paths, and are not masked.
+
+#### Scenario: ordinary key name is recorded
+
+- GIVEN a SECRET finding on the `.env` line "DATABASE_URL=..."
+- WHEN context adjustment runs
+- THEN `file_type_context` is "key=DATABASE_URL"
+
+#### Scenario: JSON key that is a credentialed URL is not recorded
+
+- GIVEN a SECRET finding on a JSON line whose key is "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/db_password"
+- WHEN context adjustment runs
+- THEN the JSON boost is applied and `file_type_context` is "key_match"
+- AND "Zq8SyntheticPw3x" occurs neither in the finding's metadata nor in the log
+
+#### Scenario: free text in a CSV header position never becomes a column name
+
+- GIVEN a CSV file whose first row is "order_id jan.devries@exampleco.example,amount" and a PII finding in its first column
+- WHEN context adjustment runs
+- THEN no `file_type_context` and no `lowering_reason` is recorded for that finding
+
 ### Requirement: co-occurrence-boosting
 
 The system SHALL boost by +0.08 for same-line co-occurrence (distance 0).

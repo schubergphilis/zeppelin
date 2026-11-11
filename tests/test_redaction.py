@@ -14,9 +14,14 @@ import pytest
 from zeppelin.models import Category, Finding, Severity
 from zeppelin.plugins.base import registry
 from zeppelin.redaction import (
+    PIPELINE_FLAG_KEYS,
     PIPELINE_METADATA_KEYS,
+    PIPELINE_RESERVED_KEYS,
     REDACTED_VALUE,
+    credential_free_host,
     declared_public_keys,
+    discard_reserved,
+    is_plain_host,
     mask,
     public_description,
     public_metadata,
@@ -238,11 +243,29 @@ class TestPublicMetadata:
         # A different secret than the match, under a key nobody declared: no
         # value-based rule can recognise it, only default-deny does.
         f = _finding(metadata={"raw_line": "PASSWORD=An0therSyntheticPw9", "count": 123456782})
-        assert public_metadata(f) == {"raw_line": REDACTED_VALUE, "count": REDACTED_VALUE}
+        assert public_metadata(f) == {
+            "[redacted-key-1]": REDACTED_VALUE,
+            "[redacted-key-2]": REDACTED_VALUE,
+        }
 
-    def test_undeclared_key_is_kept_visible(self):
-        f = _finding(metadata={"raw": SECRET})
-        assert list(public_metadata(f)) == ["raw"]
+    def test_undeclared_entry_stays_visible_but_not_its_name(self):
+        # One placeholder per withheld key: the omission is visible, the name
+        # is not — a plugin may have built it from scanned content.
+        f = _finding(metadata={"note": "ok", "An0therSyntheticPw9": True, "raw": SECRET})
+        assert public_metadata(f) == {
+            "note": "ok",
+            "[redacted-key-1]": REDACTED_VALUE,
+            "[redacted-key-2]": REDACTED_VALUE,
+        }
+
+    def test_withheld_keys_are_numbered_in_insertion_order(self):
+        f = _finding(metadata={"b": 1, "note": "x", "a": 2, "c": 3})
+        assert list(public_metadata(f)) == [
+            "[redacted-key-1]",
+            "note",
+            "[redacted-key-2]",
+            "[redacted-key-3]",
+        ]
 
     def test_declared_key_passes_safe_value(self):
         f = _finding(metadata={"note": "internal"})
@@ -288,9 +311,11 @@ class TestPublicMetadata:
         assert projected == {"note": 4.5, "nested": True}
         assert isinstance(projected["nested"], bool)
 
-    def test_secret_used_as_a_key_is_masked(self):
+    def test_secret_used_as_a_key_name_is_not_printed(self):
+        # Not even masked: a masked name still shows four characters.
         f = _finding(metadata={SECRET: True})
-        assert public_metadata(f) == {"Zq8S************": REDACTED_VALUE}
+        assert public_metadata(f) == {"[redacted-key-1]": REDACTED_VALUE}
+        assert "Zq8S" not in repr(public_metadata(f))
 
     def test_pipeline_keys_are_public_for_any_plugin(self):
         f = _finding(
@@ -306,11 +331,27 @@ class TestPublicMetadata:
 
     def test_unregistered_plugin_exposes_pipeline_keys_only(self):
         f = _finding(plugin="", metadata={"note": "internal", "pii_dataset": True})
-        assert public_metadata(f) == {"note": REDACTED_VALUE, "pii_dataset": True}
+        assert public_metadata(f) == {"[redacted-key-1]": REDACTED_VALUE, "pii_dataset": True}
 
     def test_explicit_public_keys_override_the_registry(self):
         f = _finding(metadata={"note": "a", "other": "b"})
-        assert public_metadata(f, public_keys={"other"}) == {"note": REDACTED_VALUE, "other": "b"}
+        assert public_metadata(f, public_keys={"other"}) == {
+            "[redacted-key-1]": REDACTED_VALUE,
+            "other": "b",
+        }
+
+    @pytest.mark.parametrize("key", sorted(PIPELINE_FLAG_KEYS))
+    @pytest.mark.parametrize("value", [SECRET, f"flag {SECRET}", 1, ["x"], None])
+    def test_pipeline_flag_is_public_only_as_a_boolean(self, key, value):
+        # co_occurrence_applied / pii_dataset are public for every plugin; a
+        # plugin must not be able to print a string by storing it under them.
+        f = _finding(plugin="", metadata={key: value})
+        assert public_metadata(f) == {"[redacted-key-1]": REDACTED_VALUE}
+
+    @pytest.mark.parametrize("key", sorted(PIPELINE_FLAG_KEYS))
+    @pytest.mark.parametrize("value", [True, False])
+    def test_pipeline_flag_boolean_is_printed(self, key, value):
+        assert public_metadata(_finding(plugin="", metadata={key: value})) == {key: value}
 
     def test_finding_metadata_is_not_modified(self):
         # The pipeline reads flags from Finding.metadata and the cache stores
@@ -411,3 +452,143 @@ class TestDeclaredPublicKeys:
         # Pinned on purpose: widening what a plugin may print is a reviewable
         # change, and this test is where the review happens.
         assert registry.public_metadata_keys(plugin) == keys
+
+
+# --- reserved pipeline keys ----------------------------------------------------
+
+
+class TestDiscardReserved:
+    """SPEC shared-data-models/finding-report-projection — reserved keys."""
+
+    def test_reserved_and_flag_keys_partition_the_pipeline_keys(self):
+        assert PIPELINE_RESERVED_KEYS | PIPELINE_FLAG_KEYS == PIPELINE_METADATA_KEYS
+        assert not PIPELINE_RESERVED_KEYS & PIPELINE_FLAG_KEYS
+
+    def test_plugin_values_under_reserved_keys_are_dropped(self):
+        f = _finding(
+            metadata={
+                "boost_reason": f"plugin wrote {SECRET}",
+                "file_type_context": f"key={SECRET}",
+                "lowering_reason": SECRET,
+                "test_context": SECRET,
+                "note": "kept",
+                "pii_dataset": True,
+                "co_occurrence_applied": True,
+            }
+        )
+        discard_reserved([f])
+        # Flags the plugins legitimately write, and the plugin's own keys, stay.
+        assert f.metadata == {"note": "kept", "pii_dataset": True, "co_occurrence_applied": True}
+
+    def test_every_reserved_key_is_dropped(self):
+        f = _finding(metadata={key: SECRET for key in PIPELINE_RESERVED_KEYS})
+        discard_reserved([f])
+        assert f.metadata == {}
+
+    def test_finding_without_reserved_keys_is_untouched(self):
+        f = _finding(metadata={"note": "kept"})
+        discard_reserved([f])
+        assert f.metadata == {"note": "kept"}
+
+
+# --- host reduction helpers ------------------------------------------------------
+
+_H = "db-01.corp.exampleco.internal"
+
+
+class TestIsPlainHost:
+    @pytest.mark.parametrize(
+        "host",
+        [
+            _H,
+            "localhost",
+            "db",
+            "10.20.30.40",
+            "my_host",
+            "xn--bcher-kva.example",
+            "fd00:10::5",
+            "::1",
+        ],
+    )
+    def test_plain_hosts(self, host):
+        assert is_plain_host(host)
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "",
+            f"svc_app:{SECRET}@{_H}",
+            f"svc_app/{SECRET}@{_H}",
+            f"{_H}/v2/{SECRET}",
+            f"{_H}?token={SECRET}",
+            f"{_H}:5432",  # a port is not part of a host
+            "host name",
+            "host;password=x",
+            "key=value",
+            "[fd00:10::5]",  # brackets are URL syntax, not part of the literal
+            "fd00:10::5:zz",
+            ".leading-dot",
+            "trailing-dash-",
+            "h" * 300,
+        ],
+    )
+    def test_everything_else_is_rejected(self, host):
+        assert not is_plain_host(host)
+
+
+class TestCredentialFreeHost:
+    @pytest.mark.parametrize(
+        ("location", "expected"),
+        [
+            (f"postgres://svc_app:{SECRET}@{_H}:5432/app", f"{_H}:5432"),
+            (f"postgres://svc_app:{SECRET}@{_H}/app?sslmode=require", _H),
+            (f"postgres://{_H}", _H),
+            # Scheme-less, as a Docker registry key is written.
+            (f"deploy:{SECRET}@{_H}", _H),
+            (f"{_H}:5000", f"{_H}:5000"),
+            (f"https://{_H}/v2/{SECRET}/", _H),
+            (f"{_H}/?token={SECRET}", _H),
+            ("https://index.docker.io/v1/", "index.docker.io"),
+            # "@" inside the password: the host is what follows the last one.
+            (f"postgres://svc_app:Zq8Head@Tail7x@{_H}:5432/app", f"{_H}:5432"),
+            (f"postgres://svc_app:{SECRET}@[fd00:10::5]:5432/app", "[fd00:10::5]:5432"),
+            (f"postgres://svc_app:{SECRET}@[fd00:10::5]/app", "[fd00:10::5]"),
+            ("fd00:10::5", "fd00:10::5"),
+        ],
+    )
+    def test_reduces_to_host_and_port(self, location, expected):
+        assert credential_free_host(location) == expected
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            # A reserved character in the password ends the authority early;
+            # what looks like the host is then a piece of the password.
+            f"postgres://svc_app:Zq8Head@MidSynthFragment/Tail9@{_H}:5432/app",
+            f"postgres://svc_app:Zq8Head@MidSynthFragment#Tail9@{_H}:5432/app",
+            f"postgres://svc_app:Zq8Head@MidSynthFragment?Tail9@{_H}:5432/app",
+            # No "@" before the separator: the "host" is the user name and the
+            # "port" the head of the password.
+            f"postgres://svc_app:Zq8Head/Tail9@{_H}:5432/app",
+            f"postgres://svc_app:1234#Tail9@{_H}:5432/app",
+            f"deploy:1234/Tail9@{_H}",
+            # An "@" in a path alone is indistinguishable from the above.
+            f"sftp://deploy:{SECRET}@{_H}/home/svc@exampleco/drop",
+            # Not a host at all.
+            f"postgres://svc_app:{SECRET}@{_H}:port/app",
+            f"postgres://svc_app:{SECRET}@{_H}:/app",
+            f"postgres://svc_app:{SECRET}@[fd00:10::5/app",
+            f"postgres://svc_app:{SECRET}@[not-an-address]/app",
+            f"postgres://svc_app:{SECRET}@[fd00:10::5]x/app",
+            f"postgres://svc_app:{SECRET}@host name/app",
+            f"postgres://svc_app:{SECRET}@{_H}:5432:1/app",
+            "postgres://",
+            "",
+        ],
+    )
+    def test_returns_none_when_the_host_is_not_certain(self, location):
+        assert credential_free_host(location) is None
+
+    def test_result_never_contains_userinfo_path_or_query(self):
+        location = f"https://deploy:{SECRET}@{_H}:8443/v2/{SECRET}/?token={SECRET}#{SECRET}"
+        assert credential_free_host(location) == f"{_H}:8443"

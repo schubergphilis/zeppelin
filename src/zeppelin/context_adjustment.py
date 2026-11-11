@@ -268,7 +268,9 @@ def _handle_env_file(
 
         # Find the key name for metadata (re-parse the line)
         line_idx = finding.line_number - 1
-        key_name = _extract_env_key_name(lines[line_idx]) if 0 <= line_idx < len(lines) else None
+        key_name = _printable_name(
+            _extract_env_key_name(lines[line_idx]) if 0 <= line_idx < len(lines) else None
+        )
 
         _apply_boost(
             finding,
@@ -277,6 +279,26 @@ def _handle_env_file(
             file_type="env",
             context=f"key={key_name}" if key_name else "env_key_match",
         )
+
+
+# A key name is recorded in metadata and logs, which are printed. It is a
+# *name*, so it is kept as written — unless it is too long to be one or
+# contains a character that structures a URL, a path, a key-value pair or a
+# quoted string, which is what a credential hiding in a "name" position (a
+# JSON key that is a connection URL, say) looks like. Key classification
+# looks for a keyword *within* a key, so the rest of a classified key is free
+# text.
+_MAX_PRINTABLE_NAME_LENGTH = 64
+_UNPRINTABLE_NAME_CHARS = re.compile(r"[:/@=?&;|\\\"'<>\x00-\x1f]")
+
+
+def _printable_name(name: str | None) -> str | None:
+    """Return ``name`` if it may be recorded as a key name, else None."""
+    if not name or len(name) > _MAX_PRINTABLE_NAME_LENGTH:
+        return None
+    if _UNPRINTABLE_NAME_CHARS.search(name):
+        return None
+    return name
 
 
 def _extract_env_key_name(line: str) -> str | None:
@@ -355,7 +377,9 @@ def _handle_ini_file(
 
         # Extract key name for metadata
         line_idx = finding.line_number - 1
-        key_name = _extract_ini_key_name(lines[line_idx]) if 0 <= line_idx < len(lines) else None
+        key_name = _printable_name(
+            _extract_ini_key_name(lines[line_idx]) if 0 <= line_idx < len(lines) else None
+        )
 
         _apply_boost(
             finding,
@@ -443,6 +467,10 @@ def _handle_csv_file(
             if best_col_idx is None:
                 continue
 
+        # Recorded in metadata and logs. Safe to copy: a column only gets a
+        # category when its normalised header *equals* a registry keyword
+        # (parse_csv_context uses REGISTRY.exact_match), so the name of a
+        # classified column is one of a fixed vocabulary, never free text.
         col_name = (
             csv_ctx.headers[best_col_idx] if best_col_idx < len(csv_ctx.headers) else "unknown"
         )
@@ -540,7 +568,7 @@ def _handle_json_yaml_file(
             boost = config.json_yaml_boost_other
 
         # Extract key name for metadata context
-        key_name = _extract_json_yaml_key(line_text, is_yaml=is_yaml)
+        key_name = _printable_name(_extract_json_yaml_key(line_text, is_yaml=is_yaml))
 
         _apply_boost(
             finding,
