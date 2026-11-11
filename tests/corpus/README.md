@@ -69,11 +69,12 @@ The corpus is fixture data that looks like source code and credentials, so every
 | The repository's own Zeppelin scan (full and diff) | `exclude_paths` in `/.zeppelin.toml` | `tests/corpus/**` is not scanned as part of this repository |
 | ruff | `extend-exclude` in `pyproject.toml` | Corpus source files are neither linted nor reformatted |
 | pytest | `collect_ignore_glob` in `tests/conftest.py` | Nothing in the corpus is collected or imported |
+| Pinned-action check | `_tracked_yaml_files` in `tests/test_action_pins.py` | The corpus CI fixtures, with their deliberately unpinned actions, are not checked |
 | GitHub secret scanning and push protection | `/.github/secret_scanning.yml` | Alerts under `tests/corpus/**` are closed as "ignored by configuration" and the directory is exempt from push protection |
 
 The wheel does not contain the corpus (it packages `src/zeppelin` only). The source distribution does, together with the rest of the test suite.
 
-A repository-wide test that walks every tracked file (for example one that checks every YAML file for pinned GitHub Actions) must skip `tests/corpus/`: `ci/github_actions_deploy.yml` deliberately looks like a careless workflow.
+A repository-wide test that walks every tracked file must skip this directory. `tests/test_action_pins.py`, which requires every `uses:` line in a tracked YAML file to be pinned, does: `ci/github_actions_deploy.yml` deliberately looks like a careless workflow. The location is defined once, in `tests/corpus_paths.py`; tests import it, and `tests/test_corpus_regression.py` checks that the three configuration files in the table above name the same path.
 
 ## Changing the corpus
 

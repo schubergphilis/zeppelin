@@ -4,6 +4,7 @@ import shutil
 
 import pytest
 
+from tests.corpus_paths import CORPUS_ROOT
 from zeppelin.plugins.base import discover_plugins
 
 # Discover and register all plugins so they're available in tests.
@@ -72,7 +73,7 @@ def _stub_gitleaks_when_absent(request, monkeypatch):
 # second pattern covers everything below the directory, so the corpus stays
 # ignored when `tests/corpus` itself is passed on the command line (pytest
 # never ignores a path that was named explicitly, only what lies beneath it).
-collect_ignore_glob = ["corpus", "corpus/*"]
+collect_ignore_glob = [str(CORPUS_ROOT), str(CORPUS_ROOT / "*")]
 
 
 def pytest_addoption(parser):

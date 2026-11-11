@@ -43,6 +43,7 @@ import importlib.metadata
 import os
 import shutil
 import subprocess
+import tomllib
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
@@ -51,14 +52,18 @@ from typing import NamedTuple
 import pytest
 import yaml
 
+from tests.corpus_paths import (
+    CORPUS_DIR,
+    CORPUS_ROOT,
+    CORPUS_ROOT_RELATIVE,
+    EXPECTATION,
+    REPO_ROOT,
+)
 from zeppelin.config import find_project_root, load_config
 from zeppelin.models import Category, Finding, ScanResult, TrustLevel
 from zeppelin.plugins.base import registry
 from zeppelin.scanner import Scanner
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CORPUS_DIR = REPO_ROOT / "tests" / "corpus" / "synthetic-sensitive-data"
-EXPECTATION = REPO_ROOT / "tests" / "corpus" / "expected-findings.tsv"
 SCAN_ACTION = REPO_ROOT / ".github" / "actions" / "scan" / "action.yml"
 
 SPACY_MODEL = "en_core_web_lg"
@@ -829,6 +834,29 @@ def test_pinned_detectors_come_from_the_scan_action() -> None:
     pinned = pinned_detectors()
     assert all(part.isdigit() for version in pinned for part in version.split("."))
     assert f'default: "{pinned.gitleaks}"' in SCAN_ACTION.read_text(encoding="utf-8")
+
+
+def test_every_repository_exclusion_names_the_corpus_root() -> None:
+    """The exclusions that cannot import ``corpus_paths`` must agree with it.
+
+    Each of these keeps a repository-wide check away from the fixtures. If the
+    corpus moved and one of them kept the old path, that check would either
+    start flagging the fixtures or keep ignoring a directory that no longer
+    holds them.
+    """
+    root = CORPUS_ROOT_RELATIVE.as_posix()
+    assert CORPUS_DIR.is_dir() and CORPUS_DIR.parent == CORPUS_ROOT
+
+    zeppelin_config = tomllib.loads((REPO_ROOT / ".zeppelin.toml").read_text(encoding="utf-8"))
+    assert f"{root}/**" in zeppelin_config["exclude_paths"]
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert root in pyproject["tool"]["ruff"]["extend-exclude"]
+
+    secret_scanning = yaml.safe_load(
+        (REPO_ROOT / ".github" / "secret_scanning.yml").read_text(encoding="utf-8")
+    )
+    assert f"{root}/**" in secret_scanning["paths-ignore"]
 
 
 def test_no_workflow_passes_the_update_option() -> None:
