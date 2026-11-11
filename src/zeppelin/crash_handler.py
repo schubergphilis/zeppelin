@@ -26,9 +26,9 @@ def _crash_dir() -> Path:
 
 def _get_version() -> str:
     try:
-        import importlib.metadata
+        from zeppelin import __version__
 
-        return importlib.metadata.version("zeppelin-scanner")
+        return __version__
     except Exception:
         return "unknown"
 

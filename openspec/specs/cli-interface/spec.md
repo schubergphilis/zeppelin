@@ -1085,6 +1085,31 @@ On any unhandled exception in the TUI, the system SHALL restore the terminal, pr
 - **WHEN** an unhandled exception terminates the TUI
 - **THEN** the process SHALL exit with code 1
 
+### Requirement: version-flag
+`zeppelin --version` SHALL print `zeppelin, version <version>` to stdout and exit with code 0, without writing a crash file.
+
+`<version>` SHALL be the package's resolved `zeppelin.__version__`. The version SHALL be looked up from distribution metadata exactly once, in `zeppelin/__init__.py`, under the distribution name published as `[project].name` in `pyproject.toml` (`zeppelin-scanner`), which differs from the import package and command name (`zeppelin`). The `--version` flag, SARIF `tool.driver.version`, result JSON `zeppelin_version` and the crash file SHALL all report that same value rather than performing their own lookups.
+
+When the distribution metadata is absent (running from a source tree that was never installed), `__version__` SHALL be `0.0.0` and `--version` SHALL report it rather than fail.
+
+#### Scenario: Installed package reports its version
+- **GIVEN** Zeppelin installed from a wheel or as an editable install
+- **WHEN** the user runs `zeppelin --version`
+- **THEN** stdout is `zeppelin, version <installed version>`
+- **AND** the process exits with code 0
+- **AND** no crash file is written
+
+#### Scenario: Source tree without distribution metadata
+- **GIVEN** the `zeppelin` package is importable but no `zeppelin-scanner` distribution metadata is present
+- **WHEN** the user runs the CLI entry point with `--version`
+- **THEN** stdout is `zeppelin, version 0.0.0`
+- **AND** the process exits with code 0
+
+#### Scenario: Distribution renamed
+- **GIVEN** `[project].name` in `pyproject.toml` is changed
+- **WHEN** the test suite runs
+- **THEN** a test fails until the single metadata lookup uses the new name
+
 ### Requirement: org-config-flag-scan
 
 The scan command SHALL accept an `--org-config <path>` option that specifies a directory containing org-level configuration (`.zeppelin.toml` and `.zeppelin-allow`).

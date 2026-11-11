@@ -11,10 +11,9 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as pkg_version
 from pathlib import Path
 
+import zeppelin
 from zeppelin.gitutil import git_head_sha, inspect_git
 from zeppelin.models import AllowSource, Category, ScanResult, TrustLevel
 from zeppelin.plugins.base import registry
@@ -114,17 +113,15 @@ def _zeppelin_version() -> str:
     `pip install`). Emit a stderr warning so the fallback surfaces in CI
     job logs rather than silently propagating into result JSON.
     """
-    try:
-        return pkg_version("zeppelin-scanner")
-    except PackageNotFoundError:
+    if zeppelin.__version__ == zeppelin.FALLBACK_VERSION:
         import sys
 
         sys.stderr.write(
             "warning: zeppelin distribution metadata not found; "
-            "stamping result JSON with tool_version=0.0.0. "
+            f"stamping result JSON with tool_version={zeppelin.FALLBACK_VERSION}. "
             "Install zeppelin with `pip install` to get a real version.\n"
         )
-        return "0.0.0"
+    return zeppelin.__version__
 
 
 def _plugin_versions(names: list[str]) -> dict[str, str]:
