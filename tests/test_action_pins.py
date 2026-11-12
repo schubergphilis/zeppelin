@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.corpus_paths import CORPUS_ROOT, CORPUS_ROOT_RELATIVE
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SELF_PREFIX = "schubergphilis/zeppelin/"
@@ -50,15 +52,37 @@ def pin_violation(line: str) -> str | None:
     return None
 
 
-def _tracked_yaml_files() -> list[Path]:
+def _tracked_yaml_files(root: Path = REPO_ROOT) -> list[Path]:
+    """Every tracked YAML file under ``root``, except the sample corpus.
+
+    The corpus is scan input for Zeppelin's detectors: a fake codebase whose CI
+    files imitate careless workflows, with deliberately unpinned actions. They
+    are never executed and must stay as they are, so they are not checked. The
+    exempt tree is the one definition the corpus regression test uses, and it
+    is matched by path component: ``tests/corpusx/`` or a ``tests/corpus.yml``
+    next to it is checked like any other file.
+    """
     out = subprocess.run(
         ["git", "ls-files", "-z", "--", "*.yml", "*.yaml"],
-        cwd=REPO_ROOT,
+        cwd=root,
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    return [REPO_ROOT / name for name in out.split("\0") if name]
+    return [
+        root / name
+        for name in out.split("\0")
+        if name and not Path(name).is_relative_to(CORPUS_ROOT_RELATIVE)
+    ]
+
+
+def _pin_violations(root: Path = REPO_ROOT) -> list[str]:
+    return [
+        f"{path.relative_to(root).as_posix()}:{lineno}: {reason}"
+        for path in _tracked_yaml_files(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        if (reason := pin_violation(line)) is not None
+    ]
 
 
 SHA = "93cb6efe18208431cddfb8368fd83d5badbf9bfd"
@@ -120,10 +144,51 @@ def test_scans_the_files_that_hold_pins() -> None:
 
 
 def test_all_tracked_yaml_pins_name_exact_release() -> None:
-    violations = [
-        f"{path.relative_to(REPO_ROOT)}:{lineno}: {reason}"
-        for path in _tracked_yaml_files()
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
-        if (reason := pin_violation(line)) is not None
-    ]
+    violations = _pin_violations()
     assert not violations, "\n".join(violations)
+
+
+UNPINNED_WORKFLOW = "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v5\n"
+PINNED_WORKFLOW = f"jobs:\n  build:\n    steps:\n      - uses: actions/checkout@{SHA} # v5.0.1\n"
+
+
+def test_only_the_sample_corpus_is_exempt(tmp_path: Path) -> None:
+    """Both directions, through the real file discovery, in a scratch repository.
+
+    An unpinned ``uses:`` under the corpus path is not reported. The same line
+    anywhere else, including elsewhere in ``tests/`` and ``docs/`` and in
+    paths that merely look like the corpus path, still is.
+    """
+    corpus = CORPUS_ROOT_RELATIVE.as_posix()
+    exempt = [
+        f"{corpus}/synthetic-sensitive-data/ci/github_actions_deploy.yml",
+        f"{corpus}/another-dataset/pipeline.yaml",
+    ]
+    checked = [
+        "tests/fixtures/workflow.yml",
+        "tests/workflow.yaml",
+        "docs/examples/workflow.yml",
+        ".github/workflows/unpinned.yml",
+        f"{corpus}x/workflow.yml",  # a sibling that shares the prefix
+        f"{corpus}.yml",  # a file named like the directory
+        f"vendored/{corpus}/workflow.yml",  # the same path below another root
+    ]
+    for name in (*exempt, *checked):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(UNPINNED_WORKFLOW, encoding="utf-8")
+    (tmp_path / ".github/workflows/pinned.yml").write_text(PINNED_WORKFLOW, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+
+    reported = sorted(violation.split(":")[0] for violation in _pin_violations(tmp_path))
+
+    assert reported == sorted(checked)
+
+
+def test_the_corpus_exemption_is_load_bearing() -> None:
+    """The real corpus workflow fixture is unpinned, and is the reason for the exemption."""
+    fixture = CORPUS_ROOT / "synthetic-sensitive-data" / "ci" / "github_actions_deploy.yml"
+    lines = fixture.read_text(encoding="utf-8").splitlines()
+
+    assert any(pin_violation(line) is not None for line in lines)
+    assert not any(path.is_relative_to(CORPUS_ROOT) for path in _tracked_yaml_files())

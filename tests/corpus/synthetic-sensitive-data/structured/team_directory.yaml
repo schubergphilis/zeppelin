@@ -1,0 +1,105 @@
+# Platform Engineering — On-call roster and team directory
+# Last updated: 2026-02-10
+# Owner: infrastructure-team@sampledatasettest-exampleco.nl
+#
+# NOTE: This file is consumed by the on-call scheduler (oncall-bot).
+# Do not reorder entries — rotation order matters.
+
+team_name: Platform Engineering
+cost_center: CC-4200
+slack_channel: "#platform-eng"
+
+members:
+  - employee_id: EMP-1042
+    first_name: Maarten
+    last_name: de Groot
+    email: maarten.degroot@sampledatasettest-exampleco.nl
+    phone: "+31 6 36645678"
+    role: Lead Site Reliability Engineer
+    department: Infrastructure
+    team: platform-core
+    city: Amsterdam
+    date_of_birth: "1988-04-12"
+    on_call_tier: primary
+
+  - employee_id: EMP-1087
+    first_name: Katharina
+    last_name: Hofmann
+    email: katharina.hofmann@sampledatasettest-exampleco.de
+    phone: "+49 171 3920045"
+    role: Senior DevOps Engineer
+    department: Infrastructure
+    team: platform-core
+    city: Munich
+    date_of_birth: "1991-07-23"
+    on_call_tier: primary
+
+  - employee_id: EMP-1103
+    first_name: Erik
+    last_name: Lindqvist
+    email: erik.lindqvist@sampledatasettest-exampleco.se
+    phone: "+46 70 174 06 42"
+    role: Cloud Architect
+    department: Infrastructure
+    team: platform-cloud
+    city: Stockholm
+    date_of_birth: "1985-11-30"
+    on_call_tier: secondary
+
+  - employee_id: EMP-1156
+    first_name: Sarah
+    last_name: Mitchell
+    email: sarah.mitchell@sampledatasettest-exampleco.com
+    phone: "+1 202-555-0142"
+    role: Security Engineer
+    department: Security
+    team: platform-security
+    city: Arlington
+    date_of_birth: "1993-02-08"
+    on_call_tier: secondary
+
+  - employee_id: EMP-1201
+    first_name: Annika
+    last_name: van der Berg
+    email: annika.vanderberg@sampledatasettest-exampleco.nl
+    phone: "+31 6 98765432"
+    role: Platform Engineer
+    department: Infrastructure
+    team: platform-core
+    city: Utrecht
+    date_of_birth: "1995-09-17"
+    on_call_tier: tertiary
+
+  - employee_id: EMP-1218
+    first_name: Lars
+    last_name: Pedersen
+    email: lars.pedersen@sampledatasettest-exampleco.dk
+    phone: "+45 20 12 34 56"
+    role: Database Reliability Engineer
+    department: Infrastructure
+    team: platform-data
+    city: Copenhagen
+    date_of_birth: "1990-01-05"
+    on_call_tier: tertiary
+
+  - employee_id: EMP-1234
+    first_name: James
+    last_name: O'Brien
+    email: james.obrien@sampledatasettest-exampleco.co.uk
+    phone: "+44 7408 712345"
+    role: Monitoring Engineer
+    department: Infrastructure
+    team: platform-observability
+    city: London
+    date_of_birth: "1987-06-19"
+    on_call_tier: secondary
+
+escalation_contacts:
+  engineering_manager:
+    name: Pieter Bakker
+    email: pieter.bakker@sampledatasettest-exampleco.nl
+    phone: "+31 6 56312345"
+  vp_engineering:
+    name: Thomas Weber
+    email: thomas.weber@sampledatasettest-exampleco.de
+    phone: "+49 176 04069012"

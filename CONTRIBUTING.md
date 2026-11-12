@@ -11,21 +11,27 @@ You need Python 3.13 or later and [uv](https://docs.astral.sh/uv/) or plain `pip
 ```bash
 git clone https://github.com/schubergphilis/zeppelin.git
 cd zeppelin
-uv sync --extra test --extra tui          # or: pip install -e ".[test,tui]"
+uv sync --frozen --extra test --extra tui
 ```
+
+`uv sync --frozen` installs exactly the versions in `uv.lock`, which is what CI installs. `pip install -e ".[test,tui]"` also works, but takes the newest release of every dependency, so the sample corpus test may not match (see below).
 
 Install the two external pieces the default scan needs:
 
 ```bash
 # spaCy model for name detection (presidio_pii)
-pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
+uv pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
 
 # gitleaks for secret detection; the version is the gitleaks-version default in
 # .github/actions/scan/action.yml
 brew install gitleaks    # or download the release binary from github.com/gitleaks/gitleaks
 ```
 
-With `uv`, run the commands below as `uv run <command>`, or activate `.venv`.
+With `uv`, run the commands below as `uv run --frozen <command>`, or activate `.venv`. When you run `uv sync` again later, add `--inexact`: by default it removes everything not in `uv.lock`, the spaCy model included.
+
+### Dependencies
+
+CI installs the versions in `uv.lock`, hash-checked, and fails when `uv.lock` is out of date with `pyproject.toml`. To add or bump a dependency, change `pyproject.toml` if needed and run `uv lock` (or `uv lock --upgrade-package <name>` to move one package to its newest allowed release), then commit `uv.lock` with the change. If the package is one of the detection libraries named on the `libraries` line of `tests/corpus/expected-findings.tsv`, regenerate that expectation as well (see below).
 
 ## Running the checks
 
@@ -37,6 +43,17 @@ pytest tests/test_gitleaks_plugin.py       # run the tests for what you touched
 
 Use the ruff version pinned in `.github/workflows/code-ci.yml`. The full test suite is heavy because it loads spaCy and runs gitleaks, and it can exhaust memory on a small machine. Run targeted tests locally and let CI run the full suite on your pull request.
 
+### The sample corpus
+
+`tests/corpus/synthetic-sensitive-data/` is a synthetic codebase full of fake secrets, PII and infrastructure details. A regression test scans it and compares every finding with the committed expectation `tests/corpus/expected-findings.tsv`, so a change in detection is visible in your pull request as a diff of that file:
+
+```bash
+pytest tests/test_corpus_regression.py                               # after any change that can affect detection
+pytest tests/test_corpus_regression.py --update-corpus-expectation   # the change is intended: regenerate, then review the diff
+```
+
+The expectation is tied to the gitleaks and spaCy model versions pinned in `.github/actions/scan/action.yml` and to the detection library versions (`phonenumbers`, `email-validator`, `presidio-analyzer`, `spacy`, `pyyaml`) pinned in `uv.lock`. Without the two detectors installed the test is skipped on your machine (CI always runs it, and fails there if anything is missing or of another version), and the expectation cannot be regenerated with other versions. [tests/corpus/README.md](tests/corpus/README.md) describes the corpus, the expectation format, and the rules for changing either.
+
 ## Pull requests
 
 - Work on a branch named `<type>/<short-description>`, for example `feat/iban-detector` or `fix/config-validation`. Do not commit to `main`.
@@ -45,6 +62,7 @@ Use the ruff version pinned in `.github/workflows/code-ci.yml`. The full test su
 - New behaviour goes through an OpenSpec change under `openspec/` (proposal, design, tasks, implementation). Bug fixes need no change, but must update the relevant spec in `openspec/specs/` if they alter specified behaviour. Specs use a flat layout: `openspec/specs/<capability>/spec.md`.
 - Update the docs when user-visible behaviour changes: `docs/QUICKSTART.md`, `docs/USERMANUAL.md`, and `docs/design/ARCHITECTURE.md` as relevant.
 - Bump the plugin `version` whenever its detection logic changes: new rules, changed validation, changed confidence. The scan cache keys on it, and stale cached findings would otherwise be replayed.
+- When a change moves what the sample corpus scan reports, commit the regenerated `tests/corpus/expected-findings.tsv` with it and explain the moved findings in the pull request. Do not edit that file by hand or change corpus content to make a test pass.
 - Use synthetic data only in code, tests, fixtures, docs, and specs. Never commit a real secret, real personal data, or a real customer or company name. The repository's placeholders are Exampleco, Fictitious Holdings, Acme, and `example-org/<repo>`.
 - Do not reference issue or PR numbers in docs or specs.
 

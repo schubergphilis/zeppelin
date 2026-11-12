@@ -149,15 +149,21 @@ A test suite is not done when it passes. It is done when it includes cases that 
 
 ### Sample Data Validation
 
-After any change that affects detection (new plugins, modified rules, confidence adjustments, format parser changes), run Zeppelin on the sample data corpus with no cache:
+The sample data corpus is part of this repository (`tests/corpus/synthetic-sensitive-data/`), and validating against it is a test, not a manual step. After any change that affects detection (new plugins, modified rules, confidence adjustments, format parser changes), run:
 
 ```bash
-zeppelin scan ../sample-datasets/synthetic-sensitive-data/ --no-cache
+pytest tests/test_corpus_regression.py
 ```
 
-The sample data corpus is an internal or self-provided dataset — not part of this repository — stored by default under `../sample-datasets`. If the directory does not exist, ask the user for the correct location; they can point you at their own dataset or provide one.
+The test scans a copy of the corpus with the default plugin set and no cache, and compares every finding (file, line, rule, category, plugin, confidence, trust level, allowed state) and the totals with the committed expectation in `tests/corpus/expected-findings.tsv`. It needs the real gitleaks binary and the spaCy model at the versions pinned in `.github/actions/scan/action.yml`. CI runs it on every pull request, where a missing detector fails it; on a machine without the detectors it skips, so check that it actually ran.
 
-Validate the output against that dataset's own documentation of expected findings — confirm expected findings are present and no unexpected suppressions occurred.
+When it fails, it lists the findings that appeared, disappeared or changed. If the change is intended, regenerate the expectation and commit the diff together with the change, so the reviewer sees exactly what moved:
+
+```bash
+pytest tests/test_corpus_regression.py --update-corpus-expectation
+```
+
+Validate that diff against `tests/corpus/README.md`, which documents what each corpus file is expected to trigger — confirm expected findings are present and no unexpected suppressions occurred. Never edit the expectation by hand, and never change corpus content to make a detector pass.
 
 ### How to Make Decisions
 

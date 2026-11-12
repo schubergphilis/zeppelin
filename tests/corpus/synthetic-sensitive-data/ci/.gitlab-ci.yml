@@ -1,0 +1,135 @@
+# GitLab CI/CD Pipeline — CustomerPortal
+# Maintained by: Jan de Vries <jan@sampledatasettest-exampleco.nl>
+# Note: This file is a SAMPLE for PII/secrets detection testing.
+# It deliberately contains both good and bad practices.
+
+stages:
+  - test
+  - build
+  - deploy
+  - notify
+
+variables:
+  # BAD: hardcoded fallback credentials — should trigger detection
+  DB_HOST: "10.2.3.4"
+  DB_NAME: "production_db"
+  DB_PASSWORD: "xK9mP2nL5qR8vW"
+  STRIPE_SECRET_KEY: "sk_live_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+  # GOOD: CI/CD variable references — should NOT trigger (variable reference pattern)
+  DATABASE_URL: $PRODUCTION_DATABASE_URL
+  REDIS_URL: $REDIS_CONNECTION_URL
+
+default:
+  image: python:3.13-slim
+  before_script:
+    - pip install --quiet -r requirements.txt
+
+# ---------------------------------------------------------------------------
+# Test stage
+# ---------------------------------------------------------------------------
+
+unit-tests:
+  stage: test
+  variables:
+    # GOOD: using CI/CD variable for test database
+    DATABASE_URL: $TEST_DATABASE_URL
+  script:
+    - pytest tests/ --cov=src --cov-report=xml
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+
+integration-tests:
+  stage: test
+  services:
+    - name: postgres:15
+      alias: postgres
+      variables:
+        POSTGRES_DB: test_db
+        POSTGRES_USER: test_user
+        # BAD: hardcoded service password — should trigger detection
+        POSTGRES_PASSWORD: "t3st_db_p4ss_2024"
+    - name: redis:7
+      alias: redis
+  variables:
+    TEST_DATABASE_URL: "postgresql://test_user:t3st_db_p4ss_2024@postgres:5432/test_db"
+  script:
+    - pytest tests/integration/ -v
+
+# ---------------------------------------------------------------------------
+# Build stage
+# ---------------------------------------------------------------------------
+
+build-image:
+  stage: build
+  image: docker:24
+  services:
+    - docker:24-dind
+  variables:
+    IMAGE_TAG: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+  script:
+    # GOOD: using CI predefined variables for registry auth
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - docker build -t $IMAGE_TAG .
+    - docker push $IMAGE_TAG
+  only:
+    - main
+    - develop
+
+# ---------------------------------------------------------------------------
+# Deploy stage
+# ---------------------------------------------------------------------------
+
+deploy-staging:
+  stage: deploy
+  environment:
+    name: staging
+    url: https://staging.sampledatasettest-exampleco.nl
+  variables:
+    # BAD: hardcoded deploy credential — should trigger detection
+    DEPLOY_TOKEN: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    CONTACT_EMAIL: "pieter@sampledatasettest-exampleco.nl"
+    TARGET_HOST: "10.5.6.7"
+  script:
+    - ssh -o StrictHostKeyChecking=no ubuntu@$TARGET_HOST
+        "sudo systemctl restart customer-portal"
+    - echo "Staging deploy complete. Contact $CONTACT_EMAIL for issues."
+  only:
+    - develop
+
+deploy-production:
+  stage: deploy
+  environment:
+    name: production
+    url: https://app.sampledatasettest-exampleco.nl
+  script:
+    # GOOD: secrets from CI/CD variables
+    - ssh -o StrictHostKeyChecking=no -i $PROD_SSH_KEY ubuntu@10.2.3.4
+        "sudo systemctl restart customer-portal"
+  only:
+    - main
+  when: manual
+  allow_failure: false
+
+# ---------------------------------------------------------------------------
+# Notify stage
+# ---------------------------------------------------------------------------
+
+notify-failure:
+  stage: notify
+  script:
+    # BAD: hardcoded SendGrid key and email addresses in script
+    - |
+      curl -s -X POST https://api.sendgrid.com/v3/mail/send \
+        -H "Authorization: Bearer SG.ABCDEFGHab.CDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno" \
+        -H "Content-Type: application/json" \
+        -d '{
+          "to": [{"email": "jan@sampledatasettest-exampleco.nl", "name": "Jan de Vries"}],
+          "from": {"email": "noreply@sampledatasettest-exampleco.nl"},
+          "subject": "Pipeline failed on '"$CI_COMMIT_BRANCH"'"
+        }'
+  when: on_failure
+  allow_failure: true

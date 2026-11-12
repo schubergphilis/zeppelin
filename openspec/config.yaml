@@ -13,4 +13,4 @@ rules:
     - Identify which plugins or scanner components are affected
   tasks:
     - Reference the specific agent role (engine/plugins/quality/pii-expert) for each task
-    - Include a "verify" step that runs detection against ../sample-datasets/synthetic-sensitive-data/
+    - Include a "verify" step that runs the sample corpus regression test (pytest tests/test_corpus_regression.py) and, when detection changes on purpose, commits the regenerated tests/corpus/expected-findings.tsv

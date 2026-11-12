@@ -1,0 +1,20 @@
+# /etc/network/interfaces — Ubuntu/Debian static network configuration
+# Server: web-prod-01 (Amsterdam DC, rack A12)
+
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet static
+    address 150.171.28.10
+    netmask 255.255.255.0
+    gateway 150.171.28.1
+    dns-nameservers 150.171.28.2 150.171.28.3
+    dns-search prod.sampledatasettest-exampleco.nl
+
+auto eth1
+iface eth1 inet static
+    address 10.10.50.4
+    netmask 255.255.255.0
+    gateway 10.10.50.1
+    # management interface — internal only

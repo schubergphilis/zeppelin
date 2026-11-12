@@ -69,8 +69,21 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Install uv
+        # Only used to read uv.lock; the packages are installed by pip below.
+        run: pip install uv==0.13.7
+
       - name: Install dependencies
-        run: pip install -e ".[test,tui]"
+        # Exactly the versions in uv.lock, hash-checked, so CI scans the
+        # sample corpus with the library versions its expectation names.
+        # --locked fails when uv.lock is out of date with pyproject.toml.
+        # Bump a dependency with `uv lock --upgrade-package <name>`.
+        run: |
+          uv export --locked --extra test --extra tui --no-emit-project \
+            --format requirements-txt -o "${{ runner.temp }}/requirements.txt"
+          pip install --require-hashes -r "${{ runner.temp }}/requirements.txt"
+          pip install --no-deps -e .
+          pip check
 
       - name: Cache spaCy model
         id: cache-spacy
