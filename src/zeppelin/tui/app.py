@@ -4,7 +4,7 @@ from pathlib import Path
 
 from textual.app import App
 
-from zeppelin.config import ZeppelinConfig
+from zeppelin.config import CommandLineOverrides, ZeppelinConfig
 from zeppelin.models import ScanResult
 
 from .screens import MainMenuScreen
@@ -33,13 +33,38 @@ class ZeppelinApp(App[None]):
         scan_path: Path,
         config: ZeppelinConfig,
         org_config_dir: Path | None = None,
+        cli_overrides: CommandLineOverrides | None = None,
     ) -> None:
+        """*config* is the file-derived configuration (defaults, org, repo).
+
+        Two configurations are kept apart for the whole session:
+
+        - ``file_config``: *config* as loaded from the configuration files,
+          without command-line overrides. The settings screen edits and saves
+          this one, so a command-line flag can never be written to the
+          repository file.
+        - ``config``: the effective configuration, ``file_config`` with
+          *cli_overrides* applied. Every scan in the session uses this one.
+
+        Update both through :meth:`set_file_config`.
+        """
         super().__init__()
         self.scan_path = scan_path.resolve()
-        self.config = config
+        self.cli_overrides = cli_overrides if cli_overrides is not None else CommandLineOverrides()
+        self.file_config = config
+        self.config = self.cli_overrides.applied(config)
         self._org_config_dir = org_config_dir
         self.last_scan_result: ScanResult | None = None
         self._pending_crash: BaseException | None = None
+
+    def set_file_config(self, config: ZeppelinConfig) -> None:
+        """Replace the file-derived configuration and re-derive the effective one.
+
+        Called by the settings screen after a save: the command-line overrides
+        stay in force on top of the saved values for the rest of the session.
+        """
+        self.file_config = config
+        self.config = self.cli_overrides.applied(config)
 
     def on_mount(self) -> None:
         """Push the main menu screen on startup."""

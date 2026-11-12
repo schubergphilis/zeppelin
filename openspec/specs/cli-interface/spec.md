@@ -328,7 +328,7 @@ The `--min-confidence` option SHALL filter findings to only baseline those at or
 
 The baseline command SHALL skip findings already covered by existing entries in `.zeppelin-allow`.
 
-The baseline command SHALL produce valid TOML in `.zeppelin-allow`.
+The baseline command SHALL produce valid TOML in `.zeppelin-allow`. Each written entry SHALL round-trip: `rule_id`, `match` and `reason` read back exactly as written for any value, including multi-line matches and values containing control characters (see `pipeline-allow-list` file-writing). Entries written by baseline carry no `path`, so they apply repository-wide.
 
 #### Scenario: reason is required
 
@@ -383,6 +383,20 @@ The baseline command SHALL produce valid TOML in `.zeppelin-allow`.
 - GIVEN a reason containing quotes and backslashes
 - WHEN the user runs `zeppelin baseline --reason <that reason>`
 - THEN the resulting `.zeppelin-allow` file is valid TOML with the reason preserved exactly
+
+#### Scenario: multi-line match round-trips
+
+- GIVEN the repository contains a PEM private key, so the finding's match spans several lines (LF or CRLF)
+- WHEN the user runs `zeppelin baseline --reason "onboarding"`
+- THEN `.zeppelin-allow` is valid TOML whose entry `match` equals the finding's match exactly
+- AND a subsequent scan reports the finding as allowed
+- AND running baseline again adds no entries
+
+#### Scenario: control characters in a file-name match round-trip
+
+- GIVEN a keystore file whose name contains a control character, so the `binary-keystore` match is that file path
+- WHEN the user runs `zeppelin baseline`
+- THEN `.zeppelin-allow` is valid TOML and a subsequent scan reports the finding as allowed
 
 #### Scenario: multiple findings all written
 
@@ -1084,6 +1098,31 @@ On any unhandled exception in the TUI, the system SHALL restore the terminal, pr
 #### Scenario: TUI crash exits with code 1
 - **WHEN** an unhandled exception terminates the TUI
 - **THEN** the process SHALL exit with code 1
+
+### Requirement: version-flag
+`zeppelin --version` SHALL print `zeppelin, version <version>` to stdout and exit with code 0, without writing a crash file.
+
+`<version>` SHALL be the package's resolved `zeppelin.__version__`. The version SHALL be looked up from distribution metadata exactly once, in `zeppelin/__init__.py`, under the distribution name published as `[project].name` in `pyproject.toml` (`zeppelin-scanner`), which differs from the import package and command name (`zeppelin`). The `--version` flag, SARIF `tool.driver.version`, result JSON `zeppelin_version` and the crash file SHALL all report that same value rather than performing their own lookups.
+
+When the distribution metadata is absent (running from a source tree that was never installed), `__version__` SHALL be `0.0.0` and `--version` SHALL report it rather than fail.
+
+#### Scenario: Installed package reports its version
+- **GIVEN** Zeppelin installed from a wheel or as an editable install
+- **WHEN** the user runs `zeppelin --version`
+- **THEN** stdout is `zeppelin, version <installed version>`
+- **AND** the process exits with code 0
+- **AND** no crash file is written
+
+#### Scenario: Source tree without distribution metadata
+- **GIVEN** the `zeppelin` package is importable but no `zeppelin-scanner` distribution metadata is present
+- **WHEN** the user runs the CLI entry point with `--version`
+- **THEN** stdout is `zeppelin, version 0.0.0`
+- **AND** the process exits with code 0
+
+#### Scenario: Distribution renamed
+- **GIVEN** `[project].name` in `pyproject.toml` is changed
+- **WHEN** the test suite runs
+- **THEN** a test fails until the single metadata lookup uses the new name
 
 ### Requirement: org-config-flag-scan
 
@@ -1876,6 +1915,17 @@ show this notice — it shows the diff banner required by
 - WHEN it is run once with a terminal format and once with `--format result-json`
 - THEN the partial-scan notice is present in the terminal run if and only if the
   payload reports `scan_mode` `"partial"`
+
+### Requirement: plugin-control-per-invocation
+
+`--enable-plugin` and `--disable-plugin` SHALL apply to the invocation they were given for only. For `ui` and `interactive` they apply to every scan of that TUI session and SHALL NOT be written to the repository `.zeppelin.toml` when the settings screen saves (see the cli-tui-shell requirement settings-command-line-overrides-not-saved).
+
+#### Scenario: ui disable-plugin flag is not saved
+
+- **GIVEN** a plugin `regex_pii` that is enabled by default
+- **WHEN** the user runs `zeppelin ui --disable-plugin regex_pii` and saves in the settings screen
+- **THEN** `regex_pii` is removed from the active plugin set for the TUI session
+- **AND** the repository `.zeppelin.toml` does not record the flag
 
 ### Requirement: no-unmasked-finding-data-in-output
 

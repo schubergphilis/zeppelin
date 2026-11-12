@@ -2418,6 +2418,24 @@ match = 'Schuberg Philis'
 path = 'SECURITY.md'
 reason = 'Company name in the security policy, not a person'
 
+[[allow]]
+rule_id = "private-key"
+match = "-----BEGIN RSA PRIVATE KEY-----\",\n    _PEM_BODY,\n    _PEM_BODY,\n    _PEM_BODY,\n    \"-----END RSA PRIVATE KEY-----"
+reason = "Synthetic PEM private key in test fixture (base64 of the alphabet, not a real key)"
+path = "tests/"
+
+[[allow]]
+rule_id = 'bsn'
+match = '111222333'
+path = 'tests/'
+reason = 'Synthetic 11-proof BSN test fixture for allow-entry validation tests'
+
+[[allow]]
+rule_id = 'bsn'
+match = '111222333'
+path = 'openspec/'
+reason = 'Synthetic BSN in spec example'
+
 # Synthetic fixtures of the report-redaction tests, specs and docs: credentialed
 # connection strings whose passwords must never reach a report. Every value is
 # made up (Zq8...Synth..., exampleco.internal).

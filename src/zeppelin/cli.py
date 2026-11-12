@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import sys
-import tomllib
 from pathlib import Path
 from typing import NoReturn
 
@@ -12,7 +11,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from zeppelin import gitutil
+from zeppelin import __version__, gitutil
 from zeppelin.allow_cleanup import (
     STANDING_CONFIG_SKIP,
     CleanupPlan,
@@ -25,14 +24,17 @@ from zeppelin.allow_cleanup import (
 from zeppelin.allow_entries import (
     AllowEntry,
     ApplyResult,
+    NewAllowEntry,
+    append_allow_entries,
     apply_removals,
     iter_allow_files,
     load_allow_entries_with_errors,
+    read_existing_keys,
     redact_match,
 )
 from zeppelin.config import (
+    CommandLineOverrides,
     MultiRootError,
-    ZeppelinConfig,
     ZeppelinConfigError,
     find_project_root,
     load_config,
@@ -50,7 +52,7 @@ from zeppelin.models import (
     format_plugin_errors,
     format_skipped_plugins,
 )
-from zeppelin.plugins.base import discover_plugins, registry
+from zeppelin.plugins.base import discover_plugins
 from zeppelin.redaction import public_description, public_metadata
 from zeppelin.result_json import build_result_json, write_result_json
 from zeppelin.scanner import (
@@ -126,7 +128,7 @@ def _preflight_summary_json_out(path: Path) -> None:
 
 
 @click.group()
-@click.version_option(package_name="zeppelin")
+@click.version_option(version=__version__, prog_name="zeppelin")
 def main() -> None:
     """Zeppelin - scan repositories for sensitive data and classify AI-readiness."""
 
@@ -446,7 +448,9 @@ def scan(
     if exclude:
         config.exclude_paths = list(config.exclude_paths) + list(exclude)
 
-    _apply_plugin_overrides(config, enable_plugin, disable_plugin)
+    CommandLineOverrides(enable_plugins=enable_plugin, disable_plugins=disable_plugin).apply_to(
+        config
+    )
 
     if no_cache:
         cache_mode = "off"
@@ -1029,12 +1033,7 @@ def _output_sarif(result: ScanResult) -> None:
     The description is the only plugin-authored text SARIF carries; it goes
     through ``public_description`` like every other report surface.
     """
-    try:
-        from importlib.metadata import version as pkg_version
-
-        tool_version = pkg_version("zeppelin-scanner")
-    except Exception:
-        tool_version = "0.0.0"
+    tool_version = __version__
 
     # Collect unique rules from all reported findings (active + allowed)
     rules: dict[str, dict] = {}
@@ -1178,7 +1177,7 @@ def baseline(
     candidates = [f for f in result.findings if not f.allowed and f.confidence >= min_conf]
 
     allow_file = path.resolve() / ".zeppelin-allow"
-    existing = _baseline_existing_entries(allow_file)
+    existing = read_existing_keys(allow_file)
     new_entries = [f for f in candidates if (f.rule_id, f.match) not in existing]
     already_covered = len(candidates) - len(new_entries)
 
@@ -1198,7 +1197,9 @@ def baseline(
             print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
         sys.exit(0)
 
-    _baseline_append_entries(allow_file, new_entries, reason)
+    append_allow_entries(
+        allow_file, [NewAllowEntry(f.rule_id, f.match, reason) for f in new_entries]
+    )
 
     print(f"Added {len(new_entries)} entries to .zeppelin-allow")
     if already_covered:
@@ -1734,36 +1735,6 @@ def _plural(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
-def _apply_plugin_overrides(
-    config: "ZeppelinConfig",
-    enable_plugin: tuple[str, ...],
-    disable_plugin: tuple[str, ...],
-) -> None:
-    """Apply CLI plugin enable/disable overrides on top of config or defaults.
-
-    Enables are applied before disables. Plugins removed via CLI flags are tracked
-    in config.plugins_disabled_via_cli for provenance (design D2).
-    """
-    if enable_plugin or disable_plugin:
-        base = (
-            list(config.plugins_enabled)
-            if config.plugins_enabled is not None
-            else registry.default_names
-        )
-        for name in enable_plugin:
-            if name not in base:
-                base.append(name)
-        removed_via_cli: list[str] = []
-        for name in disable_plugin:
-            if name in base:
-                base.remove(name)
-                removed_via_cli.append(name)
-        config.plugins_enabled = base
-        # Provenance for the scanner: names dropped here are "cli_flag", not
-        # "config", when reported in plugins_skipped (design D2).
-        config.plugins_disabled_via_cli = removed_via_cli
-
-
 def _launch_tui(
     path: Path,
     org_config: Path | None,
@@ -1789,11 +1760,20 @@ def _launch_tui(
         click.echo(f"Configuration error: {e}", err=True)
         raise SystemExit(1) from None
 
-    _apply_plugin_overrides(config, enable_plugin, disable_plugin)
-
     from zeppelin.crash_handler import handle_crash
 
-    app = ZeppelinApp(scan_path=path, config=config, org_config_dir=org_config)
+    # The command-line flags are handed to the app separately and never
+    # applied to ``config``: that is the file-derived configuration the
+    # settings screen edits and saves, and a one-off flag must not reach the
+    # repository file. The app applies them to the configuration its scans use.
+    app = ZeppelinApp(
+        scan_path=path,
+        config=config,
+        org_config_dir=org_config,
+        cli_overrides=CommandLineOverrides(
+            enable_plugins=enable_plugin, disable_plugins=disable_plugin
+        ),
+    )
     try:
         app.run()
     except KeyboardInterrupt:
@@ -1874,36 +1854,6 @@ def ui(
 ) -> None:
     """Launch the interactive terminal UI (alias for 'interactive')."""
     _launch_tui(path, org_config, enable_plugin, disable_plugin)
-
-
-def _baseline_existing_entries(allow_file: Path) -> set[tuple[str, str]]:
-    """Return (rule_id, match) pairs already present in the root allow file."""
-    if not allow_file.is_file():
-        return set()
-    try:
-        with open(allow_file, "rb") as f:
-            data = tomllib.load(f)
-        return {(e.get("rule_id", ""), e.get("match", "")) for e in data.get("allow", [])}
-    except Exception:
-        logger.warning(
-            "Could not parse %s — existing entries will not be de-duplicated", allow_file
-        )
-        return set()
-
-
-def _baseline_append_entries(allow_file: Path, findings: list[Finding], reason: str) -> None:
-    """Append new [[allow]] entries to the allow file, creating it if absent."""
-    with open(allow_file, "a", encoding="utf-8") as f:
-        for finding in findings:
-            f.write("\n[[allow]]\n")
-            f.write(f"rule_id = {_toml_str(finding.rule_id)}\n")
-            f.write(f"match = {_toml_str(finding.match)}\n")
-            f.write(f"reason = {_toml_str(reason)}\n")
-
-
-def _toml_str(s: str) -> str:
-    """Escape a string value for TOML double-quoted format."""
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _finding_to_dict(finding: Finding) -> dict:

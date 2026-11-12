@@ -39,10 +39,16 @@ jobs:
       artifact: ${{ steps.upload.outputs.artifact_id }}
     steps:
       - name: Checkout central config repo
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          # This job pip-installs Zeppelin and its dependencies while holding
+          # a contents: write token, so the token is not left in .git/config.
+          # The one step that talks to the remote (the push below) passes it
+          # explicitly instead.
+          persist-credentials: false
 
       - name: Install Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"
 
@@ -72,13 +78,24 @@ jobs:
             --out site/index.html
 
       - name: Commit updated results
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           git config user.name  "zeppelin-collect[bot]"
           git config user.email "zeppelin-collect@users.noreply.github.com"
           git add results/
           if ! git diff --cached --quiet; then
             git commit -m "chore(results): refresh from scheduled collection"
-            git push
+            # Same header actions/checkout would have persisted, scoped to
+            # this one command. It goes in through git's environment-based
+            # configuration rather than `git -c`, so the token never appears
+            # in a process argument list.
+            AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" # zeppelin: allow(hardcoded-secret, reason="built at run time from the job token, no literal secret")
+            echo "::add-mask::$AUTH"
+            GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.${{ github.server_url }}/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH" \
+              git push
           else
             echo "No result changes to commit."
           fi
@@ -98,4 +115,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac1b0b8aa17 # v4.0.5
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

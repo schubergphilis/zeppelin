@@ -118,18 +118,42 @@ def _log_safe(value: object) -> str:
     if value is None:
         return "-"
     if isinstance(value, str):
-        # Truncate before escaping so the cost is bounded; repr() escapes
-        # newlines and control characters, [1:-1] drops its quotes.
+        # Escape only a bounded prefix so the cost is bounded; repr() escapes
+        # newlines and control characters, [1:-1] drops its quotes. The cap
+        # applies to the escaped text, suffix included.
         text = repr(value[:_LOG_FIELD_MAX_CHARS])[1:-1]
-        if len(value) > _LOG_FIELD_MAX_CHARS:
-            text += f"...({len(value)} chars)"
-        return text
+        if len(value) <= _LOG_FIELD_MAX_CHARS and len(text) <= _LOG_FIELD_MAX_CHARS:
+            return text
+        suffix = f"...({len(value)} chars)"
+        return text[: _LOG_FIELD_MAX_CHARS - len(suffix)] + suffix
     if isinstance(value, int | float):
         # repr() of a huge int raises ValueError (int max_str_digits); this
         # helper runs inside an exception handler and must never raise.
         with contextlib.suppress(ValueError):
             return repr(value)[:_LOG_FIELD_MAX_CHARS]
     return f"<{type(value).__name__}>"
+
+
+def _typed_field(
+    item: dict[str, Any],
+    name: str,
+    types: type | tuple[type, ...],
+    default: Any,
+    *,
+    nullable: bool = True,
+) -> Any:
+    """Return ``item[name]`` if it has one of ``types``, else raise TypeError.
+
+    An absent field yields ``default``, and so does null when ``nullable``.
+    ``bool`` is never accepted as a number. The error message names the field
+    only, never its value.
+    """
+    value = item.get(name, default)
+    if value is None and nullable:
+        return default
+    if isinstance(value, bool) or not isinstance(value, types):
+        raise TypeError(f"gitleaks report field {name} has the wrong type")
+    return value
 
 
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
@@ -504,32 +528,42 @@ class GitleaksPlugin:
         an item that fails conversion in the warning.
         """
         try:
-            file_path = item.get("File", "")
+            # Every field is type-checked here: Finding does not check types,
+            # and a wrong-typed value that got through would raise later
+            # (e.g. a list Secret in the placeholder check) outside this
+            # handler and lose every finding of the report, not just this one.
+            rule_id = _typed_field(item, "RuleID", str, "unknown", nullable=False)
+            file_path = _typed_field(item, "File", str, "", nullable=False)
+            line_number = _typed_field(item, "StartLine", int, None)
+            commit = _typed_field(item, "Commit", str, None)
+            secret = _typed_field(item, "Secret", str, "")
+            match = _typed_field(item, "Match", str, "")
+            description = _typed_field(item, "Description", str, "")
+            entropy = _typed_field(item, "Entropy", (int, float), 0.0, nullable=False)
+            fingerprint = _typed_field(item, "Fingerprint", str, "")
+
             # gitleaks may return absolute paths; make them relative to root
             if file_path and Path(file_path).is_absolute():
                 with contextlib.suppress(ValueError):
                     file_path = str(Path(file_path).relative_to(root))
 
             return Finding(
-                rule_id=item.get("RuleID", "unknown"),
+                rule_id=rule_id,
                 category=Category.SECRET,
                 severity=Severity.CRITICAL,
-                confidence=self._compute_confidence(
-                    item.get("RuleID", "unknown"),
-                    item.get("Entropy", 0.0),
-                ),
+                confidence=self._compute_confidence(rule_id, entropy),
                 file_path=file_path,
-                line_number=item.get("StartLine"),
-                commit=item.get("Commit") or None,
+                line_number=line_number,
+                commit=commit or None,
                 # "Secret" is the extracted secret value; "Match" is the full
                 # matched line — we prefer the narrower Secret field
-                match=item.get("Secret") or item.get("Match", ""),
-                description=item.get("Description", ""),
+                match=secret or match,
+                description=description,
                 plugin=self.name,
                 metadata={
-                    "gitleaks_rule": item.get("RuleID", ""),
-                    "entropy": item.get("Entropy", 0.0),
-                    "fingerprint": item.get("Fingerprint", ""),
+                    "gitleaks_rule": rule_id if "RuleID" in item else "",
+                    "entropy": entropy,
+                    "fingerprint": fingerprint,
                 },
             )
         except Exception as exc:

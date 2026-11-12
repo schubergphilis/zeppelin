@@ -288,7 +288,7 @@ Values are styled to communicate whether they come from the defaults or from exp
 
 This reinforces the mental model that `.zeppelin.toml` only contains overrides. The user can see at a glance which settings they have actively chosen vs which are running on defaults.
 
-When a user changes a value back to its default, it reverts to the dimmed style and the "(default)" label reappears immediately. On save, the key is removed from the TOML file -- it is not written as a redundant explicit entry. This keeps the config file minimal and consistent with section 4.5 ("only non-default values are written").
+When a user changes a value back to its default, it reverts to the dimmed style and the "(default)" label reappears immediately. On save, the key is removed from the TOML file -- it is not written as a redundant explicit entry -- unless an org layer sets a different value, in which case the default is written so it overrides the org value. A default value the file already sets explicitly and the user did not touch is kept. This keeps the config file minimal and consistent with section 4.5 ("only repository-layer values are written").
 
 ---
 
@@ -345,7 +345,7 @@ Changes are accumulated in memory. Pressing `s` writes them to `.zeppelin.toml`.
 
 - **Discoverability**: the user can explore settings without fear of accidental changes. Escape discards.
 - **Atomicity**: the TOML file is written once, not after every keystroke.
-- **Feedback**: on save, display a notification ("Saved to .zeppelin.toml") and on discard (Escape from settings with unsaved changes), prompt "Discard unsaved changes? y/n".
+- **Feedback**: on save, display a notification ("Saved to .zeppelin.toml") and on discard (Escape from settings with unsaved changes), prompt "Discard unsaved changes? y/n". When the save removed a key, did not write an entry, or left a deleted entry in effect, those details are added to the same notification, one line each (section 4.6).
 
 ### 4.2 Dirty tracking
 
@@ -362,11 +362,13 @@ Use `tomli-w` for writing. It produces clean, readable TOML. Add it as a depende
 
 Writing strategy:
 
-1. Read the current `.zeppelin.toml` (if it exists) with `tomllib`.
-2. Merge the in-memory config changes into the parsed dict.
-3. Write the full dict back with `tomli-w`.
+1. Read the current `.zeppelin.toml` (if it exists) with `tomllib`. If it cannot be read or parsed (for example it was hand-edited into invalid TOML or non-UTF-8 content while the screen was open), show an error and write nothing — never treat it as empty and overwrite it.
+2. Compute the repository-layer values of the in-memory config (section 4.5) and merge them into the parsed dict. Keys the screen does not manage (`[tui]`, the top-level `false_positive_hints` shorthand, unknown keys) are kept as they are.
+3. Serialise the full dict with `tomli-w` first, then write it to a temporary file next to the real file and rename it over that file. A value that cannot be serialised fails the save before the file is touched, and no failure leaves a partial file. A symlinked `.zeppelin.toml` is resolved first, so the link is kept and its target updated. An existing file that is not writable is refused with "Permission denied" instead of being replaced. A file with more than one hard link is written in place (after serialising), so every name sees the new content; the atomic rename would silently detach this name from the others.
 
-This means a round-trip through the TOML parser. Comments in the original file are lost. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
+The document follows the order of the existing file at every table level: top-level keys, tables, plugin tables and the keys inside them keep their place, and new ones follow. An unchanged `plugins.enabled` list is written as the file has it. A file already in the `tomli-w` layout therefore survives a save with no changes byte for byte, whatever its order.
+
+This means a round-trip through the TOML parser. Comments, blank lines and inline layout in the original file are lost. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
 
 ### 4.4 File creation
 
@@ -379,17 +381,49 @@ enabled = ["regex_pii", "gitleaks", "infrastructure", "secrets_regex", "structur
 
 ### 4.5 What gets written
 
-Only non-default values. The settings screen knows the default for every field (from `ConfigOption.default` for plugin options, from the `ZeppelinConfig`/`ThresholdConfig`/`ContextAdjustmentConfig` dataclass defaults for global options). When a value equals its default, it is omitted from the TOML output. This keeps the config file minimal.
+Only repository-layer values. The screen edits the merged configuration (built-in defaults, the optional org layer from `--org-config`, and the repository `.zeppelin.toml`), but the file it writes is the repository layer only. Org values must never be copied into it: that would pin them in the repository (later org changes would stop reaching it) and contribute additive lists twice.
 
-When a value is changed back to its default, it is removed from the TOML output on next save (not left as an explicit redundant entry).
+On save the screen loads what the repository inherits — built-in defaults plus the org layer, without the repository file (`load_inherited_config`) — and compares against that, using the merge kind of each key:
+
+- **Overriding values** (global scalars, thresholds, context adjustment, `plugins.enabled`, plugin options): a key the repository file sets is kept as long as the screen still holds the file's value — whatever it equals. An explicit repository value, even one equal to the built-in default, can be the only thing keeping an org value out (the org layer may not even be loaded in this session), so the screen never drops a key the user did not change. Any other value is written when it differs from the inherited value: overriding an org value with the built-in default is written explicitly, and a value the user changed to equal the inherited value removes the override, so later org changes reach the repository again. Selecting all detectors over an inherited restriction is written as the full list of detector IDs (`None`, "all", has no TOML form). A file list that already contains every detector ID counts as the same value as "all", so it is kept (not dropped) when the screen shows "all" — otherwise a session without the org layer would delete it and bring the org restriction back. Because the list is written out, a detector added by a later release is not included until the list is saved again.
+- **Additive lists** (`exclude_paths`, `technical_terms`, `technical_terms_exclude`, `false_positive_hints`, `false_positive_hints_exclude`): only the entries the inherited layers do not contribute are written, plus entries the repository file already listed explicitly. Entries contributed by the repository's own top-level `false_positive_hints` shorthand are not repeated in the plugin tables. An inherited entry cannot be removed by the repository file; if the user deletes one in a list editor, the save shows a warning that it still applies after reload. An entry deleted from a hint list that comes only from the repository's own top-level `false_positive_hints` gets a separate warning that names that top-level key as the place to remove it.
+
+Without an org layer the inherited configuration is the built-in defaults, so this reduces to "only non-default values, plus untouched values the file already sets". The settings screen knows the default for every field (from `ConfigOption.default` for plugin options, from the `ZeppelinConfig`/`ThresholdConfig`/`ContextAdjustmentConfig` dataclass defaults for global options).
+
+When the user changes a value back to its inherited value, it is removed from the TOML output on next save (not left as an explicit redundant entry).
+
+Saving is idempotent: reloading with the same org layer gives the same effective configuration, and saving again without changes leaves the file byte-for-byte unchanged.
+
+### 4.6 What the save reports
+
+"Inherited" is what this session loaded. Without `--org-config` that is only the built-in defaults, so a value set back to the default removes the key even if the org configuration used in CI sets something else. The rule stays (it keeps later org changes flowing), and the save says what it did. The "Saved to .zeppelin.toml" notification gets one extra line per kind:
+
+- **Removed keys**: `Removed from .zeppelin.toml: thresholds.low. They now use the inherited value.` Without an org layer it adds: `This session loaded no org configuration, so here that is the built-in default; an org configuration used elsewhere (for example in CI) may set a different value.` With one: `..., from the org configuration loaded in this session or the built-in defaults.` This covers every overriding key the screen manages: global scalars, thresholds, context-adjustment fields, `plugins.enabled`, plugin options. The screen never states an org value it did not load.
+- **Entries not written**: `Not added to .zeppelin.toml, already inherited and still applied: exclude_paths: org-vendor/**`, for an entry the user added to an additive list that an inherited layer already provides (it counts as added when the list holds it more often than at load or last save; for the technical-terms editor, which returns the repository's entries only, any inherited entry in an edited list).
+- **Inherited entries the user deleted** and **shorthand hints**: the warnings from section 4.5.
+
+All lines share one notification because Textual stacks toasts and scrolls to the newest: on an 80x24 terminal, separate toasts pushed the first ones out of view. The notification is a warning when it reports a removed key or a deleted entry that still applies, stays 15 seconds instead of 5 when it has details, and is shown without markup so entries such as `[a]` appear literally. A save that removes and drops nothing shows only "Saved to .zeppelin.toml".
+
+### 4.7 Command-line overrides are never saved
+
+`--enable-plugin` / `--disable-plugin` on `zeppelin interactive` / `zeppelin ui` are the command-line layer, above the repository file. They are the only options of those commands that change configuration (`PATH` selects the repository layer, `--org-config` adds the org layer, which section 4.5 already keeps out of the file). The CLI wraps them in a `CommandLineOverrides` object (`zeppelin.config`) and hands it to `ZeppelinApp` instead of applying it to the loaded configuration. The app keeps two configurations:
+
+- `file_config` — defaults, org and repository layers, without command-line overrides. The settings screen opens on this one, edits it and saves it, so the section 4.5 rules compare the file's values with file-derived values and a flag can never be written.
+- `config` — the effective configuration, `CommandLineOverrides.applied(file_config)` (a copy). Every scan, rescan and allow-list operation uses this one.
+
+After a save the screen calls `app.set_file_config(...)`, which re-derives `config`, so the flags stay in force on top of the saved values for the rest of the session. A future command-line option of the interactive commands that changes configuration belongs in `CommandLineOverrides`; applying it to the loaded configuration in place would make it saveable again.
+
+What the user sees: the plugin toggles show the file-derived state, which is what the saved file does. A plugin whose state in the session differs because of a flag carries a marker, `(disabled this session by --disable-plugin; not saved)` or `(enabled this session by --enable-plugin; not saved)`, on the plugins list and on the plugin's own "Enabled" row; the plugins list also names the session's plugin flags. A flag that changes nothing (disabling a plugin the configuration already disables) is not marked.
+
+Editing the plugin selection while a flag is in effect: the save writes the user's selection, computed from the file-derived state without the flags; the session keeps applying the flags on top of it (a flag-disabled plugin stays off even when switched on in the screen). Switching off a plugin a flag also switches off is an explicit repository choice and is saved; from then on it is off by configuration, and the scanner reports it as skipped by configuration rather than by the flag.
 
 ---
 
 ## 5. In-memory Config Model
 
-The settings screen operates on the `ZeppelinConfig` instance that was loaded at startup (passed through the `App` to the screen). Changes update this instance in memory. On save, the instance is serialized to TOML.
+The settings screen operates on a copy of the file-derived `ZeppelinConfig` loaded at startup (`app.file_config`, without command-line overrides; see section 4.7). Changes update this copy in memory. On save, its repository-layer values are serialized to TOML and it replaces `app.file_config`, from which the app re-derives the effective `app.config` with the command-line overrides applied.
 
-This means if the user edits settings and then re-scans (without restarting), the new settings take effect immediately. The config instance is shared across screens.
+This means if the user saves settings and then re-scans (without restarting), the new settings take effect immediately. The effective config instance is shared across screens.
 
 For plugin enable/disable specifically: the `plugins_enabled` field on `ZeppelinConfig` is `None` (meaning "use defaults") or an explicit list. The settings screen resolves this:
 

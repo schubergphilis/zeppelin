@@ -7,6 +7,12 @@ on:
       - "main"
   workflow_dispatch:
 
+# Read-only token. Both jobs install and run third-party code (ruff, the
+# PyPI dependency tree, pytest); none of it needs to write to the repository.
+# actions/cache uses its own runtime token and works with contents: read.
+permissions:
+  contents: read
+
 # Runner selection is deliberately indirect. Set the repository (or org)
 # Actions variable ZEPPELIN_CI_RUNNER to a runner label — e.g. a larger
 # GitHub-hosted pool — and every job below picks it up. Leave it unset and
@@ -23,10 +29,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          # Nothing after checkout talks to the remote; keep the token out of
+          # .git/config, where any installed package could read it.
+          persist-credentials: false
 
       - name: Install Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"
 
@@ -44,15 +54,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           # Full history so hatch-vcs can resolve the package version from
           # the nearest git tag. Without this, installs emit the fallback
           # version (0.0.0).
           fetch-depth: 0
+          # Tags arrive with the checkout itself; hatch-vcs and the tests only
+          # read the local repository, so the token need not be persisted.
+          persist-credentials: false
 
       - name: Install Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"
 
@@ -61,7 +74,7 @@ jobs:
 
       - name: Cache spaCy model
         id: cache-spacy
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ runner.temp }}/spacy-wheels
           key: spacy-en_core_web_lg-3.8.0

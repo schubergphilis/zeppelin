@@ -1045,6 +1045,19 @@ final technical_terms = (shipped ∪ {"customercodename"} ∪ {"mytool"}) − {"
 - If `--org-config` points to a directory that does not contain `.zeppelin.toml`, the org layer is silently skipped.
 - If the org `.zeppelin.toml` contains invalid TOML, a configuration error is raised with the file path.
 
+#### Saving from the TUI settings screen
+
+The settings screen edits the merged configuration, but saving writes only the repository layer back to the repo `.zeppelin.toml`. It compares against what the repository inherits — `load_inherited_config(org_config_dir)`, which is built-in defaults plus the org layer, without the repo file — and against the repo file as it is on disk, using the merge kind of each key:
+
+- Overriding values (scalars, `thresholds`, `context_adjustment`, `plugins.enabled`, plugin options): a key the repo file sets is kept as long as the screen still holds the file's value, whatever it equals — an explicit repo value, even one equal to the built-in default, can be the only thing keeping an org value out. Otherwise a value is written only when it differs from the inherited value, so changing an override to the inherited value removes it and later org changes arrive. "All detectors" over an inherited restriction is written as the full detector list, and a file list containing every detector counts as "all", so it is kept.
+- Additive lists (`exclude_paths` and the additive plugin fields above): only the entries the inherited layers do not contribute are written, plus entries the repo file already listed explicitly. Entries supplied by the repo's own top-level `false_positive_hints` shorthand are not copied into the plugin tables. An inherited entry cannot be removed from the repo file; the screen warns when one was deleted in an editor, and warns separately (naming the top-level key) for a hint that comes from the repo's own shorthand.
+
+Keys the screen does not manage (`[tui]`, the `false_positive_hints` shorthand, unknown keys) are carried over unchanged. If the existing repo file cannot be read or parsed at save time, nothing is written. The new content is serialised before the file is touched and replaces it atomically (temporary file next to the real file, then rename). A symlinked file is updated through the link, a read-only file is refused, and a hard-linked file is written in place so all its names stay in sync. As a result, an org change keeps reaching a repository after a TUI save, and saving the same state twice leaves the file unchanged. The written document keeps the key and table order of the existing file.
+
+"Inherited" is what the session loaded (only the built-in defaults without `--org-config`), so the save reports in its notification each repo key it removed, saying the value is now inherited and, without an org layer, that an org configuration used elsewhere may set a different value. It also names added list entries it did not write because an inherited layer already provides them.
+
+Command-line flags are never saved. The interactive commands pass `--enable-plugin` / `--disable-plugin` to the app as a `CommandLineOverrides` object instead of applying them to the loaded configuration. The app keeps the file-derived configuration (`file_config`, what the settings screen edits and saves) apart from the effective one (`config`, `file_config` with the overrides applied to a copy, what scans use), and re-derives the effective one after each save, so the flags keep applying for the session. The screen marks plugins a flag switches for the session. A new configuration-changing command-line option of the interactive commands belongs in `CommandLineOverrides`, so it stays out of the saved file by construction.
+
 ### What's Configurable
 
 | Setting | Scope | Example |
@@ -1134,6 +1147,7 @@ Rules:
 
 - `match` is **optional** when `path` is present. An omitted `match` means "any value for this `rule_id` within the path scope."
 - `path` is **required** when `match` is omitted. An entry with neither `match` nor `path` is skipped with a warning — this is the safety rail that prevents a single line from suppressing a rule repo-wide.
+- `rule_id`, `match`, `path` and `reason` must be strings, and `rule_id` and `reason` non-empty. `allowlist.entry_validity_error` is the single predicate for this: an entry it rejects (an unquoted `match = 123456782`, a list-valued `path`, …) is skipped with a warning naming the file and the entry's position, suppresses nothing, and leaves the other entries in its file in force. A wrong-typed field is never read as absent, which would widen the entry. Other keys are ignored. The scanner, `baseline`, `clean` and the TUI's allow-list screen all use the same predicate.
 - When multiple entries match a finding, **the first match in iteration order wins** (array-of-tables order within a file, then lexicographic file order across multiple `.zeppelin-allow` files). Exact-match entries do **not** automatically take precedence over wildcard entries — if you want a specific reason for a specific value, place that exact-match entry *before* the wildcard.
 - The `path` comparison is string-prefix based. Directory-scoped entries (`path` ending in `/`) match findings whose file path starts with the entry's path; file-scoped entries match exact file-path equality. Symlinks are not resolved — the scanner-provided relative path is compared as-is. A `path` without a trailing slash is always a file scope, so `path = "tests"` matches only a file literally named `tests`, not the `tests/` directory.
 

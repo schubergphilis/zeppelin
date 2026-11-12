@@ -12,6 +12,8 @@ Each heavy detector SHALL be installable independently via boolean inputs, for u
 
 When a detector is not installed (`presidio: false` or `gitleaks: false`), the action SHALL pass the corresponding `--disable-plugin` flag (`--disable-plugin presidio_pii` / `--disable-plugin gitleaks`) to the scan. Both plugins fail loud under the strict-init policy when their dependency (spaCy model / gitleaks binary) is absent, so without the explicit disable the scan would abort; passing it also guarantees the opt-out is an intentional, recorded reduction in coverage rather than a silent skip.
 
+The `presidio` and `gitleaks` inputs SHALL accept exactly the lowercase strings `true` and `false`. Before any other step runs, the action SHALL reject every other value (for example `True`, `TRUE`, `1`, `yes`, or empty) and fail with an error naming the input and the accepted values. GitHub expression comparisons are case-insensitive while shell comparisons are not, so an unvalidated `True` would install a detector in one step and disable it in another. The values SHALL reach shell scripts through environment variables rather than expression interpolation, so a value is never executed.
+
 #### Scenario: default install enables both detectors
 
 - GIVEN the scan action is invoked with no `presidio` or `gitleaks` input override
@@ -29,6 +31,12 @@ When a detector is not installed (`presidio: false` or `gitleaks: false`), the a
 - GIVEN the scan action is invoked with `gitleaks: false`
 - WHEN it runs
 - THEN the gitleaks binary is NOT installed, the scan is invoked with `--disable-plugin gitleaks`, and it proceeds with the remaining plugins without aborting
+
+#### Scenario: a boolean input in another spelling is rejected
+
+- GIVEN the scan action is invoked with `presidio: "True"` (or `gitleaks: "1"`, or any value other than `true` / `false`)
+- WHEN it runs
+- THEN the first step fails with an error naming the input and stating that only `true` and `false` are accepted, and no dependency is installed and no scan runs
 
 #### Scenario: gitleaks not installed without disable would abort
 
@@ -48,7 +56,13 @@ Every installed tool version (Zeppelin, spaCy model, gitleaks) SHALL be controll
 
 ### Requirement: dependency-caching
 
-Heavy dependencies (presidio + spaCy model, ~500 MB) SHALL be cached as a virtual environment keyed on both the Zeppelin source hash and the exact resolved Python patch version (e.g. `3.13.14`, as reported by the Python setup step — not the requested minor `python-version` input such as `3.13`). A cache miss SHALL occur when Zeppelin or its dependency declaration (`pyproject.toml`) changes, OR when the runner's Python patch version changes. The cache SHALL be saved even when the scan fails (RED/AMBER) so subsequent runs are not penalised by first-run classification.
+Heavy dependencies (presidio + spaCy model, ~500 MB) SHALL be cached as a virtual environment keyed on the Zeppelin source hash, the exact resolved Python patch version (e.g. `3.13.14`, as reported by the Python setup step — not the requested minor `python-version` input such as `3.13`), and every action input that changes what the venv-build steps install — today `presidio` and `spacy-model-version`. A cache miss SHALL occur when Zeppelin or its dependency declaration (`pyproject.toml`) changes, when the runner's Python patch version changes, OR when any of those inputs changes. The restore and save steps SHALL use the identical key.
+
+The venv-build steps are skipped on a cache hit, so whatever the restored venv contains is what the scan runs with. An input missing from the key lets a venv built for one configuration be replayed for another: a venv saved by a `presidio: false` run lacks the spaCy model, and replaying it for a `presidio: true` run leaves presidio to auto-download whichever model spaCy's compatibility table picks at scan time (slow on every run, not the pinned version, and a fatal plugin-init error when the download fails); a changed `spacy-model-version` would never be installed while the entry lives.
+
+The cache SHALL be saved even when the scan fails (RED/AMBER) so subsequent runs are not penalised by first-run classification, but SHALL NOT be saved unless the dependency installation completed successfully. A venv left half-built by a failed install (for example a transient error fetching the model wheel) would otherwise be saved under the correct key and replayed on every later run.
+
+When `presidio` is enabled, the action SHALL verify before scanning, on both cache hits and misses, that the venv's own interpreter reports the installed `en_core_web_lg` version as exactly `spacy-model-version`. A missing model, a different version, or an interpreter that cannot run SHALL fail the job with an error naming the expected version, rather than let the scan proceed with a different model than the one pinned.
 
 The Python patch version is part of the key because the cached venv's interpreter is a symlink into the runner's Python tool-cache (`/opt/hostedtoolcache/Python/<patch>/...`). When a runner image bumps the patch release, the old patch directory disappears and the cached venv's `bin/python` symlink dangles; replaying it makes `pip` unrunnable (exit 127, "cannot execute: required file not found"). Keying on the patch forces a clean rebuild instead of restoring a broken venv.
 
@@ -57,6 +71,30 @@ The Python patch version is part of the key because the cached venv's interprete
 - GIVEN the scan action runs for the first time and produces a RED classification
 - WHEN the action exits
 - THEN the dependency cache is saved and subsequent runs against the same Zeppelin version hit the cache
+
+#### Scenario: presidio-disabled venv is not reused when presidio is enabled
+
+- GIVEN a run with `presidio: false` saved a venv without the spaCy model
+- WHEN a later run in the same repository uses `presidio: true` with the same Zeppelin version and Python patch
+- THEN the cache key differs, the presidio-disabled venv is not restored, and the pinned spaCy model is installed into a fresh venv
+
+#### Scenario: changing the spaCy model version installs the new model
+
+- GIVEN a venv was cached with `spacy-model-version: 3.8.0`
+- WHEN a later run sets `spacy-model-version` to a different version
+- THEN the cache key differs and the newly pinned model is installed rather than the cached one replayed
+
+#### Scenario: failed dependency install is not cached
+
+- GIVEN a cache miss, and the dependency installation fails partway (for example the model wheel download returns a server error)
+- WHEN the action finishes
+- THEN no cache entry is saved, and the next run misses the cache and installs again
+
+#### Scenario: cached venv without the pinned model fails loud
+
+- GIVEN `presidio: true` and a restored venv whose `en_core_web_lg` is missing or is not `spacy-model-version`
+- WHEN the action runs
+- THEN the job fails before the scan with an error naming the expected model version, and no scan runs with another model
 
 #### Scenario: runner Python patch bump invalidates the cached venv
 

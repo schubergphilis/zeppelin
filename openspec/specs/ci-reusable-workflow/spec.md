@@ -257,6 +257,25 @@ Tool versions (Zeppelin, gitleaks, spaCy model) SHALL be pinned by the composite
 - WHEN reviewed
 - THEN every `uses:` entry references a full commit SHA with a version comment, or references an action in the Zeppelin repo itself
 
+### Requirement: checkout-credentials
+
+Every `actions/checkout` step in the workflow SHALL set `persist-credentials: false`, including the checkout of the repository under scan, so that the job token is not readable from `.git/config` by Zeppelin, gitleaks or their installed dependencies, which all run over that tree.
+
+No step after the checkout SHALL depend on stored git credentials. The diff-scan base, the merge-base and the onboarding probe SHALL be resolved from objects the checkout already fetched, without contacting the remote, on every trigger and for private calling repositories alike.
+
+#### Scenario: no checkout persists the job token
+
+- GIVEN the reusable workflow file
+- WHEN reviewed
+- THEN every `actions/checkout` step sets `persist-credentials: false`
+
+#### Scenario: PR diff scan of a private repository needs no stored credentials
+
+- GIVEN a `pull_request` run in a private calling repository
+- WHEN the repository under scan has been checked out without persisted credentials
+- THEN the base commit and merge-base resolve from the fetched history
+- AND the scan runs in diff mode without any step fetching from the remote
+
 ### Requirement: result-json-output
 
 The workflow SHALL produce a result JSON artifact matching the schema defined in `design.md` (Decision 7): `schema_version`, `repo`, `ref`, `sha`, `scanned_at`, `classification`, `zeppelin_version`, `org_config_loaded`, `org_config_ref`, `plugins_enabled`, `plugin_versions`, `plugins_skipped`, `summary`, `by_category`.

@@ -890,6 +890,8 @@ zeppelin scan . --disable-plugin gitleaks
 zeppelin scan . --enable-plugin test_plugin --disable-plugin regex_pii --disable-plugin gitleaks
 ```
 
+The flags apply to that one command only. In the TUI (`zeppelin interactive` / `zeppelin ui`) they apply to every scan of that session, but saving in the settings screen never writes them to `.zeppelin.toml`; to change the plugins a repository runs permanently, toggle them in the settings screen or set `[plugins] enabled` yourself. See [Settings screen](#settings-screen).
+
 ### Plugin confidence scores
 
 | Plugin | Rule | Default confidence | Rationale |
@@ -1116,6 +1118,16 @@ Place `.zeppelin-allow` files close to the code they apply to. A root-level `.ze
 | `match` | Optional | The exact matched text. Omit to create a **rule-scoped wildcard** (requires `path`) |
 | `path` | Optional | Scope restriction: a file path, or a directory path ending in `/`. **Required when `match` is omitted** |
 | `reason` | Yes | Justification for suppressing this finding |
+
+Every field is a **quoted string**. Any other key in an entry is ignored, so you can keep notes of your own (`ticket = "SEC-1234"`, `reviewed = 2026-04-21`) next to the four above.
+
+**Invalid entries are skipped, never guessed at.** An entry is invalid when it has no `rule_id`, no `reason`, neither `match` nor `path`, or when any of the four fields holds something other than a string — an unquoted number (`match = 123456782`), `true`/`false`, a list, a table, or a date. An invalid entry suppresses nothing; every valid entry in the same file still applies. Zeppelin reports it on stderr, naming the file, the entry's position in it, and what is wrong:
+
+```text
+zeppelin.allowlist: /repo/.zeppelin-allow: allow entry 3 for 'bsn' has a non-string match (integer), skipping
+```
+
+The same applies to org-level allow files. Fix the entry by quoting the value (`match = "123456782"`), or let `zeppelin clean` remove it — it lists such entries under *Invalid*. In the interactive UI, the allow-list management screen marks them `INVALID` and shows the reason in the detail bar.
 
 **Rule-scoped wildcards.** When a single file or subtree contains many vetted findings of the same rule — for example, a Terraform file pinning reviewed public IPs, or a fixtures directory full of synthetic BSNs — you can omit `match` to allow every finding of that `rule_id` in the `path` scope with one entry:
 
@@ -1711,8 +1723,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: schubergphilis/zeppelin/.github/actions/scan@main
 ```
+
+`persist-credentials: false` keeps the job token out of the checked-out repository's `.git/config`. By default `actions/checkout` stores it there, where every later step can read it, including Zeppelin, gitleaks and the Python packages the action installs. The scan only reads the local checkout, so it does not need the token.
 
 #### Action inputs
 
@@ -1723,8 +1739,10 @@ All inputs are optional — defaults give you full scanning out of the box.
 | `python-version` | `"3.13"` | Python version to use |
 | `gitleaks-version` | `"8.30.0"` | Gitleaks version to install |
 | `spacy-model-version` | `"3.8.0"` | spaCy English NER model version |
-| `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. |
-| `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. |
+| `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+| `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+
+`presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
 | `scan-args` | `""` | Additional arguments for `zeppelin scan` |
 
 #### Examples
@@ -1753,13 +1771,17 @@ All inputs are optional — defaults give you full scanning out of the box.
 
 #### How the action works
 
-1. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-2. Sets up Python and restores a cached virtual environment (keyed on `pyproject.toml`)
-3. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
-4. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
-5. Installs gitleaks
-6. Runs `zeppelin scan . --non-interactive`
-7. Saves the venv cache even if the scan fails (RED/AMBER)
+1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and fails otherwise
+2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
+3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
+4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
+5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
+6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
+7. Installs gitleaks
+8. Runs `zeppelin scan . --non-interactive`
+9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
+
+Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
 
 The venv is stored in `$RUNNER_TEMP` (outside the workspace) so it is never included in the scan.
 
@@ -1773,6 +1795,8 @@ Upload findings to GitHub's Security tab:
 
 ```yaml
 - uses: actions/checkout@v4
+  with:
+    persist-credentials: false
 - uses: schubergphilis/zeppelin/.github/actions/scan@main
   with:
     scan-args: "--format sarif > results.sarif"
@@ -1838,7 +1862,7 @@ Central scan management lets your engineering team maintain a single dashboard s
                                                 generate and deploy dashboard
 ```
 
-**PR scans** run in **diff mode**: only files changed in the PR are scanned (using `--changed-since <pr-base-sha>`). The repository is checked out with `fetch-depth: 0` so the base commit is reachable. Diff scans do not upload a result artifact to the dashboard. Like push scans, they merge org config when `org-config-repo` is set and the PAT is reachable; a fork PR has no access to the secret, so its org config fetch fails and the scan proceeds with local config only. Scanning a PR against a different rule set than the push scan that follows it would make the two disagree for reasons that have nothing to do with the code.
+**PR scans** run in **diff mode**: only files changed in the PR are scanned (using `--changed-since <pr-base-sha>`). The repository is checked out with `fetch-depth: 0` so the base commit is reachable, and with `persist-credentials: false`, so the job token is not left in the scanned tree's `.git/config`. Nothing after the checkout contacts the repository's remote: the diff and the onboarding check read only commits the checkout already fetched, which is also why this works unchanged for private repositories. Diff scans do not upload a result artifact to the dashboard. Like push scans, they merge org config when `org-config-repo` is set and the PAT is reachable; a fork PR has no access to the secret, so its org config fetch fails and the scan proceeds with local config only. Scanning a PR against a different rule set than the push scan that follows it would make the two disagree for reasons that have nothing to do with the code.
 
 **The onboarding PR runs a full scan instead.** The PR that first adds your caller workflow has nothing to diff against — that workflow file is the only thing in the diff — so a diff scan would report GREEN for a repository nobody has ever scanned, and every pre-existing finding would surface after merge as a failing check on your default branch with no PR to discuss it in. The workflow detects this by checking whether your caller workflow existed at the PR base commit. When it did not, it omits `--changed-since`, scans the whole repository, and says so with a `notice` annotation on the run:
 
@@ -2148,6 +2172,8 @@ After an org-config change that affects plugin behavior, bump the affected plugi
 **Fork PRs do not receive the PAT.** GitHub withholds secrets from pull requests opened from forks, so a fork cannot exfiltrate the PAT through a modified workflow file; its scan simply runs with local config. Same-repository PRs do receive it, on purpose: a PR check must classify against the same org rules as the push scan that follows it. Treat write access to an onboarded repo as access to the PAT's read scope.
 
 **Artifact provenance is verified.** The collection workflow checks via the GitHub API that each artifact was produced by a run of the expected reusable workflow (`schubergphilis/zeppelin/.github/workflows/scan.yml`). Results from arbitrary workflows are rejected. This prevents a compromised repo from uploading a hand-crafted GREEN result.
+
+**Artifact size is bounded.** The collector rejects an artifact download larger than 4 MiB, an archive with more than 16 entries, a result file compressed with anything other than stored or deflate (the format `upload-artifact` writes), or a result file that decompresses to more than 1 MiB (measured while decompressing, not taken from the zip headers). A rejected repo is recorded as "not scanned" with the reason, and collection continues with the other repos, so a zip bomb from one repo cannot exhaust the collector's memory.
 
 **PAT rotation.** The fine-grained PAT must be rotated manually before it expires. The failure mode is defined and non-fatal: if the PAT is unavailable, the scan proceeds with local config and the result records `"org_config_loaded": false`. The dashboard flags those repos. Configure an expiry reminder in your team's calendar.
 
@@ -2473,9 +2499,19 @@ The screen has two panels: a navigation tree on the left and a settings panel on
 
 **Global settings** — confidence thresholds (high/medium/low), cache mode, scan history, default excludes, exclude paths, and context adjustment toggles (structured lowering, test context detection, file-type adjustment). Each setting shows a description explaining what it does.
 
-**Plugin settings** — select "Plugins" to see all registered plugins with enable/disable toggles. Select a specific plugin to see its configurable options, rendered dynamically from the plugin's own schema. Options include detector selection (checkbox lists), file size limits, confidence thresholds, and plugin-specific parameters.
+**Plugin settings** — select "Plugins" to see all registered plugins with enable/disable toggles. Select a specific plugin to see its configurable options, rendered dynamically from the plugin's own schema. Options include detector selection (checkbox lists), file size limits, confidence thresholds, and plugin-specific parameters. Selecting all detectors where the org configuration restricts them writes the current list of detector IDs to `.zeppelin.toml`, so a detector added by a later Zeppelin release is not included until the list is saved again.
 
-Default values are shown dimmed with a "(default)" label. Only values that differ from the default are written to `.zeppelin.toml` when you save, keeping the file minimal.
+Default values are shown dimmed with a "(default)" label. When you save, only values that differ from the default are added to `.zeppelin.toml`, keeping the file minimal; values the file already sets are kept unless you change them.
+
+When the TUI was started with `--org-config`, the screen shows the merged configuration, but saving writes only the repository's own values to the repository `.zeppelin.toml`. Values that come from the org configuration are not copied into it, so later changes to the org configuration keep applying. If you change an org value, your override is written; if you add an entry to a list such as exclude paths, only your entry is written. Values your `.zeppelin.toml` already sets are kept as long as you do not change them, even when they equal the org value or the built-in default. If you change such a value to what the org configuration (or the default) would give, the override is removed from the file, so later org changes apply again. List entries from the org configuration cannot be removed from the repository file: if you delete one in a list editor, the save shows a warning that it still applies. A hint that comes from the top-level `false_positive_hints` key of your own `.zeppelin.toml` is not removed by deleting it in a plugin's hint editor either; the warning then tells you to remove it from that top-level key.
+
+"Inherited" means what this TUI session loaded. Without `--org-config` that is only the built-in defaults. So if you set a value back to the default in a local session, the key is removed from `.zeppelin.toml`, and wherever an org configuration is loaded (for example in CI) the org's value applies instead. The save tells you: the "Saved to .zeppelin.toml" notification names each key the save removed and says that its value is now inherited; when no org configuration was loaded, it adds that an org configuration used elsewhere may set a different value. To keep your value regardless of the org configuration, set it to something other than the inherited value, or start the TUI with `--org-config` so you see what the org sets. If you add a list entry that the org configuration (or the shipped defaults) already provides, it is not written, and the notification says it is already inherited and still applies. All of this appears in the one notification of that save, one line each, so nothing is pushed out of view.
+
+A save keeps the order of the keys and tables already in `.zeppelin.toml`; new ones are added after them. Comments and your own formatting are not kept, because the file is rewritten.
+
+When the TUI was started with `--enable-plugin` or `--disable-plugin`, those flags apply to the scans of this session only and are never saved. The plugin toggles show what the saved `.zeppelin.toml` does; a plugin a flag switches for this session is marked, for example `gitleaks: enabled (disabled this session by --disable-plugin; not saved)`, and the plugins list names the session's flags. Saving without touching the plugins leaves the plugin selection in `.zeppelin.toml` as it was, so the next session without flags runs the configured plugins again. If you do change the plugin selection, your selection is saved as shown by the toggles (without the flags), and for the rest of the session the flags still apply on top of it: a plugin disabled by `--disable-plugin` stays off even if you switch it on in the screen. Switching a flagged plugin off in the screen as well saves it as off, so it stays off in later sessions.
+
+If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was. A read-only `.zeppelin.toml` is not overwritten (the save reports "Permission denied"). If `.zeppelin.toml` is a symlink, the file it points to is updated and the link is kept; a hard-linked file is updated in place, so every name sees the change.
 
 #### Keybindings
 
@@ -2796,7 +2832,7 @@ The screen lists all allow entries found in `.zeppelin-allow` files under the sc
 | Match | Matched value, masked by default |
 | Reason | Truncated reason text |
 | Scope | The `path` field if set, otherwise `—` (entire project). For inline entries: the source file and line number |
-| Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `ORG` for org-level entries, `INLINE` for inline source comments |
+| Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `LOCAL ✗ INVALID` for local entries the scanner skips as invalid (the detail bar says why; they suppress nothing and count as stale for `S`; adding a missing reason with `e` makes the entry live and the label goes away, while an entry whose `reason` is not a quoted string must be fixed in the file by hand, and `e` refuses it), `ORG` for org-level entries, `INLINE` for inline source comments |
 
 #### Detail bar
 

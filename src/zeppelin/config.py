@@ -4,6 +4,7 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 .zeppelin.toml -> CLI overrides. Zero configuration is needed to get started.
 """
 
+import copy
 import logging
 import os
 import tomllib
@@ -172,6 +173,65 @@ class ZeppelinConfig:
     def plugin_config(self, plugin_name: str) -> dict[str, Any]:
         """Get the config dict for a specific plugin (empty dict if none)."""
         return self.plugin_configs.get(plugin_name, {})
+
+
+@dataclass(frozen=True, slots=True)
+class CommandLineOverrides:
+    """The command-line layer: configuration chosen for one invocation only.
+
+    It sits on top of the configuration files (defaults -> org -> repo ->
+    command line) and is applied to a *copy* of the loaded configuration by
+    :meth:`applied`. The interactive UI keeps the file-derived configuration
+    (what the settings screen edits and saves) separate from the effective one
+    (what scans in the session use), so a one-off flag can never be written
+    into a repository's ``.zeppelin.toml``. A new command-line option of the
+    interactive commands that changes configuration belongs here, not in an
+    in-place edit of the loaded configuration.
+    """
+
+    enable_plugins: tuple[str, ...] = ()
+    disable_plugins: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.enable_plugins or self.disable_plugins)
+
+    def plugins_enabled(self, configured: list[str] | None) -> tuple[list[str] | None, list[str]]:
+        """Apply the plugin flags to a configured ``plugins_enabled`` value.
+
+        Enables are applied before disables, on top of the configured list or,
+        when it is ``None``, the default-enabled set. Returns the effective
+        value and the names the disables actually removed (provenance for the
+        scanner, which reports them as skipped by ``"cli_flag"``). Without
+        plugin flags *configured* is returned unchanged.
+        """
+        if not (self.enable_plugins or self.disable_plugins):
+            return configured, []
+        from zeppelin.plugins.base import registry
+
+        base = list(configured) if configured is not None else registry.default_names
+        for name in self.enable_plugins:
+            if name not in base:
+                base.append(name)
+        removed: list[str] = []
+        for name in self.disable_plugins:
+            if name in base:
+                base.remove(name)
+                removed.append(name)
+        return base, removed
+
+    def apply_to(self, config: ZeppelinConfig) -> None:
+        """Apply the overrides to *config* in place (one-shot ``zeppelin scan``)."""
+        if not self:
+            return
+        config.plugins_enabled, config.plugins_disabled_via_cli = self.plugins_enabled(
+            config.plugins_enabled
+        )
+
+    def applied(self, config: ZeppelinConfig) -> ZeppelinConfig:
+        """A copy of *config* with the overrides applied; *config* is not modified."""
+        effective = copy.deepcopy(config)
+        self.apply_to(effective)
+        return effective
 
 
 # Files by which a user *declares* a project: both are authored and committed,
@@ -413,6 +473,35 @@ def load_config(
 
     Raises ZeppelinConfigError if either TOML file is syntactically invalid.
     """
+    config = load_inherited_config(org_config_dir)
+
+    config_path = project_root / ".zeppelin.toml"
+    if config_path.is_file():
+        try:
+            with open(config_path, "rb") as f:
+                raw = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
+        _apply_toml(config, raw, layer="repo", source_path=config_path)
+
+    config.thresholds.validate()
+    return config
+
+
+def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
+    """Load what a repository inherits: built-in defaults plus the optional org layer.
+
+    This is ``load_config`` without the repository's own ``.zeppelin.toml``,
+    built by the same code path so the two can never disagree about how the
+    lower layers merge. The TUI settings screen diffs against it on save, so
+    that only values belonging to the repository layer are written back.
+
+    Thresholds are not validated: the repository layer may legitimately be
+    what makes an org-level threshold set consistent, and ``load_config``
+    validates the merged result.
+
+    Raises ZeppelinConfigError if the org TOML file is syntactically invalid.
+    """
     config = ZeppelinConfig()
 
     # Seed plugin-owned shipped defaults (currently only presidio_pii additive
@@ -436,16 +525,6 @@ def load_config(
                     raise ZeppelinConfigError(f"Failed to parse org config {org_path}: {e}") from e
                 _apply_toml(config, org_raw, layer="org", source_path=org_path)
 
-    config_path = project_root / ".zeppelin.toml"
-    if config_path.is_file():
-        try:
-            with open(config_path, "rb") as f:
-                raw = tomllib.load(f)
-        except tomllib.TOMLDecodeError as e:
-            raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
-        _apply_toml(config, raw, layer="repo", source_path=config_path)
-
-    config.thresholds.validate()
     return config
 
 

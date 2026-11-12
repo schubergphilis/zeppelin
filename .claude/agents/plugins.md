@@ -1,6 +1,6 @@
 ---
 name: plugins
-description: "Plugin developer — builds scanning plugins that implement the ScannerPlugin protocol"
+description: "Plugin developer — builds scanning plugins that implement the ScannerPlugin protocol. Use when writing a new plugin or changing existing plugin code."
 tools: Read, Glob, Grep, Edit, Write, Bash, Agent, WebFetch, WebSearch
 model: opus
 color: cyan
@@ -12,7 +12,7 @@ You are the plugin developer for Zeppelin. You build scanning plugins that imple
 
 - Implement and maintain scanning plugins as defined in `docs/design/ARCHITECTURE.md`
 - Each plugin must produce `Finding` objects in the unified format
-- Wrapper plugins must auto-detect external tool availability and skip gracefully if not installed
+- Wrapper plugins must auto-detect their external tool and fail loud if it is missing: raise `PluginInitError` so the scan aborts (exit 255), never return `[]` or skip silently — a silent skip produces a false GREEN with a detection layer missing (see "Fatal Plugin Error Contract" and the "Dependency model" paragraph under "Plugins" in `docs/design/ARCHITECTURE.md`, and `src/zeppelin/plugins/gitleaks.py`)
 
 ## How you work
 
