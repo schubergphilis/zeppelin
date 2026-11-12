@@ -107,6 +107,10 @@ _HINT_SHORTHAND_TARGETS = frozenset(
 
 _MISSING: Any = object()
 
+# Seconds a save notification with details (removed keys, entries not
+# written, entries that still apply) stays on screen; the default is 5.
+_SAVE_DETAIL_TIMEOUT = 15.0
+
 
 def _table(value: Any) -> dict[str, Any]:
     """*value* if it is a TOML table, else an empty dict."""
@@ -256,7 +260,9 @@ def _config_to_toml_dict(
         _enabled_set(base.plugins_enabled),
         set(file_enabled) if isinstance(file_enabled, list) else file_enabled,
     ):
-        plugins_section["enabled"] = sorted(current_enabled)
+        # An unchanged set keeps the file's own spelling (order) of the list.
+        unchanged = isinstance(file_enabled, list) and set(file_enabled) == current_enabled
+        plugins_section["enabled"] = file_enabled if unchanged else sorted(current_enabled)
 
     covered_hints = frozenset(_string_list(existing.get("false_positive_hints")))
     for plugin_name in sorted(set(plugin_schemas) | set(config.plugin_configs)):
@@ -434,6 +440,113 @@ def _uncleared_inherited_entries(
                 if entry not in current and entry not in sources:
                     lost_shorthand.append(f"{plugin_name}.{key}: {entry}")
     return lost, lost_shorthand
+
+
+def _has_org_layer(org_config_dir: Path | None) -> bool:
+    """Whether this session loaded an org layer (as ``load_inherited_config`` does)."""
+    return org_config_dir is not None and (org_config_dir / ".zeppelin.toml").is_file()
+
+
+def _order_like(doc: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    """*doc* with the key order of *existing*, at every table level.
+
+    Keys the existing file already has keep their place; new keys follow in
+    *doc*'s own order. A save therefore never reorders a hand-written file.
+    """
+    ordered: dict[str, Any] = {}
+    for key in [*(k for k in existing if k in doc), *(k for k in doc if k not in existing)]:
+        value = doc[key]
+        old = existing.get(key)
+        if isinstance(value, dict) and isinstance(old, dict):
+            value = _order_like(value, old)
+        ordered[key] = value
+    return ordered
+
+
+def _removed_repo_overrides(existing: dict[str, Any], doc: dict[str, Any]) -> list[str]:
+    """Overriding keys the repository file sets that the new content *doc* drops.
+
+    Each entry is the key's dotted path (``thresholds.low``,
+    ``plugins.infrastructure.flag_common_defaults``). Additive lists are not
+    listed: their entries are reported by the list-specific notifications.
+    """
+    removed: list[str] = []
+    for key in ("scan_history", "use_default_excludes", "cache"):
+        if key in existing and key not in doc:
+            removed.append(key)
+    known_fields = {
+        "thresholds": _THRESHOLD_FIELDS,
+        "context_adjustment": tuple(f.name for f in dataclass_fields(ContextAdjustmentConfig)),
+    }
+    for table, known in known_fields.items():
+        old, new = _table(existing.get(table)), _table(doc.get(table))
+        removed.extend(f"{table}.{k}" for k in old if k in known and k not in new)
+    old_plugins, new_plugins = _table(existing.get("plugins")), _table(doc.get("plugins"))
+    if "enabled" in old_plugins and "enabled" not in new_plugins:
+        removed.append("plugins.enabled")
+    for name, table_value in old_plugins.items():
+        if name == "enabled" or not isinstance(table_value, dict):
+            continue
+        new_table = _table(new_plugins.get(name))
+        removed.extend(
+            f"plugins.{name}.{k}"
+            for k in table_value
+            if (name, k) not in _ADDITIVE_LIST_FIELDS and k not in new_table
+        )
+    return removed
+
+
+def _inherited_additions(
+    config: ZeppelinConfig,
+    original: ZeppelinConfig,
+    inherited: ZeppelinConfig,
+    existing: dict[str, Any],
+) -> list[str]:
+    """Additive-list entries the user added that the inherited layers already provide.
+
+    Such an entry is not written (it would only duplicate the inherited one)
+    and still applies. *original* is the screen's config at load or last
+    save; an entry counts as added when the list now holds it more often than
+    then. ``presidio_pii.technical_terms`` is edited as the repository's own
+    entries only, so there any inherited entry in an edited list was added.
+    Each entry is ``"<field>: <entry>"``.
+    """
+    file_plugins = _table(existing.get("plugins"))
+    fields: list[tuple[str, Any, Any, Any, Any]] = [
+        (
+            "exclude_paths",
+            config.exclude_paths,
+            original.exclude_paths,
+            inherited.exclude_paths,
+            existing.get("exclude_paths"),
+        )
+    ]
+    for plugin_name, key in sorted(_ADDITIVE_LIST_FIELDS):
+        fields.append(
+            (
+                f"{plugin_name}.{key}",
+                config.plugin_configs.get(plugin_name, {}).get(key, []),
+                original.plugin_configs.get(plugin_name, {}).get(key, []),
+                inherited.plugin_configs.get(plugin_name, {}).get(key),
+                _table(file_plugins.get(plugin_name)).get(key),
+            )
+        )
+    found: list[str] = []
+    for label, current, before, from_inherited, explicit in fields:
+        if not isinstance(current, list):
+            continue
+        before = _string_list(before)
+        repo_only = label == "presidio_pii.technical_terms"
+        if repo_only and current == before:
+            continue
+        sources = set(_string_list(from_inherited))
+        explicit_set = set(_string_list(explicit))
+        for entry in dict.fromkeys(current):
+            if entry not in sources or entry in explicit_set:
+                continue
+            if repo_only or current.count(entry) > before.count(entry):
+                found.append(f"{label}: {entry}")
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -2143,7 +2256,9 @@ class SettingsScreen(ZeppelinScreen):
         managed = _config_to_toml_dict(
             self.config, self._plugin_schemas, inherited=inherited, existing=existing
         )
-        toml_dict = _merge_into_existing(existing, managed, self._plugin_schemas)
+        toml_dict = _order_like(
+            _merge_into_existing(existing, managed, self._plugin_schemas), existing
+        )
 
         try:
             # Serialise before touching the file, and replace it atomically, so
@@ -2153,30 +2268,92 @@ class SettingsScreen(ZeppelinScreen):
             self.notify(f"Failed to save: {exc}", severity="error")
             return
 
+        removed = _removed_repo_overrides(existing, toml_dict)
+        added_inherited = _inherited_additions(
+            self.config, self._original_config, inherited, existing
+        )
+        uncleared, from_shorthand = _uncleared_inherited_entries(self.config, inherited, existing)
         self._dirty = False
         self._original_config = copy.deepcopy(self.config)
         # Flip the Footer back from "Save*" to "Save".
         self.refresh_bindings()
-        self.notify(f"Saved to {toml_path.name}")
-        uncleared, from_shorthand = _uncleared_inherited_entries(self.config, inherited, existing)
-        if uncleared:
-            self.notify(
-                "Inherited list entries cannot be removed from the repository file "
-                "and still apply after reload: " + ", ".join(uncleared),
-                severity="warning",
-            )
-        if from_shorthand:
-            self.notify(
-                f"Still listed under the top-level false_positive_hints key in "
-                f"{toml_path.name}, so they still apply after reload; remove them "
-                "there: " + ", ".join(from_shorthand),
-                severity="warning",
-            )
+        self._notify_saved(
+            toml_path.name,
+            removed=removed,
+            has_org=_has_org_layer(org_config_dir),
+            added_inherited=added_inherited,
+            uncleared=uncleared,
+            from_shorthand=from_shorthand,
+        )
 
         # Update the app's config so re-scans use the new settings
         app_config = getattr(self.app, "config", None)
         if app_config is not None:
             self.app.config = copy.deepcopy(self.config)  # type: ignore[attr-defined]
+
+    def _notify_saved(
+        self,
+        file_name: str,
+        *,
+        removed: list[str],
+        has_org: bool,
+        added_inherited: list[str],
+        uncleared: list[str],
+        from_shorthand: list[str],
+    ) -> None:
+        """Report a completed save as ONE notification, one line per kind of detail.
+
+        Separate toasts stack, and on a small terminal the oldest scroll out
+        of view, so the details go into the "Saved" notification itself. It is
+        a warning when the save removed a key or left an entry that still
+        applies, shown longer than the default when it has details, and has
+        markup off because it carries user values (an entry such as ``[a]``
+        must show literally).
+        """
+        lines = [f"Saved to {file_name}"]
+        warn = False
+        if removed:
+            warn = True
+            if has_org:
+                tail = (
+                    "They now use the inherited value, from the org configuration "
+                    "loaded in this session or the built-in defaults."
+                )
+            else:
+                tail = (
+                    "They now use the inherited value. This session loaded no org "
+                    "configuration, so here that is the built-in default; an org "
+                    "configuration used elsewhere (for example in CI) may set a "
+                    "different value."
+                )
+            lines.append(f"Removed from {file_name}: {', '.join(removed)}. {tail}")
+        if added_inherited:
+            lines.append(
+                f"Not added to {file_name}, already inherited and still applied: "
+                + ", ".join(added_inherited)
+            )
+        if uncleared:
+            warn = True
+            lines.append(
+                "Inherited list entries cannot be removed from the repository file "
+                "and still apply after reload: " + ", ".join(uncleared)
+            )
+        if from_shorthand:
+            warn = True
+            lines.append(
+                f"Still listed under the top-level false_positive_hints key in "
+                f"{file_name}, so they still apply after reload; remove them "
+                "there: " + ", ".join(from_shorthand)
+            )
+        if len(lines) == 1:
+            self.notify(lines[0])
+            return
+        self.notify(
+            "\n".join(lines),
+            severity="warning" if warn else "information",
+            timeout=_SAVE_DETAIL_TIMEOUT,
+            markup=False,
+        )
 
     # -----------------------------------------------------------------------
     # Back / quit
