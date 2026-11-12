@@ -1693,8 +1693,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: schubergphilis/zeppelin/.github/actions/scan@main
 ```
+
+`persist-credentials: false` keeps the job token out of the checked-out repository's `.git/config`. By default `actions/checkout` stores it there, where every later step can read it, including Zeppelin, gitleaks and the Python packages the action installs. The scan only reads the local checkout, so it does not need the token.
 
 #### Action inputs
 
@@ -1705,8 +1709,10 @@ All inputs are optional — defaults give you full scanning out of the box.
 | `python-version` | `"3.13"` | Python version to use |
 | `gitleaks-version` | `"8.30.0"` | Gitleaks version to install |
 | `spacy-model-version` | `"3.8.0"` | spaCy English NER model version |
-| `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. |
-| `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. |
+| `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+| `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+
+`presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
 | `scan-args` | `""` | Additional arguments for `zeppelin scan` |
 
 #### Examples
@@ -1735,13 +1741,17 @@ All inputs are optional — defaults give you full scanning out of the box.
 
 #### How the action works
 
-1. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-2. Sets up Python and restores a cached virtual environment (keyed on `pyproject.toml`)
-3. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
-4. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
-5. Installs gitleaks
-6. Runs `zeppelin scan . --non-interactive`
-7. Saves the venv cache even if the scan fails (RED/AMBER)
+1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and fails otherwise
+2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
+3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
+4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
+5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
+6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
+7. Installs gitleaks
+8. Runs `zeppelin scan . --non-interactive`
+9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
+
+Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
 
 The venv is stored in `$RUNNER_TEMP` (outside the workspace) so it is never included in the scan.
 
@@ -1755,6 +1765,8 @@ Upload findings to GitHub's Security tab:
 
 ```yaml
 - uses: actions/checkout@v4
+  with:
+    persist-credentials: false
 - uses: schubergphilis/zeppelin/.github/actions/scan@main
   with:
     scan-args: "--format sarif > results.sarif"
@@ -1820,7 +1832,7 @@ Central scan management lets your engineering team maintain a single dashboard s
                                                 generate and deploy dashboard
 ```
 
-**PR scans** run in **diff mode**: only files changed in the PR are scanned (using `--changed-since <pr-base-sha>`). The repository is checked out with `fetch-depth: 0` so the base commit is reachable. Diff scans do not upload a result artifact to the dashboard. Like push scans, they merge org config when `org-config-repo` is set and the PAT is reachable; a fork PR has no access to the secret, so its org config fetch fails and the scan proceeds with local config only. Scanning a PR against a different rule set than the push scan that follows it would make the two disagree for reasons that have nothing to do with the code.
+**PR scans** run in **diff mode**: only files changed in the PR are scanned (using `--changed-since <pr-base-sha>`). The repository is checked out with `fetch-depth: 0` so the base commit is reachable, and with `persist-credentials: false`, so the job token is not left in the scanned tree's `.git/config`. Nothing after the checkout contacts the repository's remote: the diff and the onboarding check read only commits the checkout already fetched, which is also why this works unchanged for private repositories. Diff scans do not upload a result artifact to the dashboard. Like push scans, they merge org config when `org-config-repo` is set and the PAT is reachable; a fork PR has no access to the secret, so its org config fetch fails and the scan proceeds with local config only. Scanning a PR against a different rule set than the push scan that follows it would make the two disagree for reasons that have nothing to do with the code.
 
 **The onboarding PR runs a full scan instead.** The PR that first adds your caller workflow has nothing to diff against — that workflow file is the only thing in the diff — so a diff scan would report GREEN for a repository nobody has ever scanned, and every pre-existing finding would surface after merge as a failing check on your default branch with no PR to discuss it in. The workflow detects this by checking whether your caller workflow existed at the PR base commit. When it did not, it omits `--changed-since`, scans the whole repository, and says so with a `notice` annotation on the run:
 

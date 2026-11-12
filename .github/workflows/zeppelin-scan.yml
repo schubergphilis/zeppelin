@@ -27,6 +27,11 @@ on:
     - cron: "17 6 * * 1"  # Mondays 06:17 UTC
   workflow_dispatch:
 
+# Read-only token. The called scan job checks out this repository, uses the
+# actions cache and uploads an artifact; none of that needs a write scope.
+permissions:
+  contents: read
+
 jobs:
   scan:
     uses: ./.github/workflows/scan.yml

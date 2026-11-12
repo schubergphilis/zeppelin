@@ -140,6 +140,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: schubergphilis/zeppelin/.github/actions/scan@main
 ```
 

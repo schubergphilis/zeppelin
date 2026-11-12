@@ -9,6 +9,8 @@
 # Usage in consumer workflow:
 #
 #   - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+#     with:
+#       persist-credentials: false
 #   - uses: schubergphilis/zeppelin/.github/actions/scan@main
 #
 name: "Zeppelin Scan" # zeppelin: allow(person-name, reason="tool name, not a person")
@@ -25,10 +27,10 @@ inputs:
     description: "spaCy English model version"
     default: "3.8.0"
   presidio:
-    description: "Install presidio for NER-based person name detection"
+    description: 'Install the spaCy model and run presidio for NER-based person name detection. Exactly "true" or "false"; any other value (including "True" or "1") fails the action.'
     default: "true"
   gitleaks:
-    description: "Install gitleaks for secret detection"
+    description: 'Install gitleaks and run it for secret detection. Exactly "true" or "false"; any other value (including "True" or "1") fails the action.'
     default: "true"
   scan-args:
     description: "Additional arguments for zeppelin scan (e.g., --show-allowed --verbose)"
@@ -40,6 +42,31 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # Boolean inputs must be exactly "true" or "false". Expression conditions
+    # (`if: inputs.x == 'true'`) compare case-insensitively but bash `[ = ]`
+    # does not, so "True" used to install a detector in one step and disable it
+    # in the scan. Rejecting every other spelling here keeps all steps in
+    # agreement. The values reach the script through env, never interpolated.
+    - name: Validate inputs
+      id: validate-inputs
+      shell: bash
+      env:
+        INPUT_PRESIDIO: ${{ inputs.presidio }}
+        INPUT_GITLEAKS: ${{ inputs.gitleaks }}
+      run: |
+        status=0
+        for name in presidio gitleaks; do
+          var="INPUT_${name^^}"
+          value="${!var}"
+          if [ "$value" != "true" ] && [ "$value" != "false" ]; then
+            # %q escapes the value, so a newline in it cannot start a second
+            # workflow command.
+            printf '::error::Input %s must be "true" or "false" (lowercase); got %q. Other values are rejected rather than read as either.\n' "$name" "$value"
+            status=1
+          fi
+        done
+        exit "$status"
+
     # Resolve the Zeppelin install spec and the cache key.
     #
     # Three invocation modes to handle, in priority order:
@@ -103,7 +130,8 @@ runs:
 
     # Cache the venv with presidio + spaCy model (~500MB). Stored outside the
     # workspace so it never gets scanned. Split into restore/save so the cache
-    # is saved even when the scan fails (RED/AMBER).
+    # is saved even when the scan fails (RED/AMBER), but never after a failed
+    # install.
     #
     # The key pins the EXACT Python patch (setup-python's resolved output), not
     # the requested minor (`inputs.python-version` is e.g. "3.13"). A venv's
@@ -112,12 +140,18 @@ runs:
     # cached venv's interpreter symlink dangles, so pip fails with exit 127
     # ("cannot execute: required file not found"). Keying on the patch forces a
     # rebuild on a patch bump instead of replaying a broken venv.
+    #
+    # The key also carries every input the venv-build steps below read
+    # (`presidio`, `spacy-model-version`). On a hit those steps are skipped, so
+    # without them a venv built with `presidio: "false"` (no spaCy model) would
+    # be replayed for a `presidio: "true"` run, and a changed model version
+    # would never be installed. The restore and save keys must stay identical.
     - name: Restore dependency cache
       id: cache-deps
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ${{ runner.temp }}/zeppelin-venv
-        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}
 
     - name: Create virtual environment
       if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -136,13 +170,15 @@ runs:
     # from leaking into unrelated builds, and in practice only zeppelin itself
     # is built from source here (presidio, spacy, etc. arrive as wheels).
     - name: Install heavy dependencies
+      id: install-heavy
       if: steps.cache-deps.outputs.cache-hit != 'true'
       shell: bash
       env:
         SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.zeppelin.outputs.pretend-version }}
+        INPUT_PRESIDIO: ${{ inputs.presidio }}
       run: |
         pip install "${{ steps.zeppelin.outputs.spec }}"
-        if [ "${{ inputs.presidio }}" = "true" ]; then
+        if [ "$INPUT_PRESIDIO" = "true" ]; then
           pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${{ inputs.spacy-model-version }}/en_core_web_lg-${{ inputs.spacy-model-version }}-py3-none-any.whl"
         fi
 
@@ -155,6 +191,27 @@ runs:
         SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.zeppelin.outputs.pretend-version }}
       run: |
         pip install "${{ steps.zeppelin.outputs.spec }}"
+
+    # Fail loud if the venv does not hold the pinned spaCy model, rather than
+    # let presidio auto-download whatever model spaCy's compatibility table
+    # picks at scan time. The key makes a mismatch unexpected; this guards a
+    # stale or corrupted cache entry and checks a fresh install the same way.
+    # It names the venv's interpreter, not `python` from PATH, so a dangling
+    # venv symlink cannot be answered for by the setup-python interpreter.
+    - name: Verify spaCy model
+      if: inputs.presidio == 'true'
+      shell: bash
+      run: |
+        EXPECTED="${{ inputs.spacy-model-version }}"
+        if ! FOUND="$("${{ runner.temp }}/zeppelin-venv/bin/python" -c 'from importlib.metadata import version; print(version("en_core_web_lg"))')"; then
+          echo "::error::en_core_web_lg is not installed in the Zeppelin venv (expected ${EXPECTED}). If the venv was restored from the cache, delete the zeppelin-deps cache entries (Actions > Caches, or gh cache delete) and re-run."
+          exit 1
+        fi
+        if [ "$FOUND" != "$EXPECTED" ]; then
+          echo "::error::The Zeppelin venv holds en_core_web_lg ${FOUND}, but spacy-model-version is ${EXPECTED}. If the venv was restored from the cache, delete the zeppelin-deps cache entries (Actions > Caches, or gh cache delete) and re-run."
+          exit 1
+        fi
+        echo "en_core_web_lg ${FOUND} installed, as pinned"
 
     - name: Install gitleaks
       if: inputs.gitleaks == 'true'
@@ -174,12 +231,15 @@ runs:
     # kind of run that logs no findings at all.
     - name: Run Zeppelin scan # zeppelin: allow(person-name, reason="tool name, not a person")
       shell: bash
+      env:
+        INPUT_PRESIDIO: ${{ inputs.presidio }}
+        INPUT_GITLEAKS: ${{ inputs.gitleaks }}
       run: |
         DISABLE_ARGS=""
-        if [ "${{ inputs.presidio }}" != "true" ]; then
+        if [ "$INPUT_PRESIDIO" != "true" ]; then
           DISABLE_ARGS="--disable-plugin presidio_pii"
         fi
-        if [ "${{ inputs.gitleaks }}" != "true" ]; then
+        if [ "$INPUT_GITLEAKS" != "true" ]; then
           DISABLE_ARGS="$DISABLE_ARGS --disable-plugin gitleaks"
         fi
         # An array, not a string: the path is a single argument and must survive
@@ -190,9 +250,12 @@ runs:
         fi
         zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
 
+    # always() so a RED/AMBER scan (non-zero exit) still saves the cache, but
+    # only after the heavy install succeeded: a venv half-built by a failed
+    # install would otherwise be saved under the correct key and replayed.
     - name: Save dependency cache
-      if: always() && steps.cache-deps.outputs.cache-hit != 'true'
+      if: always() && steps.cache-deps.outputs.cache-hit != 'true' && steps.install-heavy.outcome == 'success'
       uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ${{ runner.temp }}/zeppelin-venv
-        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}
