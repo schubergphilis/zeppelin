@@ -1010,6 +1010,8 @@ Keys the screen does not manage (`[tui]`, the `false_positive_hints` shorthand, 
 
 "Inherited" is what the session loaded (only the built-in defaults without `--org-config`), so the save reports in its notification each repo key it removed, saying the value is now inherited and, without an org layer, that an org configuration used elsewhere may set a different value. It also names added list entries it did not write because an inherited layer already provides them.
 
+Command-line flags are never saved. The interactive commands pass `--enable-plugin` / `--disable-plugin` to the app as a `CommandLineOverrides` object instead of applying them to the loaded configuration. The app keeps the file-derived configuration (`file_config`, what the settings screen edits and saves) apart from the effective one (`config`, `file_config` with the overrides applied to a copy, what scans use), and re-derives the effective one after each save, so the flags keep applying for the session. The screen marks plugins a flag switches for the session. A new configuration-changing command-line option of the interactive commands belongs in `CommandLineOverrides`, so it stays out of the saved file by construction.
+
 ### What's Configurable
 
 | Setting | Scope | Example |

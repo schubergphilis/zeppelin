@@ -20,7 +20,9 @@ from typing import Any, ClassVar
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalScroll
+from textual.markup import escape
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import (
     Footer,
     Input,
@@ -33,6 +35,7 @@ from textual.widgets import (
 
 from zeppelin.config import (
     _ADDITIVE_LIST_FIELDS,
+    CommandLineOverrides,
     ContextAdjustmentConfig,
     ThresholdConfig,
     ZeppelinConfig,
@@ -1390,17 +1393,61 @@ class SettingsScreen(ZeppelinScreen):
             default_marker = ""
             if is_enabled == is_default and self.config.plugins_enabled is None:
                 default_marker = " [dim](default)[/dim]"
-            text = f"  {name}: {status}{default_marker}"
+            session_marker = self._session_plugin_marker(name, is_enabled)
+            text = f"  {name}: {status}{default_marker}{session_marker}"
             list_items.append(ListItem(Label(text), name=f"pt::{name}"))
 
         lv = ListView(*list_items)
-        panel.mount(
+        widgets: list[Widget] = [
             Static(
                 "[dim]Space/Enter to toggle. Select a plugin in the tree for details.[/dim]",
                 classes="settings-description",
-            ),
-            lv,
+            )
+        ]
+        flags = self._session_plugin_flags()
+        if flags:
+            widgets.append(
+                Static(
+                    f"[yellow]Command-line flags for this session: {escape(flags)}. "
+                    "They apply to scans in this session only and are never saved; "
+                    "the toggles show what the saved file does.[/yellow]",
+                    classes="settings-description",
+                )
+            )
+        panel.mount(*widgets, lv)
+
+    # -----------------------------------------------------------------------
+    # Command-line overrides (session only, never saved)
+    # -----------------------------------------------------------------------
+
+    def _cli_overrides(self) -> CommandLineOverrides:
+        """The command-line overrides of this session (none outside ZeppelinApp)."""
+        overrides = getattr(self.app, "cli_overrides", None)
+        return overrides if isinstance(overrides, CommandLineOverrides) else CommandLineOverrides()
+
+    def _session_plugin_marker(self, plugin_name: str, saved_enabled: bool) -> str:
+        """Markup noting that a command-line flag changes *plugin_name* this session.
+
+        ``self.config`` is the file-derived configuration, so the toggle shows
+        what the saved file does. When a flag makes the session differ from
+        that, say so; a flag that changes nothing is not marked.
+        """
+        effective, _ = self._cli_overrides().plugins_enabled(self.config.plugins_enabled)
+        session_enabled = plugin_name in (
+            set(registry.default_names) if effective is None else set(effective)
         )
+        if session_enabled == saved_enabled:
+            return ""
+        if session_enabled:
+            return " [yellow](enabled this session by --enable-plugin; not saved)[/yellow]"
+        return " [yellow](disabled this session by --disable-plugin; not saved)[/yellow]"
+
+    def _session_plugin_flags(self) -> str:
+        """The plugin flags of this session as typed, e.g. ``--disable-plugin gitleaks``."""
+        overrides = self._cli_overrides()
+        parts = [f"--enable-plugin {name}" for name in overrides.enable_plugins]
+        parts += [f"--disable-plugin {name}" for name in overrides.disable_plugins]
+        return ", ".join(parts)
 
     # -----------------------------------------------------------------------
     # Per-plugin settings panel
@@ -1446,9 +1493,10 @@ class SettingsScreen(ZeppelinScreen):
 
         # Enable toggle
         enable_label = "[green]enabled[/green]" if is_enabled else "[red]disabled[/red]"
+        session_marker = self._session_plugin_marker(plugin_name, is_enabled)
         list_items.append(
             ListItem(
-                Label(f"  Enabled: {enable_label}"),
+                Label(f"  Enabled: {enable_label}{session_marker}"),
                 name=f"pp-enable::{plugin_name}",
             )
         )
@@ -2286,9 +2334,13 @@ class SettingsScreen(ZeppelinScreen):
             from_shorthand=from_shorthand,
         )
 
-        # Update the app's config so re-scans use the new settings
-        app_config = getattr(self.app, "config", None)
-        if app_config is not None:
+        # Update the app's config so re-scans use the new settings. The
+        # Zeppelin app re-applies its command-line overrides on top, so they
+        # stay in force for the session without ever being saved.
+        set_file_config = getattr(self.app, "set_file_config", None)
+        if set_file_config is not None:
+            set_file_config(copy.deepcopy(self.config))
+        elif getattr(self.app, "config", None) is not None:
             self.app.config = copy.deepcopy(self.config)  # type: ignore[attr-defined]
 
     def _notify_saved(

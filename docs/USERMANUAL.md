@@ -862,6 +862,8 @@ zeppelin scan . --disable-plugin gitleaks
 zeppelin scan . --enable-plugin test_plugin --disable-plugin regex_pii --disable-plugin gitleaks
 ```
 
+The flags apply to that one command only. In the TUI (`zeppelin interactive` / `zeppelin ui`) they apply to every scan of that session, but saving in the settings screen never writes them to `.zeppelin.toml`; to change the plugins a repository runs permanently, toggle them in the settings screen or set `[plugins] enabled` yourself. See [Settings screen](#settings-screen).
+
 ### Plugin confidence scores
 
 | Plugin | Rule | Default confidence | Rationale |
@@ -2478,6 +2480,8 @@ When the TUI was started with `--org-config`, the screen shows the merged config
 "Inherited" means what this TUI session loaded. Without `--org-config` that is only the built-in defaults. So if you set a value back to the default in a local session, the key is removed from `.zeppelin.toml`, and wherever an org configuration is loaded (for example in CI) the org's value applies instead. The save tells you: the "Saved to .zeppelin.toml" notification names each key the save removed and says that its value is now inherited; when no org configuration was loaded, it adds that an org configuration used elsewhere may set a different value. To keep your value regardless of the org configuration, set it to something other than the inherited value, or start the TUI with `--org-config` so you see what the org sets. If you add a list entry that the org configuration (or the shipped defaults) already provides, it is not written, and the notification says it is already inherited and still applies. All of this appears in the one notification of that save, one line each, so nothing is pushed out of view.
 
 A save keeps the order of the keys and tables already in `.zeppelin.toml`; new ones are added after them. Comments and your own formatting are not kept, because the file is rewritten.
+
+When the TUI was started with `--enable-plugin` or `--disable-plugin`, those flags apply to the scans of this session only and are never saved. The plugin toggles show what the saved `.zeppelin.toml` does; a plugin a flag switches for this session is marked, for example `gitleaks: enabled (disabled this session by --disable-plugin; not saved)`, and the plugins list names the session's flags. Saving without touching the plugins leaves the plugin selection in `.zeppelin.toml` as it was, so the next session without flags runs the configured plugins again. If you do change the plugin selection, your selection is saved as shown by the toggles (without the flags), and for the rest of the session the flags still apply on top of it: a plugin disabled by `--disable-plugin` stays off even if you switch it on in the screen. Switching a flagged plugin off in the screen as well saves it as off, so it stays off in later sessions.
 
 If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was. A read-only `.zeppelin.toml` is not overwritten (the save reports "Permission denied"). If `.zeppelin.toml` is a symlink, the file it points to is updated and the link is kept; a hard-linked file is updated in place, so every name sees the change.
 

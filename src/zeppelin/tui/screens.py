@@ -243,7 +243,10 @@ class MainMenuScreen(ZeppelinScreen):
         """Open the settings screen."""
         from zeppelin.tui.settings import SettingsScreen
 
-        self.app.push_screen(SettingsScreen(self.scan_path, self.config))
+        # Settings edits the file-derived configuration, never the effective
+        # one: command-line overrides must not be saved to the repository.
+        file_config = getattr(self.app, "file_config", self.config)
+        self.app.push_screen(SettingsScreen(self.scan_path, file_config))
 
     def action_go_back(self) -> None:
         """No-op: the menu is the user-visible root of the screen stack.
