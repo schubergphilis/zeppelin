@@ -122,3 +122,14 @@ The collection workflow SHALL follow the same action-pinning rules as `ci-reusab
 - GIVEN the collection workflow file
 - WHEN reviewed
 - THEN every `uses:` entry references a full commit SHA with a version comment
+
+### Requirement: collection-checkout-credentials
+
+The collection workflow SHALL check out the central config repo with `persist-credentials: false`, because the job installs Zeppelin and its dependencies while holding a `contents: write` token. The push of updated results SHALL pass the token to that one `git push` command rather than rely on credentials stored in `.git/config`.
+
+#### Scenario: collection checkout does not persist the token
+
+- GIVEN the collection workflow file
+- WHEN reviewed
+- THEN its `actions/checkout` step sets `persist-credentials: false`
+- AND the step that pushes updated results supplies the token to the push command itself

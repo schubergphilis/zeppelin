@@ -2236,3 +2236,84 @@ class TestTextChunking:
         assert person_findings[0].line_number == 11, (
             f"Expected line 11 (global), got {person_findings[0].line_number}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Debug logging never prints the matched text
+# ---------------------------------------------------------------------------
+
+
+@presidio_required
+class TestDebugLogsMaskMatchedText:
+    """``-v`` turns DEBUG on for every plugin; the report masks these names.
+
+    SPEC: cli-interface/no-unmasked-finding-data-in-output — logs
+    """
+
+    def test_accepted_person_is_logged_masked(self, caplog):
+        with caplog.at_level("DEBUG", logger="zeppelin.plugins.presidio_pii"):
+            findings = _scan_text(
+                "The contract was signed by Klaus Mueller and reviewed by Jan de Vries."
+            )
+        assert {f.match for f in findings} >= {"Klaus Mueller", "Jan de Vries"}
+
+        # The tier line is still there to debug with — masked.
+        assert "PERSON 'Klau*********' assigned Tier" in caplog.text
+        assert "PERSON 'Jan ********' assigned Tier" in caplog.text
+        assert "Mueller" not in caplog.text
+        assert "de Vries" not in caplog.text
+
+    def test_hint_penalty_line_is_logged_masked(self, caplog):
+        with caplog.at_level("DEBUG", logger="zeppelin.plugins.presidio_pii"):
+            _scan_text(
+                "Contact: Klaus Mueller for details",
+                false_positive_hints=["mueller"],
+            )
+        penalty = [r for r in caplog.records if "hint penalty" in r.getMessage()]
+        assert penalty, "expected the hint penalty to be logged"
+        assert all("Klaus Mueller" not in r.getMessage() for r in penalty)
+        assert "PERSON 'Klau*********'" in penalty[0].getMessage()
+
+
+class TestRejectionLogsMaskMatchedText:
+    """A rejected candidate is still text taken from the scanned file.
+
+    SPEC: cli-interface/no-unmasked-finding-data-in-output — logs
+
+    Driven through ``_make_finding`` with a hand-built recognizer result, so
+    the three rejection branches are hit deterministically and without the
+    NER model.
+    """
+
+    @pytest.mark.parametrize(
+        ("entity_type", "text", "span", "logged"),
+        [
+            # Single-word PERSON.
+            ("PERSON", "Thanks, Mueller", "Mueller", "'Muel***'"),
+            # Fails name validation.
+            ("PERSON", "Reviewed by Klaus_Mueller2", "Klaus_Mueller2", "'Klau**********'"),
+            # Fails location validation.
+            ("LOCATION", "TZ=Europe/Amsterdam", "Europe/Amsterdam", "'Euro************'"),
+        ],
+    )
+    def test_rejected_candidate_is_logged_masked(self, caplog, entity_type, text, span, logged):
+        from types import SimpleNamespace
+
+        from zeppelin.fileutil import line_index
+
+        plugin = PresidioPiiPlugin()
+        plugin.configure({"enabled_entities": ["PERSON", "LOCATION"]})
+        start = text.index(span)
+        result = SimpleNamespace(
+            entity_type=entity_type,
+            start=start,
+            end=start + len(span),
+            score=0.85,
+            recognition_metadata=None,
+        )
+        with caplog.at_level("DEBUG", logger="zeppelin.plugins.presidio_pii"):
+            assert plugin._make_finding(result, "notes.txt", text, line_index(text)) is None
+
+        (record,) = [r for r in caplog.records if "Rejected" in r.getMessage()]
+        assert logged in record.getMessage()
+        assert span not in caplog.text

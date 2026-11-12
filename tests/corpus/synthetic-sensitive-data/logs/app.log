@@ -1,0 +1,9 @@
+2026-01-15 10:23:45 INFO  [auth] Login successful user_email=jandevries@sampledatasettest-acmemail.nl ip=10.2.3.4 session_id=abc123
+2026-01-15 10:23:46 INFO  [api] Request: GET /api/v1/users/123456 ip=10.2.3.4 duration_ms=42
+2026-01-15 10:24:01 ERROR [payment] Payment failed for user sarah@sampledatasettest-exampleco.co.uk amount=49.99 iban=NL91ABNA0417164300
+2026-01-15 10:24:15 WARN  [auth] Failed login attempt user_email=pieter@sampledatasettest-exampleco.nl ip=192.168.1.50 attempts=3
+2026-01-15 10:25:00 INFO  [worker] Processed job worker_id=w-001 duration_ms=150 status=OK
+2026-01-15 10:25:30 INFO  [deploy] Deployment triggered by Annelies Bakker-de Groot env=production commit=a1b2c3d
+2026-01-15 10:26:00 DEBUG [db] Connection established host=db-prod.internal.corp port=5432 db=production_db
+2026-01-15 10:27:00 INFO  [auth] Login successful user_email=elena.constantin@example.org ip=10.5.6.8 session_id=def456
+2026-01-15 10:27:45 INFO  [api] Request: POST /api/v1/users user=dmitry.petrov@example.org ip=10.5.6.9 duration_ms=38

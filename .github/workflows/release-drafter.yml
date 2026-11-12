@@ -27,6 +27,10 @@ jobs:
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
+          # The git commands below only read local history (describe, log),
+          # and gh authenticates with GH_TOKEN, not git's stored credentials,
+          # so the contents: write token need not sit in .git/config.
+          persist-credentials: false
 
       - name: Draft release
         env:

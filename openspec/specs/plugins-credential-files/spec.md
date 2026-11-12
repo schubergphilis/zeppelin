@@ -16,7 +16,7 @@ The system SHALL emit an INFRASTRUCTURE finding with rule_id "pgpass-host", cate
 
 The system SHALL set line_number on findings to the 1-based line number of the source line.
 
-The system SHALL include host and format in the SECRET finding metadata, and host_class and format in the INFRASTRUCTURE finding metadata.
+The system SHALL include `format` and nothing else in the SECRET finding metadata, and `host_class` and `format` in the INFRASTRUCTURE finding metadata. A credential finding carries no host: the host field is reported by the pgpass-host finding, as its match, which every report masks.
 
 The system SHALL skip comment lines (starting with `#`) and blank lines without producing findings.
 
@@ -86,6 +86,7 @@ Field 1 (host) produces an INFRASTRUCTURE finding with confidence delegated to `
 
 - True positive: exactly 5 fields (host:port:db:user:pass)
 - True negative: 3 fields, 4 fields, 6 fields -- all silently skipped
+
 ### Requirement: docker-config-detection
 
 The system SHALL decode the base64 "auth" value and split on the first colon to extract user and password.
@@ -96,7 +97,7 @@ The system SHALL emit an INFRASTRUCTURE finding with rule_id "docker-auth-regist
 
 The system SHALL set line_number to None on all Docker config findings (JSON has no meaningful line number).
 
-The system SHALL include registry and format in the SECRET finding metadata, and host_class, registry_key, and format in the INFRASTRUCTURE finding metadata.
+The system SHALL include `format` and nothing else in the SECRET finding metadata, and `host_class` and `format` and nothing else in the INFRASTRUCTURE finding metadata. A credential finding carries no host: the registry is reported by the docker-auth-registry finding, as its match, which every report masks. Metadata is printed in reports and the `auths` key is scanned text that can carry credentials (`user:password@host`, with or without a scheme, a token in its path or query, or a "port" that is not one), so nothing of the key SHALL be stored in metadata — not the key as written, and not a host or port taken from it. Which findings are emitted, their match and their confidence do not depend on this.
 
 The system SHALL strip protocol prefixes ("https://", "http://"), path components, and port suffixes from the registry key before classifying the hostname.
 
@@ -144,8 +145,36 @@ The registry hostname produces an INFRASTRUCTURE finding with confidence from th
 
 #### Boundary: metadata completeness
 
-- SECRET finding metadata: registry (original registry key), format ("docker-config")
-- INFRASTRUCTURE finding metadata: host_class (string classification), registry_key (original key), format ("docker-config")
+- SECRET finding metadata: format ("docker-config") and nothing else
+- INFRASTRUCTURE finding metadata: host_class (string classification), format ("docker-config") and nothing else
+
+#### Scenario: credential findings carry no host
+
+- GIVEN a .pgpass line "registry.corp.exampleco.internal:5432:app:svc_app:<password>" and a .docker/config.json with an `auths` key "registry.corp.exampleco.internal:5000"
+- WHEN the plugin scans the files
+- THEN the pgpass-password finding's metadata is {"format": "pgpass"} and the docker-auth-password finding's metadata is {"format": "docker-config"}
+- AND the pgpass-host and docker-auth-registry findings are emitted with "registry.corp.exampleco.internal" as their match
+
+#### Scenario: registry key with a token in its path or query
+
+- GIVEN `auths` keys "https://registry.corp.exampleco.internal:5000/v2/Zq8SyntheticPw3x/" and "registry.corp.exampleco.internal/?token=Zq8SyntheticPw3x"
+- WHEN the plugin scans the file
+- THEN each docker-auth-registry finding has "registry.corp.exampleco.internal" as its match and {"host_class": "internal", "format": "docker-config"} as its metadata
+- AND "Zq8SyntheticPw3x" does not occur in any metadata value
+
+#### Scenario: registry key with an "@" in its path
+
+- GIVEN an `auths` key "registry.corp.exampleco.internal:5000/v2/svc@exampleco/" (an "@" after the authority)
+- WHEN the plugin scans the file
+- THEN the docker-auth-registry finding is produced with "registry.corp.exampleco.internal" as its match, and its metadata is {"host_class": "internal", "format": "docker-config"}
+
+#### Scenario: registry key written with credentials
+
+- GIVEN a .docker/config.json whose `auths` key is "deploy:Zq8SyntheticPw3x@registry.corp.exampleco.internal"
+- WHEN the plugin scans the file
+- THEN the docker-auth-password finding is produced with metadata {"format": "docker-config"}
+- AND "Zq8SyntheticPw3x" does not occur in any metadata value of any finding
+
 ### Requirement: dual-finding-behavior
 
 The system SHALL produce a SECRET finding and an INFRASTRUCTURE finding independently from a single credential entry.
@@ -176,6 +205,7 @@ Both .pgpass and .docker/config.json parsers produce a SECRET finding for the pa
 - WHEN the plugin scans the file
 - THEN no docker-auth-password finding is produced (variable reference suppressed)
 - AND a docker-auth-registry finding IS produced for "registry.internal.corp"
+
 ### Requirement: suppression-rules
 
 The system SHALL suppress SECRET findings when the password is empty.
@@ -277,6 +307,7 @@ Docker-specific suppression:
 
 - Suppressed: "", "*", "${DB_PASSWORD}", "$SECRET_KEY", invalid base64, decoded-without-colon
 - Not suppressed: "hunter2", "xK9#mP2$vL5nQ@7wR", "p4ss:w0rd" (colon in password is fine)
+
 ### Requirement: plugin-configuration
 
 The system SHALL accept `max_file_size` (integer, bytes, default 1,000,000) to skip files exceeding the limit.

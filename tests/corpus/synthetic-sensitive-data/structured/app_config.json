@@ -1,0 +1,34 @@
+{
+  "application": {
+    "name": "CustomerPortal",
+    "version": "2.1.0",
+    "release_date": "2026-01-15"
+  },
+  "database": {
+    "host": "db-prod.internal.corp",
+    "port": 5432,
+    "name": "production_db",
+    "username": "app_user",
+    "password": "xK9mP2nL5qR8vW"
+  },
+  "api_keys": {
+    "stripe": "sk_live_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+    "sendgrid": "SG.ABCDEFGHab.CDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno"
+  },
+  "admin": {
+    "name": "Pieter van der Berg",
+    "email": "pieter@sampledatasettest-exampleco.nl",
+    "phone": "+31636645678"
+  },
+  "infrastructure": {
+    "cache_host": "redis.internal.corp",
+    "cdn_endpoint": "https://cdn.sampledatasettest-exampleco.nl",
+    "monitoring_ip": "10.5.6.7"
+  },
+  "false_positive_traps": {
+    "version": "9.8.7.6543",
+    "uuid": "550e8400-e29b-41d4-a716-446655440000",
+    "build_number": "20260115-0842",
+    "color_hex": "#FF5733"
+  }
+}

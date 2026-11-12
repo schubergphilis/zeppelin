@@ -170,7 +170,7 @@ and `--format result-json` / `--summary-json-out` report `scan_mode: "partial"` 
 | `--cache-readonly` | Read from the cache but do not update it |
 | `--refresh-cache` | Force a full rescan and rewrite the cache — use this to repair poisoned or stale entries |
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
-| `-v` / `--verbose` | Enable debug logging |
+| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value in its masked form, never in full |
 
 > **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
 
@@ -599,6 +599,32 @@ File-type context adjustments also record their reason in `metadata`:
 }
 ```
 
+A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
+
+> **Where host names appear.** Only as the match of an INFRASTRUCTURE finding, which is masked like every match. A finding for a credential carries no host — not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `docker-auth-registry`), and that finding's metadata holds no copy of the host, no port and no source either: only the scheme or format and a host class. To see the host in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
+
+For a connection string this means the password finding carries the scheme and nothing about the host, and the host finding carries the scheme and the host's class:
+
+```json
+{
+  "rule_id": "connection-string",
+  "match_redacted": "post**********************************************************************",
+  "match_length": 74,
+  "metadata": { "scheme": "postgres" }
+}
+```
+
+```json
+{
+  "rule_id": "connection-string-host",
+  "match_redacted": "db-0*************************",
+  "match_length": 29,
+  "metadata": { "scheme": "postgres", "host_class": "internal" }
+}
+```
+
+`host_class` is one of `internal`, `private` or `public`. It is omitted when the host is not certain — for instance when the URL's password contains characters that make it impossible to tell where the host starts — in which case the host finding carries the scheme only.
+
 Pass `--show-suppressed` to also include a `"suppressed"` array.
 
 #### Aggregation fields
@@ -716,6 +742,8 @@ Severity mapping:
 Allow-listed findings appear in SARIF with `level: "none"` and a `suppressions` array containing the justification — so reviewers can see what was acknowledged and why.
 
 The TLP level is stored in `runs[0].properties.tlpLevel`.
+
+SARIF carries no match and no metadata. The finding description in `message.text` and `shortDescription.text` is scrubbed the same way as in JSON output.
 
 ---
 
@@ -868,6 +896,8 @@ zeppelin scan . --disable-plugin gitleaks
 zeppelin scan . --enable-plugin test_plugin --disable-plugin regex_pii --disable-plugin gitleaks
 ```
 
+The flags apply to that one command only. In the TUI (`zeppelin interactive` / `zeppelin ui`) they apply to every scan of that session, but saving in the settings screen never writes them to `.zeppelin.toml`; to change the plugins a repository runs permanently, toggle them in the settings screen or set `[plugins] enabled` yourself. See [Settings screen](#settings-screen).
+
 ### Plugin confidence scores
 
 | Plugin | Rule | Default confidence | Rationale |
@@ -1016,7 +1046,7 @@ When a connection string contains a password AND a host that is private (RFC 191
 - A SECRET finding for the password — category SECRET, TLP RED.
 - An INFRASTRUCTURE finding for the host — category INFRASTRUCTURE, TLP AMBER.
 
-Both can be allow-listed independently. This is useful when the password is a placeholder variable (`${DB_PASSWORD}`) but the host is a real internal address, or when the password is real but the host is already allow-listed. Localhost and documentation IP ranges (RFC 5737) do not produce an INFRASTRUCTURE finding.
+The SECRET finding does not name the host — not in its metadata, not in its description; the INFRASTRUCTURE finding on the same line does, as its (masked) match. Both can be allow-listed independently. This is useful when the password is a placeholder variable (`${DB_PASSWORD}`) but the host is a real internal address, or when the password is real but the host is already allow-listed. Localhost and documentation IP ranges (RFC 5737) do not produce an INFRASTRUCTURE finding.
 
 **Placeholder handling**
 
@@ -1700,8 +1730,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: schubergphilis/zeppelin/.github/actions/scan@main
 ```
+
+`persist-credentials: false` keeps the job token out of the checked-out repository's `.git/config`. By default `actions/checkout` stores it there, where every later step can read it, including Zeppelin, gitleaks and the Python packages the action installs. The scan only reads the local checkout, so it does not need the token.
 
 #### Action inputs
 
@@ -1712,8 +1746,10 @@ All inputs are optional — defaults give you full scanning out of the box.
 | `python-version` | `"3.13"` | Python version to use |
 | `gitleaks-version` | `"8.30.0"` | Gitleaks version to install |
 | `spacy-model-version` | `"3.8.0"` | spaCy English NER model version |
-| `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. |
-| `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. |
+| `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+| `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+
+`presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
 | `scan-args` | `""` | Additional arguments for `zeppelin scan` |
 
 #### Examples
@@ -1742,13 +1778,17 @@ All inputs are optional — defaults give you full scanning out of the box.
 
 #### How the action works
 
-1. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-2. Sets up Python and restores a cached virtual environment (keyed on `pyproject.toml`)
-3. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
-4. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
-5. Installs gitleaks
-6. Runs `zeppelin scan . --non-interactive`
-7. Saves the venv cache even if the scan fails (RED/AMBER)
+1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and fails otherwise
+2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
+3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
+4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
+5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
+6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
+7. Installs gitleaks
+8. Runs `zeppelin scan . --non-interactive`
+9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
+
+Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
 
 The venv is stored in `$RUNNER_TEMP` (outside the workspace) so it is never included in the scan.
 
@@ -1762,6 +1802,8 @@ Upload findings to GitHub's Security tab:
 
 ```yaml
 - uses: actions/checkout@v4
+  with:
+    persist-credentials: false
 - uses: schubergphilis/zeppelin/.github/actions/scan@main
   with:
     scan-args: "--format sarif > results.sarif"
@@ -1827,7 +1869,7 @@ Central scan management lets your engineering team maintain a single dashboard s
                                                 generate and deploy dashboard
 ```
 
-**PR scans** run in **diff mode**: only files changed in the PR are scanned (using `--changed-since <pr-base-sha>`). The repository is checked out with `fetch-depth: 0` so the base commit is reachable. Diff scans do not upload a result artifact to the dashboard. Like push scans, they merge org config when `org-config-repo` is set and the PAT is reachable; a fork PR has no access to the secret, so its org config fetch fails and the scan proceeds with local config only. Scanning a PR against a different rule set than the push scan that follows it would make the two disagree for reasons that have nothing to do with the code.
+**PR scans** run in **diff mode**: only files changed in the PR are scanned (using `--changed-since <pr-base-sha>`). The repository is checked out with `fetch-depth: 0` so the base commit is reachable, and with `persist-credentials: false`, so the job token is not left in the scanned tree's `.git/config`. Nothing after the checkout contacts the repository's remote: the diff and the onboarding check read only commits the checkout already fetched, which is also why this works unchanged for private repositories. Diff scans do not upload a result artifact to the dashboard. Like push scans, they merge org config when `org-config-repo` is set and the PAT is reachable; a fork PR has no access to the secret, so its org config fetch fails and the scan proceeds with local config only. Scanning a PR against a different rule set than the push scan that follows it would make the two disagree for reasons that have nothing to do with the code.
 
 **The onboarding PR runs a full scan instead.** The PR that first adds your caller workflow has nothing to diff against — that workflow file is the only thing in the diff — so a diff scan would report GREEN for a repository nobody has ever scanned, and every pre-existing finding would surface after merge as a failing check on your default branch with no PR to discuss it in. The workflow detects this by checking whether your caller workflow existed at the PR base commit. When it did not, it omits `--changed-since`, scans the whole repository, and says so with a `notice` annotation on the run:
 
@@ -2464,9 +2506,19 @@ The screen has two panels: a navigation tree on the left and a settings panel on
 
 **Global settings** — confidence thresholds (high/medium/low), cache mode, scan history, default excludes, exclude paths, and context adjustment toggles (structured lowering, test context detection, file-type adjustment). Each setting shows a description explaining what it does.
 
-**Plugin settings** — select "Plugins" to see all registered plugins with enable/disable toggles. Select a specific plugin to see its configurable options, rendered dynamically from the plugin's own schema. Options include detector selection (checkbox lists), file size limits, confidence thresholds, and plugin-specific parameters.
+**Plugin settings** — select "Plugins" to see all registered plugins with enable/disable toggles. Select a specific plugin to see its configurable options, rendered dynamically from the plugin's own schema. Options include detector selection (checkbox lists), file size limits, confidence thresholds, and plugin-specific parameters. Selecting all detectors where the org configuration restricts them writes the current list of detector IDs to `.zeppelin.toml`, so a detector added by a later Zeppelin release is not included until the list is saved again.
 
-Default values are shown dimmed with a "(default)" label. Only values that differ from the default are written to `.zeppelin.toml` when you save, keeping the file minimal.
+Default values are shown dimmed with a "(default)" label. When you save, only values that differ from the default are added to `.zeppelin.toml`, keeping the file minimal; values the file already sets are kept unless you change them.
+
+When the TUI was started with `--org-config`, the screen shows the merged configuration, but saving writes only the repository's own values to the repository `.zeppelin.toml`. Values that come from the org configuration are not copied into it, so later changes to the org configuration keep applying. If you change an org value, your override is written; if you add an entry to a list such as exclude paths, only your entry is written. Values your `.zeppelin.toml` already sets are kept as long as you do not change them, even when they equal the org value or the built-in default. If you change such a value to what the org configuration (or the default) would give, the override is removed from the file, so later org changes apply again. List entries from the org configuration cannot be removed from the repository file: if you delete one in a list editor, the save shows a warning that it still applies. A hint that comes from the top-level `false_positive_hints` key of your own `.zeppelin.toml` is not removed by deleting it in a plugin's hint editor either; the warning then tells you to remove it from that top-level key.
+
+"Inherited" means what this TUI session loaded. Without `--org-config` that is only the built-in defaults. So if you set a value back to the default in a local session, the key is removed from `.zeppelin.toml`, and wherever an org configuration is loaded (for example in CI) the org's value applies instead. The save tells you: the "Saved to .zeppelin.toml" notification names each key the save removed and says that its value is now inherited; when no org configuration was loaded, it adds that an org configuration used elsewhere may set a different value. To keep your value regardless of the org configuration, set it to something other than the inherited value, or start the TUI with `--org-config` so you see what the org sets. If you add a list entry that the org configuration (or the shipped defaults) already provides, it is not written, and the notification says it is already inherited and still applies. All of this appears in the one notification of that save, one line each, so nothing is pushed out of view.
+
+A save keeps the order of the keys and tables already in `.zeppelin.toml`; new ones are added after them. Comments and your own formatting are not kept, because the file is rewritten.
+
+When the TUI was started with `--enable-plugin` or `--disable-plugin`, those flags apply to the scans of this session only and are never saved. The plugin toggles show what the saved `.zeppelin.toml` does; a plugin a flag switches for this session is marked, for example `gitleaks: enabled (disabled this session by --disable-plugin; not saved)`, and the plugins list names the session's flags. Saving without touching the plugins leaves the plugin selection in `.zeppelin.toml` as it was, so the next session without flags runs the configured plugins again. If you do change the plugin selection, your selection is saved as shown by the toggles (without the flags), and for the rest of the session the flags still apply on top of it: a plugin disabled by `--disable-plugin` stays off even if you switch it on in the screen. Switching a flagged plugin off in the screen as well saves it as off, so it stays off in later sessions.
+
+If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was. A read-only `.zeppelin.toml` is not overwritten (the save reports "Permission denied"). If `.zeppelin.toml` is a symlink, the file it points to is updated and the link is kept; a hard-linked file is updated in place, so every name sees the change.
 
 #### Keybindings
 
@@ -2661,7 +2713,8 @@ Press `Enter` on any finding to open the full-screen finding inspector. It shows
 
 - 5+ lines of source context with the matching line highlighted
 - Full (unmasked) match value
-- All metadata: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin
+- All details: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin, description
+- Plugin metadata, in the same form as in JSON output: entries the plugin has not declared printable are shown as `[redacted-key-N]: [redacted]`, and the match and URL credentials are masked inside the others. A credential finding shows no host; the host is on its INFRASTRUCTURE sibling, where the inspector shows it in full as that finding's match and nowhere in its metadata. The inspector shows the match once, in full, in its own section — not a second time through metadata
 - Allow-list status and reason (if accepted)
 
 Press `a` from the inspector to open the allow-list dialog for that finding. Press `Esc` to return to the results table.

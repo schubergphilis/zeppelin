@@ -107,6 +107,7 @@ from zeppelin.fileutil import line_index, read_text
 from zeppelin.fileutil import line_number as compute_line_number
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.plugins.base import ConfigOption, PluginInitError, registry
+from zeppelin.redaction import mask
 
 logger = logging.getLogger(__name__)
 
@@ -464,6 +465,19 @@ class PresidioPiiPlugin:
     # skip presidio for unchanged files — the exact failure mode this prevents.
     version = "0.3.2"
     categories: ClassVar[list[Category]] = [Category.PII]
+    # Values printed in reports (see zeppelin.redaction): the entity type and
+    # recognizer name (fixed vocabularies), scores, counts and a flag. None of
+    # them carries the matched text.
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
+        {
+            "co_occurrence_applied",
+            "entity_type",
+            "hint_fired_count",
+            "hint_penalty_applied",
+            "presidio_score",
+            "recognizer",
+        }
+    )
 
     def __init__(self) -> None:
         self._analyzer: Any = None  # Lazy init -- typed as Any to avoid import
@@ -830,7 +844,7 @@ class PresidioPiiPlugin:
         if entity_type == "PERSON" and len(matched_text.split()) == 1:
             logger.debug(
                 "Rejected single-word PERSON entity '%s' in %s",
-                matched_text,
+                mask(matched_text),
                 file_path,
             )
             return None
@@ -839,7 +853,7 @@ class PresidioPiiPlugin:
         if entity_type == "PERSON" and not self._validate_person_name(matched_text):
             logger.debug(
                 "Rejected PERSON entity '%s' in %s -- failed name validation",
-                matched_text,
+                mask(matched_text),
                 file_path,
             )
             return None
@@ -848,7 +862,7 @@ class PresidioPiiPlugin:
         if entity_type == "LOCATION" and not self._validate_location(matched_text, line):
             logger.debug(
                 "Rejected LOCATION entity '%s' in %s -- failed location validation",
-                matched_text,
+                mask(matched_text),
                 file_path,
             )
             return None
@@ -1000,7 +1014,7 @@ class PresidioPiiPlugin:
         logger.debug(
             "PERSON '%s' assigned Tier %d (words=%d, significant=%d, context=%s), "
             "base_confidence=%.2f, adjustment=%.2f, adjusted_confidence=%.2f",
-            matched_text,
+            mask(matched_text),
             tier,
             len(words),
             len(significant),
@@ -1040,7 +1054,7 @@ class PresidioPiiPlugin:
                 logger.debug(
                     "PERSON '%s' multi-hit hint penalty: %d entries fired (%s), "
                     "original=%.2f, new=%.2f",
-                    matched_text,
+                    mask(matched_text),
                     hits,
                     fired,
                     original_confidence,
@@ -1052,7 +1066,7 @@ class PresidioPiiPlugin:
                 confidence -= penalty_applied
                 logger.debug(
                     "PERSON '%s' single-hit hint penalty: entry %s fired, original=%.2f, new=%.2f",
-                    matched_text,
+                    mask(matched_text),
                     fired[0],
                     original_confidence,
                     confidence,

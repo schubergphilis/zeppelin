@@ -1711,9 +1711,11 @@ class TestPluginInterface:
         assert SecretsRegexPlugin.name == "secrets_regex"
 
     def test_version(self):
-        # 0.1.7 bumped detection logic unchanged; only the ReDoS fix to
-        # _PAT_HARDCODED_SECRET's prefix group landed in this bump.
-        assert SecretsRegexPlugin.version == "0.1.7"
+        # 0.1.9: SECRET findings for connection strings carry no host, and the
+        # INFRASTRUCTURE findings no longer store the matched URL / connection
+        # string. Cached findings with the old metadata must not be replayed.
+        # Detection (rules, confidence) is unchanged.
+        assert SecretsRegexPlugin.version == "0.1.9"
 
     def test_categories_contains_secret(self):
         assert Category.SECRET in SecretsRegexPlugin.categories
@@ -2231,3 +2233,484 @@ class TestHardcodedSecretRedosRegression:
         assert any(f.rule_id == "hardcoded-secret" for f in findings), (
             f"Fix must not reduce detection for: {text!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Metadata never stores credential material
+# ---------------------------------------------------------------------------
+
+_HOST = "db-01.corp.exampleco.internal"
+_FRAGMENT_HOST = "midsynth.corp.exampleco.internal"
+
+# Everything that says where a host is. None of it may appear on a SECRET finding.
+_HOST_DERIVED_KEYS = {
+    "hostname",
+    "host",
+    "host_class",
+    "source_url",
+    "source_connection_string",
+    "registry",
+    "registry_key",
+}
+
+
+def _metadata_text(findings: list) -> str:
+    """Every metadata key and value of every finding, as one lowercase string.
+
+    Lowercase because urlparse lowercases what it takes for the host — a
+    password fragment mistaken for a host arrives in metadata lowercased.
+    """
+    return repr([f.metadata for f in findings]).lower()
+
+
+def _secrets(findings: list) -> list:
+    return [f for f in findings if f.category == Category.SECRET]
+
+
+def _hosts(findings: list) -> list:
+    return [f for f in findings if f.category == Category.INFRASTRUCTURE]
+
+
+def _scan_url(url: str, *, prefix: str = "DATABASE_URL=", suffix: str = "") -> list:
+    return _scan_text(f"{prefix}{url}{suffix}\n", enabled_detectors=["connection-string"])
+
+
+# URL shapes that produce a SECRET finding, with the fragments of their
+# password that must not turn up in metadata.
+_CREDENTIALED_URLS = [
+    pytest.param(
+        f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app", ["PlainSynth"], id="plain"
+    ),
+    pytest.param(f"redis://:Zq8RedisSynthPw3x@{_HOST}:6379/0", ["RedisSynth"], id="empty-user"),
+    pytest.param(
+        f"mysql://svc_app:Zq8AtHeadSynth@AtTailSynth7x@{_HOST}:3306/app",
+        ["AtHead", "AtTail"],
+        id="at-in-password",
+    ),
+    pytest.param(
+        f"mongodb://svc_app:Zq8ColonHeadSynth:ColonTailSynth7x@{_HOST}:27017/app",
+        ["ColonHead", "ColonTail"],
+        id="colon-in-password",
+    ),
+    pytest.param(
+        f"mysql://svc_app:Zq8PctHeadSynth%40PctTailSynth7x@{_HOST}/app",
+        ["PctHead", "PctTail"],
+        id="percent-encoded",
+    ),
+    pytest.param(
+        f"jdbc:postgresql://svc_app:Zq8JdbcSynthPw3x@{_HOST}:5432/app", ["JdbcSynth"], id="jdbc"
+    ),
+    pytest.param(
+        f"sftp://Zq8UserTokenSynth7x:x-oauth-basic@{_HOST}/drop",
+        ["UserTokenSynth"],
+        id="token-as-user",
+    ),
+    pytest.param(
+        "postgres://svc_app:Zq8PlainSynthPw3x@[fd00:10::5]:5432/app",
+        ["PlainSynth"],
+        id="ipv6-brackets",
+    ),
+    pytest.param(
+        "postgres://svc_app:Zq8PlainSynthPw3x@fd00:10::5/app", ["PlainSynth"], id="ipv6-bare"
+    ),
+    pytest.param(
+        f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:port/app", ["PlainSynth"], id="bad-port"
+    ),
+    pytest.param(
+        f"sftp://deploy:Zq8PlainSynthPw3x@{_HOST}/home/svc@exampleco/drop",
+        ["PlainSynth"],
+        id="at-in-path",
+    ),
+    # A password with "@" and then a character that ends the URL authority
+    # ("/", "#", "?") or the detector's match (quote, backtick, "<", ">",
+    # blank): the text after the password's "@" is what a parser takes for
+    # the host. Every earlier version of this plugin stored it somewhere.
+    *(
+        pytest.param(
+            f"mongodb://svc_app:Zq8AmbHeadSynth@AmbMidSynth{stop}AmbTailSynth7x@{_HOST}:27017/app",
+            ["AmbHead", "AmbMid", "AmbTail"],
+            id=f"at-then-{name}",
+        )
+        for name, stop in [
+            ("slash", "/"),
+            ("hash", "#"),
+            ("question", "?"),
+            ("apostrophe", "'"),
+            ("quote", '"'),
+            ("backtick", "`"),
+            ("lt", "<"),
+            ("gt", ">"),
+            ("space", " "),
+            ("tab", "\t"),
+        ]
+    ),
+    # The same with a fragment that looks exactly like an internal host.
+    *(
+        pytest.param(
+            f"mongodb://svc_app:Zq8AmbHeadSynth@{_FRAGMENT_HOST}{stop}AmbTailSynth7x@{_HOST}:27017/app",
+            ["AmbHead", "AmbTail"],
+            id=f"host-shaped-fragment-then-{name}",
+        )
+        for name, stop in [("slash", "/"), ("hash", "#"), ("apostrophe", "'"), ("space", " ")]
+    ),
+]
+
+
+class TestCredentialFindingCarriesNoHost:
+    """A credential finding says nothing about where its host is.
+
+    SPEC: plugins-secrets-regex/connection-string-metadata
+
+    The host of a connection string is reported by the INFRASTRUCTURE finding,
+    where it is the match and therefore masked in every report. The SECRET
+    finding used to name it in metadata, and a host parsed out of a URL whose
+    password contains reserved characters can be a piece of that password —
+    so the SECRET finding now carries no host-derived value at all, and there
+    is nothing left to get wrong.
+
+    These assert on ``Finding.metadata`` itself, not on rendered output:
+    neither the scan cache nor a renderer can pick up what is not stored.
+    """
+
+    @pytest.mark.parametrize(("url", "needles"), _CREDENTIALED_URLS)
+    def test_uri_secret_finding_metadata_is_the_scheme_and_nothing_else(self, url, needles):
+        findings = _scan_url(url)
+        secrets = _secrets(findings)
+        assert [f.rule_id for f in secrets] == ["connection-string"]
+        scheme = url.removeprefix("jdbc:").split("://")[0]
+        assert secrets[0].metadata == {"scheme": scheme}
+
+    @pytest.mark.parametrize(("url", "needles"), _CREDENTIALED_URLS)
+    def test_no_metadata_of_any_finding_holds_a_piece_of_the_credential(self, url, needles):
+        text = _metadata_text(_scan_url(url))
+        for needle in needles:
+            assert needle.lower() not in text
+        assert "svc_app" not in text
+
+    def test_password_in_the_query_string_is_not_stored(self):
+        """No SECRET finding from this detector here — only the host finding,
+        whose metadata used to carry the whole URL."""
+        url = f"postgresql://svc_ro@{_HOST}:5432/app?password=Zq8QuerySynthPw3x&sslmode=require"
+        findings = _scan_url(url)
+        assert [f.rule_id for f in findings] == ["connection-string-host"]
+        assert "querysynth" not in _metadata_text(findings)
+
+    def test_url_literal_split_across_lines_inside_its_password(self):
+        """The one shape no single-line rule could decide.
+
+        The first line reads as a complete URL whose host is the fragment.
+        With no host on the SECRET finding there is nothing to decide: the
+        fragment is not stored on it under any key.
+        """
+        text = (
+            "DATABASE_URL = (\n"
+            f'    "postgres://svc_app:Zq8SplitHeadSynth@{_FRAGMENT_HOST}"\n'
+            f'    "SplitTailSynth7x@{_HOST}:5432/app"\n'
+            ")\n"
+        )
+        findings = _scan_text(text, enabled_detectors=["connection-string"])
+        (secret,) = _secrets(findings)
+        assert secret.metadata == {"scheme": "postgres"}
+        # The fragment is reported as a host — as the match of an
+        # INFRASTRUCTURE finding, which every report masks.
+        assert [f.match for f in _hosts(findings)] == [_FRAGMENT_HOST]
+
+    @pytest.mark.parametrize(
+        "conn",
+        [
+            f"Server={_HOST},1433;Database=app;User Id=svc_app;Password=Zq8OdbcSynthPw3x;",
+            f"Data Source={_HOST};Initial Catalog=app;UID=svc_app;PWD=Zq8OdbcSynthPw3x;",
+            f"Server={_HOST};Database=app;Password=Zq8OdbcSynthPw3x;AccountKey=Zq8AccountKeySynth7x;",
+            f"Server={_HOST}\\PAYMENTS;Database=app;Pwd=Zq8OdbcSynthPw3x;",
+            # Oracle easy-connect: credentials inside the server value.
+            f"Data Source=svc_app/Zq8EzHeadSynth@{_HOST}:1521/ORCL;Password=Zq8OdbcSynthPw3x;",
+            f"Server=svc_app:Zq8EzHeadSynth@{_HOST};Database=app;Password=Zq8OdbcSynthPw3x;",
+            f"Server=Zq8EzHeadSynth@{_HOST},1433;Database=app;Password=Zq8OdbcSynthPw3x;",
+        ],
+        ids=[
+            "server",
+            "data-source",
+            "account-key",
+            "named-instance",
+            "easy-connect",
+            "user-pw",
+            "pw-only",
+        ],
+    )
+    def test_odbc_secret_finding_metadata_is_empty(self, conn):
+        findings = _scan_text(f'CONN = "{conn}"\n', enabled_detectors=["odbc-connection-string"])
+        secrets = _secrets(findings)
+        assert [f.rule_id for f in secrets] == ["odbc-connection-string"]
+        assert secrets[0].metadata == {}
+        text = _metadata_text(findings)
+        for needle in ("odbcsynth", "accountkeysynth", "ezheadsynth", "svc_app"):
+            assert needle not in text
+
+    def test_no_secret_finding_of_the_plugin_has_a_host_derived_key(self):
+        """Across every detector of the plugin, on a file with all of it."""
+        text = "\n".join(
+            [
+                f"A=postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app",
+                f'B = "Server={_HOST},1433;Database=app;Password=Zq8OdbcSynthPw3x;"',
+                f"C={_jwt()}",
+                "D_PASSWORD=Zq8HardcodedSynthPw3xQ7",
+                "",
+            ]
+        )
+        findings = _scan_text(text)
+        secrets = _secrets(findings)
+        assert {"connection-string", "odbc-connection-string", "jwt"} <= {
+            f.rule_id for f in secrets
+        }
+        for f in secrets:
+            assert not _HOST_DERIVED_KEYS & set(f.metadata), (f.rule_id, f.metadata)
+
+
+class TestHostFindingMetadata:
+    """What the INFRASTRUCTURE sibling of a connection string records.
+
+    SPEC: plugins-secrets-regex/connection-string-metadata
+
+    Its match is the host (masked in reports). Its metadata is the scheme and
+    — only when the host is certain — the host class: two words from fixed
+    vocabularies. Nothing positional: no source URL, no port, no host. So
+    whatever the match turns out to be, the metadata cannot carry text from
+    the scanned line. Whether the finding is emitted never depends on this.
+    """
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app?sslmode=require",
+            f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}/app",
+            f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST.upper()}:05432/app",
+            # Only "@" *after* the authority is ambiguous: the last "@" wins inside it.
+            f"postgres://svc_app:Zq8AtHeadSynth@AtTailSynth7x@{_HOST}:3306/app",
+        ],
+        ids=["port-and-query", "no-port", "upper-case", "at-in-password"],
+    )
+    def test_certain_host_gets_scheme_and_class(self, url):
+        (host,) = _hosts(_scan_url(url))
+        assert host.match == _HOST
+        assert host.metadata == {"scheme": "postgres", "host_class": "internal"}
+
+    def test_ipv6_host_in_brackets(self):
+        (host,) = _hosts(_scan_url("postgres://svc_app:Zq8PlainSynthPw3x@[fd00:10::5]:5432/app"))
+        assert host.match == "fd00:10::5"
+        assert set(host.metadata) == {"scheme", "host_class"}
+
+    @pytest.mark.parametrize(("url", "needles"), _CREDENTIALED_URLS)
+    def test_metadata_holds_only_vocabulary_words(self, url, needles):
+        """No value of a host finding is text from the line: not the host, not
+        a port, not a source — whatever the URL looks like."""
+        for host in _hosts(_scan_url(url)):
+            assert set(host.metadata) <= {"scheme", "host_class"}
+            assert host.metadata["scheme"] == url.removeprefix("jdbc:").split("://")[0]
+            assert host.metadata.get("host_class", "internal") in ("internal", "private", "public")
+
+    @pytest.mark.parametrize(
+        "stop",
+        ["/", "#", "?", "'", '"', "`", "<", ">", " "],
+        ids=["slash", "hash", "question", "apostrophe", "quote", "backtick", "lt", "gt", "space"],
+    )
+    def test_host_that_may_be_a_password_fragment_gets_scheme_only(self, stop):
+        """The host is certain only if no "@" follows the authority.
+
+        Inside the match (a password with "/", "#" or "?") or on the rest of
+        the line (a password with a character the pattern stops at). The
+        finding is still emitted — its match is the fragment, masked — but it
+        says no more about it.
+        """
+        url = f"mongodb://svc_app:Zq8AmbHeadSynth@{_FRAGMENT_HOST}:5432{stop}AmbTailSynth7x@{_HOST}/app"
+        (host,) = _hosts(_scan_url(url))
+        assert host.match == _FRAGMENT_HOST
+        assert host.metadata == {"scheme": "mongodb"}
+
+    def test_split_literal_with_digits_after_a_host_shaped_fragment(self):
+        """The shape that gets past the certainty rule.
+
+        A URL literal split across lines inside its password, after an "@":
+        the first line is a complete URL on its own, so the host-shaped piece
+        of the password is reported as a host, and the digits after it look
+        like a port. Nothing positional is stored, so neither the digits nor
+        any other part of the password is: the finding carries its masked
+        match, the scheme and a class word. (It would fail if a source URL or
+        a port came back.)
+        """
+        text = (
+            f'URL2 = ("postgres://svc_app:Zq8Url2HeadSynth@{_FRAGMENT_HOST}:6543"\n'
+            f'        "21Url2TailSynth7x@{_HOST}:5432/app")\n'
+        )
+        findings = _scan_text(text, enabled_detectors=["connection-string"])
+        (host,) = _hosts(findings)
+        assert host.match == _FRAGMENT_HOST
+        assert host.metadata == {"scheme": "postgres", "host_class": "internal"}
+        (secret,) = _secrets(findings)
+        assert secret.metadata == {"scheme": "postgres"}
+        text_of_all = _metadata_text(findings)
+        for needle in ("6543", "url2head", "url2tail", "midsynth"):
+            assert needle not in text_of_all
+
+    @pytest.mark.parametrize("separator", ["/", "#", "?"])
+    def test_user_name_taken_for_the_host_gets_scheme_only(self, separator):
+        """No "@" before the separator: the parser's "host" is the user name,
+        and its "port" the head of the password."""
+        url = f"postgres://svc-app.corp.exampleco.internal:1234{separator}Tail9@{_HOST}/app"
+        findings = _scan_url(url, prefix="URL=")
+        assert _hosts(findings)
+        for f in findings:
+            assert f.metadata == {"scheme": "postgres"}
+
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "  # owner: jan.devries@exampleco.example",
+            " replica=postgres://svc_ro:Zq8ReplicaSynthPw3x@db-02.corp.exampleco.internal/app",
+            "' + '@'",
+        ],
+        ids=["email-in-comment", "second-url", "at-sign-literal"],
+    )
+    def test_any_at_sign_later_on_the_line_withholds_the_class_only(self, suffix):
+        """Deliberately conservative: the rule does not ask why the "@" is there.
+
+        Detection must not notice: same findings, matches and confidences as
+        for the line without the suffix.
+        """
+        url = f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app"
+
+        def first_url(findings):
+            return sorted(
+                (f.rule_id, f.match, f.confidence, f.line_number)
+                for f in findings
+                if f.match in (url, _HOST)
+            )
+
+        plain, with_at = _scan_url(url), _scan_url(url, suffix=suffix)
+        assert first_url(with_at) == first_url(plain)
+        assert len(first_url(plain)) == 2  # the SECRET and its INFRASTRUCTURE sibling
+
+        (plain_host,) = [f for f in _hosts(plain) if f.match == _HOST]
+        (host,) = [f for f in _hosts(with_at) if f.match == _HOST]
+        assert plain_host.metadata == {"scheme": "postgres", "host_class": "internal"}
+        assert host.metadata == {"scheme": "postgres"}
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    def test_at_sign_on_another_line_does_not_matter(self, newline):
+        url = f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:5432/app"
+        text = newline.join(
+            ["OWNER=jan.devries@exampleco.example", f"URL={url}", "CC=ops@exampleco.example", ""]
+        )
+        (host,) = _hosts(_scan_text(text, enabled_detectors=["connection-string"]))
+        assert host.metadata == {"scheme": "postgres", "host_class": "internal"}
+
+    def test_at_sign_in_path_alone_withholds_the_class(self):
+        """A harmless URL that is indistinguishable from the ambiguous shape."""
+        (host,) = _hosts(
+            _scan_url(
+                f"sftp://deploy:Zq8PlainSynthPw3x@{_HOST}/home/svc@exampleco/drop", prefix="URL="
+            )
+        )
+        assert host.match == _HOST
+        assert host.metadata == {"scheme": "sftp"}
+
+    def test_non_numeric_port_keeps_the_finding_and_withholds_the_class(self):
+        # urlparse raises ValueError from .port for a non-numeric port; the
+        # host finding must survive that.
+        (host,) = _hosts(_scan_url(f"postgres://svc_app:Zq8PlainSynthPw3x@{_HOST}:port/app"))
+        assert host.match == _HOST
+        assert host.metadata == {"scheme": "postgres"}
+
+    @pytest.mark.parametrize("password", ["Zq8BrkHeadSynth[BrkTailSynth7x", "Zq8BrkHead]Tail7x"])
+    def test_bracket_in_password_stores_no_fragment(self, password):
+        """An unbalanced bracket makes the URL unparseable: no metadata at all."""
+        text = _metadata_text(_scan_url(f"postgres://svc_app:{password}@{_HOST}:5432/app"))
+        for needle in ("brkhead", "brktail", "svc_app"):
+            assert needle not in text
+
+    @pytest.mark.parametrize(
+        "server",
+        [f"{_HOST},1433", f"{_HOST}:1433", _HOST, f"{_HOST}\\PAYMENTS"],
+        ids=["comma-port", "colon-port", "bare", "named-instance"],
+    )
+    def test_odbc_plain_server_gets_the_class_and_no_source(self, server):
+        conn = f"Server={server};Database=app;User Id=svc_app;Password=Zq8OdbcSynthPw3x;"
+        findings = _scan_text(f'CONN = "{conn}"\n', enabled_detectors=["odbc-connection-string"])
+        (host,) = _hosts(findings)
+        assert set(host.metadata) == {"host_class"}
+        assert "1433" not in _metadata_text(findings)
+
+    @pytest.mark.parametrize(
+        "conn",
+        [
+            f"Data Source=svc_app/Zq8EzHeadSynth@{_HOST}:1521/ORCL;Password=Zq8OdbcSynthPw3x;",
+            f"Server=Zq8EzHeadSynth@{_HOST},1433;Database=app;Password=Zq8OdbcSynthPw3x;",
+        ],
+        ids=["easy-connect", "pw-only"],
+    )
+    def test_odbc_server_value_with_credentials_gets_no_metadata(self, conn):
+        findings = _scan_text(f'CONN = "{conn}"\n', enabled_detectors=["odbc-connection-string"])
+        hosts = _hosts(findings)
+        assert hosts, "the server value is still reported as a host (its match is masked)"
+        for f in hosts:
+            assert f.metadata == {}
+
+
+def _b64url(obj: dict) -> str:
+    import base64
+    import json
+
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+
+class TestJwtHeaderMetadataIsAVocabulary:
+    """The header is decoded from the token: its values are scanned content.
+
+    SPEC: plugins-secrets-regex/jwt-detection
+    """
+
+    @pytest.mark.parametrize(
+        ("header", "alg", "typ"),
+        [
+            ({"alg": "HS256", "typ": "JWT"}, "HS256", "JWT"),
+            ({"alg": "RS256", "typ": "at+jwt"}, "RS256", "at+jwt"),
+            ({"alg": "EdDSA", "typ": "application/dpop+jwt"}, "EdDSA", "application/dpop+jwt"),
+            ({"alg": "none", "typ": "jwt"}, "none", "jwt"),
+        ],
+    )
+    def test_known_names_are_kept_as_written(self, header, alg, typ):
+        (hit,) = [f for f in _scan_text(_jwt(header=_b64url(header))) if f.rule_id == "jwt"]
+        assert hit.metadata["alg"] == alg
+        assert hit.metadata["typ"] == typ
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "Zq8JwtHeaderSynthPw3x",
+            "postgres://svc_app:Zq8JwtHeaderSynthPw3x@db-01.corp.exampleco.internal/app",
+            "HS256 Zq8JwtHeaderSynthPw3x",
+            {"nested": "Zq8JwtHeaderSynthPw3x"},
+            ["Zq8JwtHeaderSynthPw3x"],
+            12345,
+            None,
+        ],
+    )
+    def test_anything_else_is_recorded_as_other(self, value):
+        """A header field is free text; an unrecognised one is not copied."""
+        token = _jwt(header=_b64url({"alg": value, "typ": value}))
+        (hit,) = [f for f in _scan_text(token) if f.rule_id == "jwt"]
+        assert hit.metadata["alg"] == "other"
+        assert hit.metadata["typ"] == "other"
+        assert "jwtheadersynth" not in repr(hit.metadata).lower()
+
+    def test_metadata_holds_no_claim_value(self):
+        payload = {"sub": "jan.devries@exampleco.example", "iss": "Zq8JwtIssuerSynth7x", "exp": 1}
+        token = _jwt(payload=_b64url(payload))
+        (hit,) = [f for f in _scan_text(token) if f.rule_id == "jwt"]
+        assert hit.metadata == {
+            "alg": "HS256",
+            "typ": "JWT",
+            "has_exp": True,
+            "has_sub": True,
+            "has_iss": True,
+            "claim_count": 3,
+        }

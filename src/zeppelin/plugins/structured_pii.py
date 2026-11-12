@@ -226,6 +226,10 @@ class StructuredPiiPlugin:
     name = "structured_pii"
     version = "0.2.1"
     categories: ClassVar[list[Category]] = [Category.PII]
+    # Values printed in reports (see zeppelin.redaction): boolean flags only.
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
+        {"co_occurrence_applied", "pii_dataset"}
+    )
 
     def __init__(self) -> None:
         self._pii_dataset_threshold = 3

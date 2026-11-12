@@ -32,6 +32,7 @@ The four passes run in a fixed, load-bearing order. Lowering before boosting pre
 - WHEN context adjustment runs
 - THEN the finding is lowered to 0.325 by structured lowering
 - AND file-type adjustment does not apply (unrecognized file type)
+
 ### Requirement: original-confidence-preserved
 
 The system SHALL store the plugin-assigned confidence in original_confidence when any pass first modifies confidence.
@@ -66,6 +67,7 @@ When any adjustment changes a finding's confidence, the pre-adjustment (plugin-a
 - GIVEN a single finding with no neighbors and not on an ARN line
 - WHEN context adjustment runs
 - THEN original_confidence is None
+
 ### Requirement: structured-lowering
 
 The system SHALL multiply confidence by the configured lowering factor (default 0.5) when a hardcoded-secret finding's match text appears within an ARN pattern on the same line.
@@ -125,6 +127,7 @@ Reduces confidence for hardcoded-secret findings inside AWS ARN structures where
 
 - true positive: confidence 0.80 x 0.5 = 0.40, which is exactly the LOW trust threshold (reported, not suppressed)
 - known tradeoff: findings starting below 0.80 are lowered below 0.40 and may be suppressed entirely
+
 ### Requirement: env-file-adjustment
 
 The system SHALL treat files named exactly `.env` or matching `.env.*` (e.g., `.env.local`, `.env.production`) as .env files.
@@ -180,6 +183,7 @@ Boosts findings in .env files when the KEY name on the same line matches the fin
 - true negative: PASSPORT_NUMBER does not match PASS (PASSPORT is a single segment)
 - true negative: GHOST_CONFIG does not match HOST (GHOST is a single segment)
 - true negative: FILENAME does not match NAME (FILENAME is a single segment)
+
 ### Requirement: csv-column-adjustment
 
 The system SHALL parse the first row as headers using dialect detection, normalizing headers (lowercase, strip whitespace, spaces to underscores).
@@ -259,6 +263,7 @@ Adjusts confidence for findings in CSV files based on column header classificati
 - true positive: BSN at 0.95 lowered to 0.57 (LOW trust) -- reported for review, not blocking pipeline
 - true positive: CPR date-only at 0.75 lowered to 0.45 (LOW trust) -- stays above suppression threshold
 - known tradeoff: findings starting below ~0.67 in business columns may be suppressed after lowering
+
 ### Requirement: json-yaml-adjustment
 
 The system SHALL detect JSON files by .json extension and YAML files by .yaml or .yml extension.
@@ -275,7 +280,7 @@ The system SHALL NOT boost findings whose category does not match the key's cate
 
 The system SHALL NOT apply lowering in JSON/YAML (unlike CSV).
 
-The system SHALL record metadata: file_type_adjustment=True, file_type="json" or "yaml", file_type_context with the key name.
+The system SHALL record metadata: file_type_adjustment=True, file_type="json" or "yaml", file_type_context with the key name, or the generic label "key_match" when the key is not printable as a name (see `recorded-names`).
 
 Boosts findings in JSON and YAML files when the line-level key name matches the finding's category.
 
@@ -301,6 +306,7 @@ Boosts findings in JSON and YAML files when the line-level key name matches the 
 
 - true positive: `"password": "mySecret123"` -- "password" is the key
 - true negative: `"description": "Set password: abc123"` -- "password" appears in a value after a colon, not as the key
+
 ### Requirement: ini-properties-adjustment
 
 The system SHALL detect INI files by extensions .ini, .properties, .cfg, .conf, and by filenames .my.cnf and .pypirc.
@@ -338,6 +344,7 @@ Boosts findings in INI, properties, and config files based on key-name classific
 - true positive: `Pwd = value` matches PWD keyword (ODBC convention)
 - true negative: comments (`# password = old`), section headers (`[database]`), and blank lines are skipped
 - true negative: garbage/binary content does not crash the parser
+
 ### Requirement: credential-file-adjustment
 
 The system SHALL recognize exact filenames: credentials, .credentials, .htpasswd, .netrc, _netrc, .pgpass.
@@ -373,6 +380,7 @@ Blanket boost for findings in files whose filename alone is sufficient evidence 
 - true positive: `credentials`, `.credentials`, `.htpasswd`, `.netrc`, `_netrc`, `.pgpass`
 - true negative: `credentials.bak` (not exact match)
 - true negative: `my_credentials` (prefix, not exact match)
+
 ### Requirement: co-occurrence-boosting
 
 The system SHALL boost by +0.08 for same-line co-occurrence (distance 0).
@@ -460,6 +468,7 @@ Increases confidence when findings with different (category, rule_id) pairs appe
 - GIVEN a PII email finding and a SECRET hardcoded-secret finding on the same line
 - WHEN co-occurrence boosting runs
 - THEN both are boosted (different (category, rule_id) pairs)
+
 ### Requirement: test-context-flagging
 
 The system SHALL set metadata test_context=True for findings in recognized test directories or test files.
@@ -517,6 +526,7 @@ Sets metadata to identify findings in test files. This is purely informational a
 #### Known tradeoff: real PII in test files still flagged
 
 Test context flagging does not suppress findings. Real PII in test files is still reported at its full confidence. The allow-list is the mechanism for handling known test data -- test_context is informational only.
+
 ### Requirement: configuration
 
 The system SHALL provide configurable boost amounts for each co-occurrence distance tier (default: 0.08, 0.06, 0.04).
@@ -546,6 +556,7 @@ All pass behaviors are configurable with sensible defaults. Configuration is pro
 - AND a finding at confidence 0.84 with a same-line neighbor
 - WHEN co-occurrence boosting runs
 - THEN confidence is capped at 0.85
+
 ### Requirement: pipeline-safety
 
 The system SHALL return the same list object it was given (in-place modification for pipeline chaining).
@@ -577,3 +588,38 @@ The adjustment pass never crashes the pipeline, even on malformed input.
 - GIVEN 500 findings alternating between two rule_ids on consecutive lines
 - WHEN context adjustment runs
 - THEN all findings are processed without error
+
+### Requirement: recorded-names
+
+`file_type_context` and `lowering_reason` name the key, column or file that triggered an adjustment. They are printed in reports and in `--verbose` logs, so they SHALL hold a *name*, never content.
+
+#### Rule: key names
+
+A key name (`.env`, INI/properties, JSON, YAML) SHALL be recorded as written only when it is at most 64 characters long and contains none of the characters that structure a URL, a path, a key-value pair or a quoted string: `:` `/` `@` `=` `?` `&` `;` `|` `\` `"` `'` `<` `>` or a control character. Otherwise the adjustment SHALL still be applied, and `file_type_context` SHALL be the generic label for the file type (`env_key_match`, `ini_key_match`, `key_match`) — in the metadata and in the log line alike. Key classification looks for a keyword within the key, so the rest of a classified key is free text; a JSON key that is itself a connection URL is the case this rule exists for.
+
+#### Rule: column and file names
+
+A CSV column name needs no such rule: a column is classified only when its normalised header equals a registry keyword, so the name of a classified column is one of a fixed vocabulary. A credential file name is the finding's own file name.
+
+#### Known tradeoff: identifier-like key names
+
+A key name that is an ordinary identifier is recorded as written even if a secret-like string is part of it (`db_password_<token>`): names are locations, like file paths, and are not masked.
+
+#### Scenario: ordinary key name is recorded
+
+- GIVEN a SECRET finding on the `.env` line "DATABASE_URL=..."
+- WHEN context adjustment runs
+- THEN `file_type_context` is "key=DATABASE_URL"
+
+#### Scenario: JSON key that is a credentialed URL is not recorded
+
+- GIVEN a SECRET finding on a JSON line whose key is "postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal/db_password"
+- WHEN context adjustment runs
+- THEN the JSON boost is applied and `file_type_context` is "key_match"
+- AND "Zq8SyntheticPw3x" occurs neither in the finding's metadata nor in the log
+
+#### Scenario: free text in a CSV header position never becomes a column name
+
+- GIVEN a CSV file whose first row is "order_id jan.devries@exampleco.example,amount" and a PII finding in its first column
+- WHEN context adjustment runs
+- THEN no `file_type_context` and no `lowering_reason` is recorded for that finding

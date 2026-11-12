@@ -1,0 +1,93 @@
+From: "Annelies Bakker-de Groot" <a.bakker-degroot@sampledatasettest-exampleco.nl>
+To: "Matthijs Hoekstra" <m.hoekstra@sampledatasettest-exampleco.nl>
+CC: "Pieter van der Berg" <p.vanderberg@sampledatasettest-exampleco.nl>
+Subject: [INTERN] Nieuwe medewerker onboarding - Priya Patel
+Date: Wed, 15 Jan 2026 09:15:00 +0100
+Message-ID: <CABcDeFgHiJkLmNoPqRsTu@mail.sampledatasettest-exampleco.nl>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="===============5678901234=="
+X-Mailer: Microsoft Outlook 16.0
+X-Company-HR-Reference: HR-2026-0047
+
+--===============5678901234==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+Hoi Matthijs,
+
+Hierbij de persoonsgegevens voor de onboarding van onze nieuwe collega.
+Kun je het account en de toegangen vóór 28 februari inrichten?
+
+Naam:            Priya Patel
+BSN:             999994396
+Geboortedatum:   05-10-1992
+Woonadres:       Voorbeeldpad 1105, 1081 SA Amsterdam
+E-mail werk:     p.patel@sampledatasettest-exampleco.nl
+E-mail privé:    priya.patel@sampledatasettest-acmemail.com
+Telefoon mobiel: +31689012347
+
+Salarisgegevens (vertrouwelijk):
+  IBAN:          NL95RABO0056789012
+  BIC:           RABONL2U
+  Bruto:         EUR 4.800,00 per maand
+  Schaal:        6, trede 3
+
+Dienstverband:
+  Startdatum:    1 maart 2026
+  Afdeling:      Engineering (kostenplaats KP-ENG-001)
+  Functie:       Software Engineer
+  Manager:       Rajesh Kumar Sharma <r.sharma@sampledatasettest-exampleco.nl>
+
+Toegangen benodigd:
+  - GitHub organisatie (team: engineering)
+  - AWS IAM (readonly op eu-west-1)
+  - Confluence / Jira
+  - VPN certificaat
+
+Met vriendelijke groet,
+
+Annelies Bakker-de Groot
+HR Manager | Exampleco Nederland BV
+T: +31636756789
+E: a.bakker-degroot@sampledatasettest-exampleco.nl
+
+--===============5678901234==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+<html>
+<head><meta charset="utf-8"></head>
+<body style="font-family: Arial, sans-serif; font-size: 14px;">
+<p>Hoi Matthijs,</p>
+<p>Hierbij de persoonsgegevens voor de onboarding van onze nieuwe collega.
+Kun je het account en de toegangen vóór 28 februari inrichten?</p>
+
+<table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;">
+  <tr><th colspan="2" style="background:#f0f0f0;">Persoonsgegevens</th></tr>
+  <tr><td><b>Naam</b></td><td>Priya Patel</td></tr>
+  <tr><td><b>BSN</b></td><td>999994396</td></tr>
+  <tr><td><b>Geboortedatum</b></td><td>05-10-1992</td></tr>
+  <tr><td><b>Woonadres</b></td><td>Voorbeeldpad 1105, 1081 SA Amsterdam</td></tr>
+  <tr><td><b>E-mail werk</b></td><td>p.patel@sampledatasettest-exampleco.nl</td></tr>
+  <tr><td><b>E-mail privé</b></td><td>priya.patel@sampledatasettest-acmemail.com</td></tr>
+  <tr><td><b>Telefoon</b></td><td>+31689012347</td></tr>
+  <tr><th colspan="2" style="background:#f0f0f0;">Salarisgegevens (vertrouwelijk)</th></tr>
+  <tr><td><b>IBAN</b></td><td>NL95RABO0056789012</td></tr>
+  <tr><td><b>BIC</b></td><td>RABONL2U</td></tr>
+  <tr><td><b>Bruto maandsalaris</b></td><td>EUR 4.800,00</td></tr>
+  <tr><th colspan="2" style="background:#f0f0f0;">Dienstverband</th></tr>
+  <tr><td><b>Startdatum</b></td><td>1 maart 2026</td></tr>
+  <tr><td><b>Afdeling</b></td><td>Engineering (KP-ENG-001)</td></tr>
+  <tr><td><b>Manager</b></td><td>Rajesh Kumar Sharma &lt;r.sharma@sampledatasettest-exampleco.nl&gt;</td></tr>
+</table>
+
+<br>
+<p>Met vriendelijke groet,<br><br>
+<b>Annelies Bakker-de Groot</b><br>
+HR Manager | Exampleco Nederland BV<br>
+T: +31636756789 | E: <a href="mailto:a.bakker-degroot@sampledatasettest-exampleco.nl">a.bakker-degroot@sampledatasettest-exampleco.nl</a>
+</p>
+</body>
+</html>
+
+--===============5678901234==--

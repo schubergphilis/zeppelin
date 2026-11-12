@@ -37,6 +37,7 @@ from zeppelin.plugins.base import (
     ScannerPlugin,
     registry,
 )
+from zeppelin.redaction import discard_reserved
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +277,11 @@ class Scanner:
             findings, timings, plugin_errors = self._run_plugins(
                 plugins, context, cache, _progress
             )
+        # Metadata keys the pipeline writes are reserved: whatever a plugin
+        # stored under them (fresh or replayed from the cache) is dropped here,
+        # before context adjustment writes them, so a value printed under one
+        # of those names always comes from the pipeline.
+        discard_reserved(findings)
 
         # Evict entries for files that no longer exist (skip when an explicit
         # file set was supplied — single-file or diff mode — because the list is
