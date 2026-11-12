@@ -34,6 +34,14 @@ After a save, loading the configuration again with the same org layer SHALL give
 - **THEN** both keys are still in the file after the first save
 - **AND** the second save leaves the file byte-for-byte unchanged
 
+#### Scenario: a hand-ordered file keeps its order
+
+- **GIVEN** a repository `.zeppelin.toml` whose top-level keys, tables, plugin tables and keys inside tables are not in sorted order, in the layout the TOML writer produces
+- **WHEN** the user saves without changes
+- **THEN** the file is byte-for-byte unchanged
+- **WHEN** the user then adds a threshold, a plugin option and a plugin table and saves
+- **THEN** the existing tables and keys keep their order and the new ones follow them
+
 ### Requirement: settings-save-keeps-untouched-overrides
 
 For an overriding value (global scalar, threshold, context-adjustment field, `plugins.enabled`, plugin option), a key the repository file sets and that the screen still holds unchanged SHALL be kept, whatever it equals (the inherited value or the built-in default): an explicit repository value can be the only thing keeping an org value out. Otherwise the value SHALL be written when it differs from the inherited value.
@@ -137,3 +145,37 @@ The new file content SHALL be fully serialised before the repository file is tou
 - **GIVEN** the repository `.zeppelin.toml` is read-only
 - **WHEN** the user saves
 - **THEN** an error is shown and the file is unchanged
+
+### Requirement: settings-save-reports-dropped-values
+
+When a save removes an overriding key the repository file set, it SHALL name each removed key and say its value is now inherited. If the session loaded no org layer, it SHALL also say that an org configuration used elsewhere may set a different value, without stating one. An added list entry not written because an inherited layer provides it SHALL be named. All details of one save SHALL be in one notification.
+
+#### Scenario: reset to the default in a session without the org layer
+
+- **GIVEN** the org layer used in CI sets `thresholds.low = 0.5` and the repository file sets `thresholds.low = 0.3`
+- **WHEN** the user, in a session started without `--org-config`, sets `thresholds.low` to the built-in default `0.4` and saves
+- **THEN** the repository file no longer sets `thresholds.low`
+- **AND** the save notification names `thresholds.low`, says it is now inherited, and says that an org configuration used elsewhere (for example in CI) may set a different value
+- **AND** loading the configuration with the org layer gives `thresholds.low = 0.5`
+
+#### Scenario: reset to the org value in a session with the org layer
+
+- **GIVEN** the org layer sets `thresholds.low = 0.5`, the repository file sets `0.3`, and the session was started with `--org-config`
+- **WHEN** the user sets `thresholds.low` to `0.5` and saves
+- **THEN** the key is removed and the save notification names it as now inherited from the org configuration loaded in this session or the built-in defaults
+
+#### Scenario: a save that removes nothing reports nothing extra
+
+- **WHEN** the user saves without changes, or changes a value that the repository file keeps
+- **THEN** the only notification is "Saved to .zeppelin.toml"
+
+#### Scenario: adding an entry the org layer already provides
+
+- **GIVEN** the org layer sets `exclude_paths = ["org-vendor/**"]`
+- **WHEN** the user adds `org-vendor/**` to the exclude paths and saves
+- **THEN** the repository file does not gain the entry, and the save notification names `exclude_paths: org-vendor/**` as already inherited and still applied
+
+#### Scenario: several details in one save
+
+- **WHEN** one save removes a key, does not write an inherited entry the user added, and keeps an inherited entry the user deleted
+- **THEN** a single notification lists all three, each on its own line, with entries shown literally

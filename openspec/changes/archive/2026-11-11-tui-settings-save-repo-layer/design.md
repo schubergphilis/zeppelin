@@ -141,6 +141,9 @@ reduces to the existing "reset to default removes the key" behaviour.
 The flip side: overriding an org value **with** the built-in default is written
 explicitly, because leaving it out would bring the org value back.
 
+"Inherited" means what this session loaded. Decision 7 covers what the user is
+told when a save removes a key on that basis.
+
 ### Decision 4: "all detectors" is written as a list, and a full list counts as "all"
 
 A detectors option uses `None` for "all detectors", and TOML has no null. When
@@ -220,6 +223,67 @@ the temporary file cannot be created. Before this change it was written in
 place. The file is unchanged and the user gets a clear error, so this was
 accepted rather than adding an in-place fallback that would reintroduce partial
 writes.
+
+### Decision 7: say what a save removes or does not write
+
+Decision 3 compares against what **this session** loaded. Without
+`--org-config` that is only the built-in defaults. So a developer who sets
+`[thresholds] low` back to the default in a local session removes the key, and
+in CI, where the org layer is loaded, the org's value applies instead. Nothing
+told them. For a threshold that decides what is suppressed, that must be
+visible.
+
+Two options were considered:
+
+- **A. Keep the rule and report it.** On save, name each explicit repository
+  key the save removes and say that its value is now inherited. When the
+  session has no org layer, also say that an org configuration used elsewhere
+  (for example in CI) may set a different value. The screen does not state that
+  value, because it did not load it.
+- **B. Keep the key when the session has no org layer.** A reset to the default
+  without `--org-config` would write the default explicitly.
+
+**Chosen: A.** B makes the file depend on how the session was started: the same
+keystrokes remove the key with `--org-config` and pin it without. A pinned
+default also stops later org changes from reaching the repository, which is
+what this change exists to prevent, and the user would not be told about that
+either. A keeps one rule, keeps org changes flowing, and puts the consequence
+in front of the user at the moment they can still undo it. It applies to every
+overriding key the screen manages: global scalars, thresholds,
+context-adjustment fields, `plugins.enabled` and plugin options. The behaviour
+is pinned by a key-driven test that saves without the org layer and reloads
+with it.
+
+A save also does not write an added list entry that an inherited layer already
+provides (Decision 1), and used to drop it silently. The save now names such
+entries as already inherited and still applied. An entry counts as added when
+the list holds it more often than when the screen was opened or last saved; for
+`presidio_pii.technical_terms`, whose editor returns the repository's entries
+only, any inherited entry in an edited list counts.
+
+**One notification per save.** Textual stacks toasts and scrolls the stack to
+the newest, so on an 80x24 terminal five separate toasts (the "Saved" message,
+removed keys, entries not written, inherited entries that still apply,
+shorthand hints) pushed the first two out of view. All details of one save now
+share the "Saved to .zeppelin.toml" notification, one line per kind, shown for
+15 seconds instead of 5. It is a warning when the save removed a key or left a
+deleted entry in effect. Markup is off, because the lines carry user values: an
+entry such as `org-vendor/[a]**` was rendered as markup and lost its brackets.
+
+### Decision 8: keep the order of the file
+
+The screen used to rebuild the file in its own order: managed top-level keys
+in a fixed order, unmanaged tables before managed ones, plugin tables sorted by
+name, plugin keys in schema order, and `plugins.enabled` sorted. A save with no
+changes therefore reordered a hand-written file, and even a file the screen had
+written before when its keys were sorted.
+
+The document is now reordered to follow the existing file at every table level:
+keys the file already has keep their place, new keys follow in the screen's
+order. An unchanged `plugins.enabled` set keeps the file's list. The file is
+still rewritten by a TOML writer, so comments, blank lines and inline layout
+are not kept; that limitation is unchanged. A file already in the writer's
+layout survives a save with no changes byte for byte, whatever its order.
 
 ## Out of scope
 

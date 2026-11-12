@@ -345,7 +345,7 @@ Changes are accumulated in memory. Pressing `s` writes them to `.zeppelin.toml`.
 
 - **Discoverability**: the user can explore settings without fear of accidental changes. Escape discards.
 - **Atomicity**: the TOML file is written once, not after every keystroke.
-- **Feedback**: on save, display a notification ("Saved to .zeppelin.toml") and on discard (Escape from settings with unsaved changes), prompt "Discard unsaved changes? y/n".
+- **Feedback**: on save, display a notification ("Saved to .zeppelin.toml") and on discard (Escape from settings with unsaved changes), prompt "Discard unsaved changes? y/n". When the save removed a key, did not write an entry, or left a deleted entry in effect, those details are added to the same notification, one line each (section 4.6).
 
 ### 4.2 Dirty tracking
 
@@ -366,7 +366,9 @@ Writing strategy:
 2. Compute the repository-layer values of the in-memory config (section 4.5) and merge them into the parsed dict. Keys the screen does not manage (`[tui]`, the top-level `false_positive_hints` shorthand, unknown keys) are kept as they are.
 3. Serialise the full dict with `tomli-w` first, then write it to a temporary file next to the real file and rename it over that file. A value that cannot be serialised fails the save before the file is touched, and no failure leaves a partial file. A symlinked `.zeppelin.toml` is resolved first, so the link is kept and its target updated. An existing file that is not writable is refused with "Permission denied" instead of being replaced. A file with more than one hard link is written in place (after serialising), so every name sees the new content; the atomic rename would silently detach this name from the others.
 
-This means a round-trip through the TOML parser. Comments in the original file are lost. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
+The document follows the order of the existing file at every table level: top-level keys, tables, plugin tables and the keys inside them keep their place, and new ones follow. An unchanged `plugins.enabled` list is written as the file has it. A file already in the `tomli-w` layout therefore survives a save with no changes byte for byte, whatever its order.
+
+This means a round-trip through the TOML parser. Comments, blank lines and inline layout in the original file are lost. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
 
 ### 4.4 File creation
 
@@ -392,7 +394,17 @@ When the user changes a value back to its inherited value, it is removed from th
 
 Saving is idempotent: reloading with the same org layer gives the same effective configuration, and saving again without changes leaves the file byte-for-byte unchanged.
 
-### 4.6 Command-line overrides are never saved
+### 4.6 What the save reports
+
+"Inherited" is what this session loaded. Without `--org-config` that is only the built-in defaults, so a value set back to the default removes the key even if the org configuration used in CI sets something else. The rule stays (it keeps later org changes flowing), and the save says what it did. The "Saved to .zeppelin.toml" notification gets one extra line per kind:
+
+- **Removed keys**: `Removed from .zeppelin.toml: thresholds.low. They now use the inherited value.` Without an org layer it adds: `This session loaded no org configuration, so here that is the built-in default; an org configuration used elsewhere (for example in CI) may set a different value.` With one: `..., from the org configuration loaded in this session or the built-in defaults.` This covers every overriding key the screen manages: global scalars, thresholds, context-adjustment fields, `plugins.enabled`, plugin options. The screen never states an org value it did not load.
+- **Entries not written**: `Not added to .zeppelin.toml, already inherited and still applied: exclude_paths: org-vendor/**`, for an entry the user added to an additive list that an inherited layer already provides (it counts as added when the list holds it more often than at load or last save; for the technical-terms editor, which returns the repository's entries only, any inherited entry in an edited list).
+- **Inherited entries the user deleted** and **shorthand hints**: the warnings from section 4.5.
+
+All lines share one notification because Textual stacks toasts and scrolls to the newest: on an 80x24 terminal, separate toasts pushed the first ones out of view. The notification is a warning when it reports a removed key or a deleted entry that still applies, stays 15 seconds instead of 5 when it has details, and is shown without markup so entries such as `[a]` appear literally. A save that removes and drops nothing shows only "Saved to .zeppelin.toml".
+
+### 4.7 Command-line overrides are never saved
 
 `--enable-plugin` / `--disable-plugin` on `zeppelin interactive` / `zeppelin ui` are the command-line layer, above the repository file. They are the only options of those commands that change configuration (`PATH` selects the repository layer, `--org-config` adds the org layer, which section 4.5 already keeps out of the file). The CLI wraps them in a `CommandLineOverrides` object (`zeppelin.config`) and hands it to `ZeppelinApp` instead of applying it to the loaded configuration. The app keeps two configurations:
 
@@ -409,7 +421,7 @@ Editing the plugin selection while a flag is in effect: the save writes the user
 
 ## 5. In-memory Config Model
 
-The settings screen operates on a copy of the file-derived `ZeppelinConfig` loaded at startup (`app.file_config`, without command-line overrides; see section 4.6). Changes update this copy in memory. On save, its repository-layer values are serialized to TOML and it replaces `app.file_config`, from which the app re-derives the effective `app.config` with the command-line overrides applied.
+The settings screen operates on a copy of the file-derived `ZeppelinConfig` loaded at startup (`app.file_config`, without command-line overrides; see section 4.7). Changes update this copy in memory. On save, its repository-layer values are serialized to TOML and it replaces `app.file_config`, from which the app re-derives the effective `app.config` with the command-line overrides applied.
 
 This means if the user saves settings and then re-scans (without restarting), the new settings take effect immediately. The effective config instance is shared across screens.
 
