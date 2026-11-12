@@ -12,6 +12,7 @@ from textual.containers import Container, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
+from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
 from zeppelin.models import AllowSource, Category, Finding
 
 # -- Helpers -------------------------------------------------------------------
@@ -188,58 +189,16 @@ def append_allow_entry(
     reason: str,
     path: str | None = None,
 ) -> None:
-    """Append an [[allow]] entry to a .zeppelin-allow file.
+    """Append one [[allow]] entry for the allow-list dialog.
 
-    Creates the file if it doesn't exist. Ensures proper TOML formatting
-    with a blank line before [[allow]] when the file already has content.
-
-    When *path* is provided and non-empty, a ``path = "..."`` line is
-    included to scope the entry to a directory (trailing ``/``) or
-    exact file.
+    Validates the dialog input (reasons must be ASCII), then delegates the
+    write to :func:`zeppelin.allow_entries.append_allow_entries`, the writer
+    shared with ``zeppelin baseline``. When *path* is non-empty the entry is
+    scoped to that directory (trailing ``/``) or exact file.
     """
     if not reason.isascii():
         raise ValueError("Reason must contain only ASCII characters")
-
-    allow_file.parent.mkdir(parents=True, exist_ok=True)
-
-    entry_lines = [
-        "[[allow]]",
-        f'rule_id = "{rule_id}"',
-        f'match = "{_escape_toml_string(match)}"',
-        f'reason = "{_escape_toml_string(reason)}"',
-    ]
-    if path:
-        entry_lines.append(f'path = "{_escape_toml_string(path)}"')
-    entry_text = "\n".join(entry_lines) + "\n"
-
-    if allow_file.exists():
-        existing = allow_file.read_text(encoding="utf-8", errors="replace")
-        # Ensure a blank line before the new entry if file has content
-        if existing and not existing.endswith("\n\n"):
-            prefix = "\n" if existing.endswith("\n") else "\n\n"
-            entry_text = prefix + entry_text
-        with open(allow_file, "a", encoding="utf-8") as f:
-            f.write(entry_text)
-    else:
-        allow_file.write_text(entry_text, encoding="utf-8")
-
-
-def _escape_toml_string(value: str) -> str:
-    """Escape special characters for a TOML basic string.
-
-    TOML basic strings (delimited by ``"..."``) cannot contain literal
-    newlines, carriage returns, or tabs — these must be represented as
-    escape sequences (``\\n``, ``\\r``, ``\\t``).  Backslashes and
-    double-quotes are escaped first so that the escape sequences
-    themselves are not double-escaped.
-    """
-    return (
-        value.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-        .replace("\t", "\\t")
-    )
+    append_allow_entries(allow_file, [NewAllowEntry(rule_id, match, reason, path)])
 
 
 # -- Finding Inspector ---------------------------------------------------------

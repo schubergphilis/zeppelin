@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from zeppelin.allowlist import ALLOW_NOT_AN_ARRAY, entry_covers
+from zeppelin.allowlist import ALLOW_NOT_AN_ARRAY, entry_covers, entry_validity_error
 from zeppelin.models import Finding
 from zeppelin.pathutil import excludes_whole_tree
 
@@ -227,27 +227,156 @@ def redact_match(match: str, visible_chars: int = 4) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _escape_toml_string(value: str) -> str:
-    """Escape special characters for a TOML basic string.
+def _build_toml_escapes() -> dict[int, str]:
+    # TOML 1.0 basic strings: "Any Unicode character may be used except those
+    # that must be escaped: quotation mark, backslash, and the control
+    # characters other than tab (U+0000 to U+0008, U+000A to U+001F, U+007F)."
+    # Tab is legal unescaped; it is escaped anyway so it stays visible in a
+    # review diff. U+0085, U+2028 and U+2029 are legal too, but editors and
+    # Python's str.splitlines() treat them as line breaks, so a raw one would
+    # split an entry in two for any line-oriented tool; they are escaped.
+    # Everything else (including non-BMP characters) is written as-is.
+    table = {c: f"\\u{c:04X}" for c in [*range(0x20), 0x7F]}
+    table |= {ord("\t"): "\\t", ord("\n"): "\\n", ord("\r"): "\\r"}
+    table |= {c: f"\\u{c:04X}" for c in (0x85, 0x2028, 0x2029)}
+    table |= {ord('"'): '\\"', ord("\\"): "\\\\"}
+    return table
 
-    TOML basic strings (delimited by ``"..."``) cannot contain literal
-    newlines, carriage returns, or tabs — these must be represented as
-    escape sequences (``\\n``, ``\\r``, ``\\t``).  Backslashes and
-    double-quotes are escaped first so that the escape sequences
-    themselves are not double-escaped.
+
+_TOML_ESCAPES = _build_toml_escapes()
+
+
+def escape_toml_string(value: str) -> str:
+    """Return *value* as a quoted, single-line TOML basic string.
+
+    The result round-trips: ``tomllib.loads(f"v = {escape_toml_string(s)}")``
+    yields *s* for every string *s* that is valid Unicode. This is the only
+    TOML string encoder for ``.zeppelin-allow`` files — a value it cannot
+    represent would make the whole file unparseable, so that no entry in it
+    applies.
     """
-    return (
-        value.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-        .replace("\t", "\\t")
-    )
+    return '"' + value.translate(_TOML_ESCAPES) + '"'
+
+
+# ---------------------------------------------------------------------------
+# Appending
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class NewAllowEntry:
+    """An ``[[allow]]`` entry to be appended to a ``.zeppelin-allow`` file."""
+
+    rule_id: str
+    match: str
+    reason: str
+    path: str | None = None  # scope path; omitted from the file when empty
+
+
+def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
+    lines = [
+        "[[allow]]",
+        f"rule_id = {escape_toml_string(entry.rule_id)}",
+        f"match = {escape_toml_string(entry.match)}",
+        f"reason = {escape_toml_string(entry.reason)}",
+    ]
+    if entry.path:
+        lines.append(f"path = {escape_toml_string(entry.path)}")
+    return newline.join(lines) + newline
+
+
+def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> None:
+    """Append ``[[allow]]`` entries to *allow_file*, creating it if absent.
+
+    The single writer for new allow entries, shared by ``zeppelin baseline``
+    and the TUI allow-list dialog. Every field goes through
+    :func:`escape_toml_string`, so any value — multi-line PEM blocks, file
+    names with control characters, quotes — reads back unchanged.
+
+    Existing content is never rewritten: entries are appended after a blank
+    line, using the file's line ending (CRLF if it already uses CRLF). The
+    whole addition is encoded before the file is opened, so a value that
+    cannot be encoded raises without leaving a partial entry behind.
+    """
+    entries = list(entries)
+    if not entries:
+        return
+
+    existing = allow_file.read_bytes() if allow_file.is_file() else b""
+    newline = "\r\n" if b"\r\n" in existing else "\n"
+    if not existing or existing.endswith((b"\n\n", b"\r\n\r\n")):
+        prefix = ""
+    elif existing.endswith(b"\n"):
+        prefix = newline
+    else:
+        prefix = newline * 2
+
+    text = prefix + newline.join(_format_new_entry(e, newline) for e in entries)
+    data = text.encode("utf-8")
+
+    allow_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(allow_file, "ab") as f:
+        f.write(data)
+
+
+def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
+    """Return the ``(rule_id, match)`` pairs already present in *allow_file*.
+
+    Used to avoid appending an entry that is already there. Only entries the
+    scanner would apply are returned (see :func:`entry_validity_error`); a
+    malformed entry does not make a finding "already covered". A missing file
+    yields an empty set; an unreadable or unparseable one is logged and also
+    yields an empty set, so the caller appends rather than fails.
+    """
+    if not allow_file.is_file():
+        return set()
+    try:
+        with open(allow_file, "rb") as f:
+            data = tomllib.load(f)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError):
+        logger.warning(
+            "Could not parse %s — existing entries will not be de-duplicated", allow_file
+        )
+        return set()
+    allow_list = data.get("allow", [])
+    if not isinstance(allow_list, list):
+        logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
+        return set()
+    keys: set[tuple[str, str]] = set()
+    for e in allow_list:
+        # Count only entries the scanner would honour for this exact value:
+        # structurally valid (see entry_validity_error) with a string rule_id
+        # and match. A hand-written ``match = 123`` never covers a finding, so
+        # treating it as covered would leave the finding unbaselined.
+        if entry_validity_error(e) is not None:
+            continue
+        rule_id, match = e.get("rule_id", ""), e.get("match", "")
+        if isinstance(rule_id, str) and isinstance(match, str):
+            keys.add((rule_id, match))
+    return keys
 
 
 # ---------------------------------------------------------------------------
 # Line-level TOML surgery helpers
 # ---------------------------------------------------------------------------
+
+
+_TOML_LINE = re.compile(r"[^\n]*\n|[^\n]+\Z")
+
+
+def _toml_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Split *text* into lines the way TOML defines them: at LF (or CRLF) only.
+
+    ``str.splitlines()`` also breaks at U+000B, U+000C, U+001C-U+001E, U+0085,
+    U+2028 and U+2029. A value holding one of those raw would then straddle
+    two "lines", shifting every block index after it, so surgery would edit
+    or delete the wrong entry.
+    """
+    lines = _TOML_LINE.findall(text)
+    if keepends:
+        return lines
+    return [line.removesuffix("\n").removesuffix("\r") for line in lines]
+
 
 _ALLOW_HEADER = re.compile(r"^\s*\[\[allow\]\]\s*$")
 _REASON_LINE = re.compile(r'^(\s*reason\s*=\s*)".*"(.*)$')
@@ -411,7 +540,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
     replaces its ``reason = "..."`` line. If no reason line exists, one
     is inserted after the last known key in the block.
     """
-    lines = entry.source_file.read_text().splitlines(keepends=True)
+    lines = _toml_lines(entry.source_file.read_text(), keepends=True)
 
     bounds = _find_block_bounds(
         [ln.rstrip("\n\r") for ln in lines],
@@ -422,7 +551,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
         return
 
     start, end = bounds
-    escaped = _escape_toml_string(new_reason)
+    escaped = escape_toml_string(new_reason)
     replaced = False
 
     for i in range(start, end):
@@ -431,7 +560,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
         if m:
             # Preserve the original line ending
             ending = lines[i][len(stripped) :]
-            lines[i] = f'{m.group(1)}"{escaped}"{m.group(2)}{ending}'
+            lines[i] = f"{m.group(1)}{escaped}{m.group(2)}{ending}"
             replaced = True
             break
 
@@ -450,7 +579,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
             existing = lines[start]
             if existing.endswith("\r\n"):
                 ending = "\r\n"
-        lines.insert(insert_at, f'reason = "{escaped}"{ending}')
+        lines.insert(insert_at, f"reason = {escaped}{ending}")
 
     entry.source_file.write_text("".join(lines))
     entry.reason = new_reason
@@ -463,7 +592,7 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
 
 def _file_has_allow_entries(text: str) -> bool:
     """Return True if the text contains at least one ``[[allow]]`` header."""
-    return any(_ALLOW_HEADER.match(line) for line in text.splitlines())
+    return any(_ALLOW_HEADER.match(line) for line in _toml_lines(text))
 
 
 def remove_entry(entry: AllowEntry) -> bool:
@@ -473,7 +602,7 @@ def remove_entry(entry: AllowEntry) -> bool:
     (or had no remaining ``[[allow]]`` entries).
     """
     text = entry.source_file.read_text()
-    lines = text.splitlines(keepends=True)
+    lines = _toml_lines(text, keepends=True)
     plain_lines = [line.rstrip("\n\r") for line in lines]
 
     ranges = _removal_ranges(plain_lines, [entry.index_in_file])
@@ -503,7 +632,7 @@ def remove_entries_bulk(entries: list[AllowEntry]) -> list[Path]:
         if not source_file.exists():
             continue
 
-        lines = source_file.read_text().splitlines(keepends=True)
+        lines = _toml_lines(source_file.read_text(), keepends=True)
         plain_lines = [line.rstrip("\n\r") for line in lines]
         ranges = _removal_ranges(plain_lines, [e.index_in_file for e in file_entries])
 
@@ -650,7 +779,7 @@ def _apply_to_file(path: Path, entries: tuple[AllowEntry, ...]) -> FileOutcome:
         return FileOutcome(path, ApplyOutcome.SKIPPED, entries, mismatch)
 
     retained = _retained_raw_entries(text, entries)
-    lines = text.splitlines(keepends=True)
+    lines = _toml_lines(text, keepends=True)
     plain_lines = [line.rstrip("\n\r") for line in lines]
     ranges = _removal_ranges(plain_lines, [entry.index_in_file for entry in entries])
     remaining = _delete_ranges(lines, ranges)
@@ -733,7 +862,7 @@ def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None
 
     # Line surgery cuts [[allow]] blocks, so any other spelling of the array
     # would leave the entries in place while the write reported success.
-    headers = sum(1 for line in text.splitlines() if _ALLOW_HEADER.match(line))
+    headers = sum(1 for line in _toml_lines(text) if _ALLOW_HEADER.match(line))
     if headers != len(raw_entries):
         return "no longer writes its entries as [[allow]] blocks"
 

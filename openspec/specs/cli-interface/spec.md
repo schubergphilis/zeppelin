@@ -328,7 +328,7 @@ The `--min-confidence` option SHALL filter findings to only baseline those at or
 
 The baseline command SHALL skip findings already covered by existing entries in `.zeppelin-allow`.
 
-The baseline command SHALL produce valid TOML in `.zeppelin-allow`.
+The baseline command SHALL produce valid TOML in `.zeppelin-allow`. Each written entry SHALL round-trip: `rule_id`, `match` and `reason` read back exactly as written for any value, including multi-line matches and values containing control characters (see `pipeline-allow-list` file-writing). Entries written by baseline carry no `path`, so they apply repository-wide.
 
 #### Scenario: reason is required
 
@@ -383,6 +383,20 @@ The baseline command SHALL produce valid TOML in `.zeppelin-allow`.
 - GIVEN a reason containing quotes and backslashes
 - WHEN the user runs `zeppelin baseline --reason <that reason>`
 - THEN the resulting `.zeppelin-allow` file is valid TOML with the reason preserved exactly
+
+#### Scenario: multi-line match round-trips
+
+- GIVEN the repository contains a PEM private key, so the finding's match spans several lines (LF or CRLF)
+- WHEN the user runs `zeppelin baseline --reason "onboarding"`
+- THEN `.zeppelin-allow` is valid TOML whose entry `match` equals the finding's match exactly
+- AND a subsequent scan reports the finding as allowed
+- AND running baseline again adds no entries
+
+#### Scenario: control characters in a file-name match round-trip
+
+- GIVEN a keystore file whose name contains a control character, so the `binary-keystore` match is that file path
+- WHEN the user runs `zeppelin baseline`
+- THEN `.zeppelin-allow` is valid TOML and a subsequent scan reports the finding as allowed
 
 #### Scenario: multiple findings all written
 

@@ -490,9 +490,14 @@ class TestScanResultAllowErrors:
 
 
 class TestTuiParseErrorWarningBanners:
-    """TUI screens show/hide warning banners based on allow_errors."""
+    """TUI screens show/hide warning banners based on allow_errors.
 
-    def _make_results_app(self, result: ScanResult):
+    Screens are rooted at an empty ``tmp_path``: the allow-list management
+    screen loads every ``.zeppelin-allow`` under its root, so rooting it at
+    ``/tmp`` would pick up whatever other tests and tools left there.
+    """
+
+    def _make_results_app(self, root: Path, result: ScanResult):
         from textual.app import App
 
         from zeppelin.config import ZeppelinConfig
@@ -500,11 +505,11 @@ class TestTuiParseErrorWarningBanners:
 
         class _App(App):
             def on_mount(self) -> None:
-                self.push_screen(ResultsScreen(Path("/tmp"), ZeppelinConfig(), result))
+                self.push_screen(ResultsScreen(root, ZeppelinConfig(), result))
 
         return _App()
 
-    def _make_allowmgmt_app(self, result: ScanResult):
+    def _make_allowmgmt_app(self, root: Path, result: ScanResult):
         from textual.app import App
 
         from zeppelin.config import ZeppelinConfig
@@ -512,11 +517,11 @@ class TestTuiParseErrorWarningBanners:
 
         class _App(App):
             def on_mount(self) -> None:
-                self.push_screen(AllowListManagementScreen(Path("/tmp"), ZeppelinConfig(), result))
+                self.push_screen(AllowListManagementScreen(root, ZeppelinConfig(), result))
 
         return _App()
 
-    def test_results_screen_shows_warning_when_errors(self):
+    def test_results_screen_shows_warning_when_errors(self, tmp_path):
         """ResultsScreen displays warning banner when allow_errors is non-empty."""
         import asyncio
 
@@ -530,7 +535,7 @@ class TestTuiParseErrorWarningBanners:
         )
 
         async def _test():
-            app = self._make_results_app(result)
+            app = self._make_results_app(tmp_path, result)
             async with app.run_test(headless=True) as pilot:
                 await pilot.pause()
                 warning = app.screen.query_one("#allow-error-warning", Static)
@@ -541,7 +546,7 @@ class TestTuiParseErrorWarningBanners:
 
         asyncio.run(_test())
 
-    def test_results_screen_hides_warning_when_no_errors(self):
+    def test_results_screen_hides_warning_when_no_errors(self, tmp_path):
         """ResultsScreen hides warning banner when allow_errors is empty."""
         import asyncio
 
@@ -550,7 +555,7 @@ class TestTuiParseErrorWarningBanners:
         result = ScanResult(tlp_level=TLPLevel.GREEN, findings=[], suppressed=[])
 
         async def _test():
-            app = self._make_results_app(result)
+            app = self._make_results_app(tmp_path, result)
             async with app.run_test(headless=True) as pilot:
                 await pilot.pause()
                 warning = app.screen.query_one("#allow-error-warning", Static)
@@ -558,7 +563,7 @@ class TestTuiParseErrorWarningBanners:
 
         asyncio.run(_test())
 
-    def test_allowmgmt_screen_shows_warning_when_errors(self):
+    def test_allowmgmt_screen_shows_warning_when_errors(self, tmp_path):
         """AllowListManagementScreen displays warning when allow_errors is non-empty."""
         import asyncio
 
@@ -575,7 +580,7 @@ class TestTuiParseErrorWarningBanners:
         )
 
         async def _test():
-            app = self._make_allowmgmt_app(result)
+            app = self._make_allowmgmt_app(tmp_path, result)
             async with app.run_test(headless=True) as pilot:
                 await pilot.pause()
                 warning = app.screen.query_one("#allowmgmt-allow-error-warning", Static)
@@ -585,7 +590,7 @@ class TestTuiParseErrorWarningBanners:
 
         asyncio.run(_test())
 
-    def test_allowmgmt_screen_hides_warning_when_no_errors(self):
+    def test_allowmgmt_screen_hides_warning_when_no_errors(self, tmp_path):
         """AllowListManagementScreen hides warning when allow_errors is empty."""
         import asyncio
 
@@ -594,7 +599,7 @@ class TestTuiParseErrorWarningBanners:
         result = ScanResult(tlp_level=TLPLevel.GREEN, findings=[], suppressed=[])
 
         async def _test():
-            app = self._make_allowmgmt_app(result)
+            app = self._make_allowmgmt_app(tmp_path, result)
             async with app.run_test(headless=True) as pilot:
                 await pilot.pause()
                 warning = app.screen.query_one("#allowmgmt-allow-error-warning", Static)
