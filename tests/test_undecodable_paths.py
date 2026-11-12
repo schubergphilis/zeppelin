@@ -288,6 +288,18 @@ class TestAllowEntryMatching:
 class TestGitleaksNameMapping:
     """gitleaks (Go) writes each undecodable byte as U+FFFD in its report."""
 
+    @staticmethod
+    def _module():
+        """The module object ``_filter`` runs, for patching.
+
+        Looked up through the class, not as an attribute of the package: a
+        test elsewhere that swaps ``sys.modules`` temporarily can leave the
+        package attribute pointing at an older copy of the module.
+        """
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        return sys.modules[GitleaksPlugin.__module__]
+
     def _filter(self, root: Path, reported: list[Finding], files: list[str]) -> list[Finding]:
         from zeppelin.plugins.gitleaks import GitleaksPlugin
 
@@ -485,8 +497,7 @@ class TestGitleaksNameMapping:
         assert "outside this scan" in one_excluded[0].description
 
     def test_files_outside_the_scan_are_never_read(self, tmp_path: Path, monkeypatch) -> None:
-        from zeppelin.plugins import gitleaks
-
+        gitleaks = self._module()
         files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", b"token = example-match\n")
         read: list[str] = []
         real = gitleaks._holds_secret
@@ -623,8 +634,7 @@ class TestGitleaksNameMapping:
 
     def test_cost_is_linear_in_findings_and_files(self, tmp_path: Path, monkeypatch) -> None:
         """Counts work instead of timing it: n lossy files, one finding each."""
-        from zeppelin.plugins import gitleaks
-
+        gitleaks = self._module()
         n = 300
         files = []
         for i in range(n):
@@ -652,7 +662,7 @@ class TestGitleaksNameMapping:
         assert calls["listdir"] == 1  # one directory, listed once per scan
         # Each name is spelled once for the scope index and once for the listing
         # (plus the config file); a per-finding rescan would be n * n.
-        assert calls["spelling"] <= 2 * n + 10
+        assert n <= calls["spelling"] <= 2 * n + 10
 
     def test_absolute_report_path_under_undecodable_root(self, tmp_path: Path) -> None:
         from zeppelin.plugins.gitleaks import GitleaksPlugin
