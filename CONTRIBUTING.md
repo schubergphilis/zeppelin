@@ -11,21 +11,27 @@ You need Python 3.13 or later and [uv](https://docs.astral.sh/uv/) or plain `pip
 ```bash
 git clone https://github.com/schubergphilis/zeppelin.git
 cd zeppelin
-uv sync --extra test --extra tui          # or: pip install -e ".[test,tui]"
+uv sync --frozen --extra test --extra tui
 ```
+
+`uv sync --frozen` installs exactly the versions in `uv.lock`, which is what CI installs. `pip install -e ".[test,tui]"` also works, but takes the newest release of every dependency, so the sample corpus test may not match (see below).
 
 Install the two external pieces the default scan needs:
 
 ```bash
 # spaCy model for name detection (presidio_pii)
-pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
+uv pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
 
 # gitleaks for secret detection; the version is the gitleaks-version default in
 # .github/actions/scan/action.yml
 brew install gitleaks    # or download the release binary from github.com/gitleaks/gitleaks
 ```
 
-With `uv`, run the commands below as `uv run <command>`, or activate `.venv`.
+With `uv`, run the commands below as `uv run --frozen <command>`, or activate `.venv`. When you run `uv sync` again later, add `--inexact`: by default it removes everything not in `uv.lock`, the spaCy model included.
+
+### Dependencies
+
+CI installs the versions in `uv.lock`, hash-checked, and fails when `uv.lock` is out of date with `pyproject.toml`. To add or bump a dependency, change `pyproject.toml` if needed and run `uv lock` (or `uv lock --upgrade-package <name>` to move one package to its newest allowed release), then commit `uv.lock` with the change. If the package is one of the detection libraries named on the `libraries` line of `tests/corpus/expected-findings.tsv`, regenerate that expectation as well (see below).
 
 ## Running the checks
 
@@ -46,7 +52,7 @@ pytest tests/test_corpus_regression.py                               # after any
 pytest tests/test_corpus_regression.py --update-corpus-expectation   # the change is intended: regenerate, then review the diff
 ```
 
-The expectation is tied to the gitleaks and spaCy model versions pinned in `.github/actions/scan/action.yml`. Without those two detectors installed the test is skipped on your machine (CI always runs it, and fails there if a detector is missing), and the expectation cannot be regenerated with other versions. [tests/corpus/README.md](tests/corpus/README.md) describes the corpus, the expectation format, and the rules for changing either.
+The expectation is tied to the gitleaks and spaCy model versions pinned in `.github/actions/scan/action.yml` and to the detection library versions (`phonenumbers`, `email-validator`, `presidio-analyzer`, `spacy`, `pyyaml`) pinned in `uv.lock`. Without the two detectors installed the test is skipped on your machine (CI always runs it, and fails there if anything is missing or of another version), and the expectation cannot be regenerated with other versions. [tests/corpus/README.md](tests/corpus/README.md) describes the corpus, the expectation format, and the rules for changing either.
 
 ## Pull requests
 

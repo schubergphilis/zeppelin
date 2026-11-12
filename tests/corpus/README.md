@@ -38,21 +38,28 @@ For every finding, active, allowed and suppressed alike:
 
 The matched text itself is not recorded, so the expectation repeats none of the corpus values. Its length is, so a detector that starts matching a different span on the same line is still caught.
 
-The summary lines above the rows are compared as well: the detector versions, the plugins that ran, the TLP level, the number of files scanned, the files that produced no finding at all (a file that must not trigger is an expectation too), and the totals of active, allowed and suppressed findings overall and per category.
+The summary lines above the rows are compared as well: the detector and library versions, the plugins that ran, the TLP level, the number of files scanned, the files that produced no finding at all (a file that must not trigger is an expectation too), and the totals of active, allowed and suppressed findings overall and per category.
 
 Rows are sorted by file, line and rule, one finding per line, so a diff reads naturally. Findings are compared as a multiset: two identical rows are two findings.
 
 ### When the test fails
 
-The failure message lists the summary lines that differ and every finding that changed (same file, line, rule and plugin, different category, confidence, trust, allowed state or match length), disappeared or appeared, followed by the versions of everything that can move detection. A failure on a pull request that does not touch detection means a dependency did: CI installs the newest release of unpinned dependencies such as `phonenumbers`, whose number-range metadata changes over time.
+The failure message lists the summary lines that differ and every finding that changed (same file, line, rule and plugin, different category, confidence, trust, allowed state or match length), disappeared or appeared, followed by the versions of everything that can move detection. CI installs exactly the dependency versions in `uv.lock`, so a failure on a pull request means the pull request moved detection: its code, or a dependency it bumped in `uv.lock`.
 
-### Detector versions
+### Detector and library versions
 
-The expectation is tied to the gitleaks and spaCy model versions pinned in `.github/actions/scan/action.yml`, and names them on its `detectors` line. Bumping a pin therefore fails the test until the expectation is regenerated with the new version.
+The expectation is tied to the versions of everything whose release can move a finding, and names them:
 
-- In CI a missing detector, or one of another version, fails the test. It never skips.
-- On your machine a missing detector skips the test with an install hint (CI stays authoritative). A detector of another version still runs the comparison, and a failure names the version difference as a possible cause.
-- Regeneration is refused in CI, and refused anywhere unless both detectors match the pins, so an expectation produced by other versions cannot be committed by accident.
+- the `detectors` line: gitleaks and the spaCy model, pinned in `.github/actions/scan/action.yml`;
+- the `libraries` line: the Python libraries detection depends on, pinned in `uv.lock` and read from it. These are `phonenumbers` (every release updates the numbering-plan metadata, and the corpus uses unissued ranges on purpose), `email-validator`, `presidio-analyzer`, `spacy` and `pyyaml`. `DETECTION_LIBRARIES` in `tests/test_corpus_regression.py` says why each is there and why others are not.
+
+Bumping a pin therefore fails the test until the expectation is regenerated with the new version. A library bump is a change to `uv.lock` (`uv lock --upgrade-package phonenumbers`), committed together with the regenerated expectation, so its effect on detection is reviewed in the same pull request.
+
+- In CI a missing detector or library, or one of another version, fails the test with a message naming it and both versions. It never skips.
+- On your machine a missing one skips the test with an install hint (CI stays authoritative). One of another version still runs the comparison, and a failure names the version difference as a possible cause.
+- Regeneration is refused in CI, and refused anywhere unless every detector and library matches its pin, so an expectation produced by other versions cannot be committed by accident.
+
+To match the pins locally, install from the lock (`uv sync --frozen --extra test --extra tui`, see `CONTRIBUTING.md`); `pip install -e ".[test,tui]"` takes the newest releases instead.
 
 ### Scanning it by hand
 
