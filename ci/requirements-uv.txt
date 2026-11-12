@@ -1,5 +1,6 @@
-# Code CI tools, installed with --require-hashes. To bump a version:
-#   printf 'ruff==<version>\nuv==<version>\n' \
+# Installed with --require-hashes. To bump the version:
+#   echo 'uv==<version>' | uv pip compile --generate-hashes --no-header --no-annotate -
+uv==<version>\n' \
 #     | uv pip compile --generate-hashes --no-header --no-annotate -
 ruff==<version>\nuv==<version>\n' \
 #     | uv pip compile --generate-hashes --no-header --no-annotate -
