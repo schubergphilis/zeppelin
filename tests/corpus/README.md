@@ -99,8 +99,8 @@ Three things recur and are not repeated in every section:
 - The provider keys in the corpus are placeholder-patterned values and are never reported as such: Stripe (`sk_live_XXXX…`, 10 lines), SendGrid (`SG.ABCDEFGH…`), OpenAI (`sk-ABCDEFGH…`), and the AWS documentation key pair (`AKIAIOSFODNN7EXAMPLE` with its secret, and `AKIAI44QH8DHBEXAMPLE`). The only credentials that a provider-specific rule reports are the GitHub PAT, the npm token and the PyPI token.
 - `[pii-dataset]` and `[test]` in the terminal output are metadata flags. They are not part of the expectation.
 
-### csv/okta_users_export.csv
-Okta-style user export with camelCase column headers: 13 people and a "Test User" placeholder row.
+### csv/idp_users_export.csv
+Identity-provider user export with camelCase column headers: 13 people and a "Test User" placeholder row.
 
 **Expected findings (97):** 39 `column-inferred-address`, 27 `column-inferred-name`, 17 `email`, 2 `person-name`, 12 `phone`.
 - Dutch, English, Indian, Chinese, Japanese, Korean, Russian, Romanian, Ukrainian and Serbian names; postal addresses in European and Asian formats.
@@ -320,8 +320,8 @@ PostgreSQL dump with schema and INSERT statements.
 - Lines 32 and 33 give only a `phone`: their addresses are at `example.org`.
 - The names in the INSERT rows and the whole business-only `orders` table are not reported.
 
-### structured/afas_employees.json
-AFAS Software GetConnector response (Dutch ERP/HRM format), 20 employee records.
+### structured/hrm_employees.json
+HRM system API response with Dutch field names (a paged `skip`/`take`/`rows` envelope), 20 employee records.
 
 **Expected findings (237):** 20 `bsn`, 36 `email`, 4 `iban`, 62 `key-inferred-address`, 20 `key-inferred-dob`, 65 `key-inferred-name`, 30 `phone`.
 - `Burgerservicenummer`: 20 unique BSNs, all passing the 11-proef, all reported.
