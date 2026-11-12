@@ -105,8 +105,8 @@ This is the balancing act at the heart of Zeppelin: catch what matters, ignore w
 
 - **Only use GitHub's own trusted actions** (`actions/*`). This includes checkout, setup-python, cache, and other GitHub-maintained actions.
 - **No third-party actions**: Replace external actions (e.g., `astral-sh/ruff-action`) with equivalent shell scripts or `pip install` + shell invocation.
-- **SHA pinning is mandatory**: Pin all actions to their full commit SHA, not version tags. This prevents malicious updates to major versions. Example: `uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5`
-- **Add version comments**: Include a comment with the version tag next to each SHA (e.g., `# v5`, `# v6.1.0`) for readability and debugging.
+- **SHA pinning is mandatory**: Pin all actions to their full commit SHA, not version tags. This prevents malicious updates to major versions. Example: `uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1`
+- **Add exact version comments**: Follow each SHA with a comment naming the exact release tag that SHA points to (e.g., `# v5.0.1`), never a moving major or minor tag such as `# v5`. Verify it with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`. `tests/test_action_pins.py` enforces the format.
 - **Pin external tool versions**: When installing tools via `pip install` or `uv pip install`, pin the exact version. Example: `pip install ruff==0.6.8`
 - **Exception**: Actions from the Zeppelin repository itself (`schubergphilis/zeppelin/.github/actions/*`) are allowed and trusted, but should still use the main branch or pinned tags.
 
