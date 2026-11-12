@@ -25,6 +25,7 @@ from zeppelin.allow_entries import AllowEntry
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.config import ZeppelinConfig
 from zeppelin.models import Finding, ScanResult, TLPLevel, TrustLevel, format_skipped_plugins
+from zeppelin.pathutil import escape_undecodable, printable_path
 from zeppelin.plugins.base import discover_plugins
 from zeppelin.scanner import FatalPluginError, Scanner, is_red
 from zeppelin.tui.allowlist_ops import InlineAllowEntry, OrgAllowEntry
@@ -87,13 +88,15 @@ def _finding_in_scope(finding: Finding, scope_path: str | None) -> bool:
     """Check whether a finding falls within the given scope path.
 
     ``scope_path`` is None for project-wide scope, a directory path
-    (ends with ``/``) for directory scope, or a file path for file scope.
+    (ends with ``/``) for directory scope, or a file path for file scope —
+    in the printable spelling an allow entry holds, so it is compared with
+    ``finding.display_path``.
     """
     if scope_path is None:
         return True
     if scope_path.endswith("/"):
-        return finding.file_path.startswith(scope_path)
-    return finding.file_path == scope_path
+        return finding.display_path.startswith(scope_path)
+    return finding.display_path == scope_path
 
 
 def _truncate_path(path: str, line: int | None) -> str:
@@ -109,7 +112,10 @@ def _truncate_path(path: str, line: int | None) -> str:
         'config/.env:5'
         >>> _truncate_path("a/b/c/d/e/f.py", 10)
         'a/[..]/e/f.py:10'
+
+    A name that is not valid UTF-8 is shown in its printable spelling.
     """
+    path = escape_undecodable(path)
     parts = Path(path).parts
     line_suffix = f":{line}" if line is not None else ":?"
 
@@ -723,12 +729,14 @@ class ResultsScreen(ZeppelinScreen):
             rule += " [dim]\\[test][/dim]"
         if finding.metadata.get("pii_dataset"):
             rule += " [dim]\\[pii-dataset][/dim]"
+        if finding.metadata.get("file_attribution"):
+            rule += " [yellow]\\[ambiguous-file][/yellow]"
 
         # File:Line — truncated or full
         if self._truncate_paths:
             file_loc = _truncate_path(finding.file_path, finding.line_number)
         else:
-            file_loc = f"{finding.file_path}:{finding.line_number or '?'}"
+            file_loc = f"{finding.display_path}:{finding.line_number or '?'}"
 
         # Trust level
         trust = finding.trust_level.value.upper() if finding.trust_level else "?"
@@ -737,7 +745,11 @@ class ResultsScreen(ZeppelinScreen):
         confidence = f"{finding.confidence:.0%}"
 
         # Match — masked or revealed
-        match_text = finding.match if idx in self._unmasked_rows else finding.redacted_match()
+        match_text = (
+            escape_undecodable(finding.match)
+            if idx in self._unmasked_rows
+            else finding.redacted_match()
+        )
 
         return (sel, cat, rule, file_loc, trust, confidence, match_text)
 
@@ -1086,7 +1098,7 @@ class ResultsScreen(ZeppelinScreen):
             summary = f"{summary} ({len(self._selected_rows)} selected)"
         if idx is not None and self._sorted_findings and 0 <= idx < len(self._sorted_findings):
             finding = self._sorted_findings[idx]
-            full_path = f"{finding.file_path}:{finding.line_number or '?'}"
+            full_path = f"{finding.display_path}:{finding.line_number or '?'}"
             return f"{summary}\n{full_path}"
         return summary
 
@@ -1898,7 +1910,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         for header_idx, file_rel in enumerate(seen_files):
             file_entries = groups[file_rel]
             stale_in_group = sum(1 for e in file_entries if e.is_stale)
-            group_label = file_rel
+            group_label = printable_path(file_rel)
             if file_rel == ".zeppelin-allow":
                 group_label = ".zeppelin-allow  (project root)"
             group_suffix = f"  ({len(file_entries)} entries)"
@@ -2098,7 +2110,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 )
                 line_num = inline_entry.line_number or "?"
                 line2 = (
-                    f"Source: {inline_entry.file_path}:{line_num}"
+                    f"Source: {escape_undecodable(inline_entry.file_path)}:{line_num}"
                     "  (read-only \u2014 edit in source code)"
                 )
                 detail.update(f"{line1}\n{line2}")
@@ -2114,7 +2126,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 line1 = f'Org: {org_entry.rule_id} "{match_display}" \u2014 reason: "{reason}"'
                 line_num = org_entry.line_number or "?"
                 line2 = (
-                    f"Source: {org_entry.file_path}:{line_num}"
+                    f"Source: {escape_undecodable(org_entry.file_path)}:{line_num}"
                     "  (read-only \u2014 edit in the org config repo)"
                 )
                 detail.update(f"{line1}\n{line2}")
@@ -2129,12 +2141,13 @@ class AllowListManagementScreen(ZeppelinScreen):
             f"  affects {entry.affected_count} finding{'s' if entry.affected_count != 1 else ''}"
         )
         line1 = f'Entry: {entry.rule_id} "{match_display}" \u2014 reason: "{reason}"{scope}'
-        line2 = f"Source: {entry.source_file_rel}{affected}"
+        source = printable_path(entry.source_file_rel)
+        line2 = f"Source: {source}{affected}"
         if entry.invalid is not None:
             # Says which entry and why, so the user can fix it by hand: the
             # scanner skips it, so it suppresses nothing until then.
             line2 = (
-                f"Source: {entry.source_file_rel} (entry {entry.index_in_file + 1})"
+                f"Source: {source} (entry {entry.index_in_file + 1})"
                 f"  INVALID: has {entry.invalid} \u2014 suppresses nothing"
             )
         detail.update(f"{line1}\n{line2}")
@@ -2270,7 +2283,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         body = (
             f"  Remove this allow entry?\n\n"
             f'  {entry.rule_id} "{match_display}"\n'
-            f"  from {entry.source_file_rel}\n"
+            f"  from {printable_path(entry.source_file_rel)}\n"
             f"  Currently covers {entry.affected_count} finding"
             f"{'s' if entry.affected_count != 1 else ''}."
         )
@@ -2326,7 +2339,9 @@ class AllowListManagementScreen(ZeppelinScreen):
         cap = self._DIALOG_LIST_CAP
         for entry in selected_entries[:cap]:
             match_display = _redact(entry.match)
-            lines.append(f'    {entry.rule_id} "{match_display}" in {entry.source_file_rel}')
+            lines.append(
+                f'    {entry.rule_id} "{match_display}" in {printable_path(entry.source_file_rel)}'
+            )
         if n > cap:
             lines.append(f"    \u2026 and {n - cap} more")
         body = "\n".join(lines)

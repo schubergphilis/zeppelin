@@ -387,9 +387,10 @@ class TestPluginVersion:
     # SPEC plugins-gitleaks: version bump to 0.2.1 -- excluded-path-filtering
     # fix (empty context.files now means "nothing in scope") invalidates
     # cached results, so plugin.version must bump per the cache-invalidation
-    # convention in CLAUDE.md.
-    def test_version_is_0_2_1(self):
-        assert GitleaksPlugin().version == "0.2.1"
+    # convention in CLAUDE.md. 0.2.2: a finding in a file whose name is not
+    # valid UTF-8 is mapped back to that file instead of being filtered out.
+    def test_version_is_0_2_2(self):
+        assert GitleaksPlugin().version == "0.2.2"
 
 
 class TestConvert:

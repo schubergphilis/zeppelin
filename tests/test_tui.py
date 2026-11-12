@@ -2314,6 +2314,53 @@ class TestFindingInspectorMetadataProjection:
 
         _run(_test())
 
+    def test_inspector_shows_the_ambiguous_file_attribution(self, tmp_path):
+        """The two attribution keys of the gitleaks plugin are declared public.
+
+        A finding gitleaks reported under a file name two files share (names
+        that are not valid UTF-8) is flagged in its metadata and description;
+        the inspector shows both, and the file under its printable name.
+        """
+
+        async def _test():
+            from textual.app import App
+            from textual.widgets import Static
+
+            from zeppelin.models import ScanContext
+            from zeppelin.plugins.gitleaks import GitleaksPlugin
+            from zeppelin.tui.dialogs import FindingInspectorScreen
+
+            reported = _finding(
+                rule_id="github-pat",
+                file_path="conf�.env",
+                plugin="gitleaks",
+                description="Synthetic token rule.",
+                metadata={"gitleaks_rule": "github-pat", "entropy": 3.6, "fingerprint": ""},
+            )
+            twins = ["conf\udce8.env", "conf\udce9.env"]
+            f = GitleaksPlugin()._filter_excluded(
+                [reported], ScanContext(root=tmp_path, files=[Path(name) for name in twins])
+            )[0]
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(FindingInspectorScreen(f, tmp_path, 0))
+
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                rendered = "\n".join(str(w.render()) for w in app.screen.query(Static))
+                assert "Finding: github-pat in conf\\xe8.env:1" in rendered
+                assert "could not be found in any of them that this scan covers" in rendered
+
+                metadata = str(app.screen.query_one("#inspector-metadata", Static).render())
+                assert "file_attribution: ambiguous-file-name" in metadata
+                assert "file_attribution_candidates: " in metadata
+                assert "xe8.env" in metadata and "xe9.env" in metadata
+                assert "[redacted" not in metadata
+
+        _run(_test())
+
 
 class TestCredentialedUrlInResultsAndInspector:
     """Driven with Pilot on a real scan of a credentialed URL.

@@ -42,15 +42,20 @@ CI/CD:
 """
 
 import contextlib
+import dataclasses
 import json
 import logging
+import mmap
+import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from zeppelin.models import Category, Finding, ScanContext, Severity
+from zeppelin.pathutil import escape_undecodable
 from zeppelin.plugins.base import (
     ConfigOption,
     PluginExecutionError,
@@ -67,6 +72,214 @@ _DISABLE_HINT = (
     "disable the gitleaks plugin to scan without secret detection "
     "(CLI: --disable-plugin gitleaks; TUI: Settings screen)"
 )
+
+
+_LOST_BYTE = "\ufffd"
+
+# Metadata flag on a finding gitleaks reported under a name several files
+# share, when the secret could not be pinned to one of them (see
+# _LossyNameResolver); the value names the reason.
+ATTRIBUTION_KEY = "file_attribution"
+ATTRIBUTION_AMBIGUOUS = "ambiguous-file-name"
+ATTRIBUTION_CANDIDATES_KEY = "file_attribution_candidates"
+
+
+def _report_spelling(name: str) -> str:
+    """Spell a file name the way gitleaks writes it into its JSON report.
+
+    gitleaks is written in Go, whose JSON encoder replaces every byte that is
+    not valid UTF-8 with U+FFFD, one per byte. Python holds such a byte as a
+    surrogate escape (byte 0xNN is U+DCNN), so the report spelling replaces
+    each surrogate escape with U+FFFD. A valid name is spelled as itself.
+    """
+    return "".join(_LOST_BYTE if 0xDC80 <= ord(char) <= 0xDCFF else char for char in name)
+
+
+class _Held(NamedTuple):
+    """What a candidate file's raw bytes say about a reported secret."""
+
+    anywhere: bool = False
+    on_line: bool = False
+
+
+def _holds_secret(path: Path, secret: bytes, line: int | None) -> _Held:
+    """Whether a regular file's raw bytes contain *secret* anywhere, and starting on *line*.
+
+    Raw bytes, memory-mapped: neither size nor binary content limits the check
+    (the text reader gives up on both). A secret gitleaks decoded from an
+    encoding (base64, say) is not in the raw bytes and is not confirmed.
+
+    Anything that is not a regular file — a FIFO, socket or device, directly
+    or behind a symlink — cannot be confirmed and is never opened for reading
+    in a way that could block: the type is checked first, the open is
+    non-blocking, and the type is checked again on the open descriptor.
+    """
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return _Held()
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return _Held()
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            return _Held()
+        with mmap.mmap(fd, 0, access=mmap.ACCESS_READ) as data:
+            if data.find(secret) < 0:
+                return _Held()
+            if line is None or line < 1:
+                return _Held(anywhere=True)
+            start = 0
+            for _ in range(line - 1):
+                start = data.find(b"\n", start) + 1
+                if start == 0:
+                    return _Held(anywhere=True)
+            end = data.find(b"\n", start)
+            hit = data.find(secret, start)
+            if hit < 0 or 0 <= end <= hit:
+                return _Held(anywhere=True)
+            return _Held(anywhere=True, on_line=True)
+    except (OSError, ValueError):
+        return _Held()
+    finally:
+        os.close(fd)
+
+
+class _LossyNameResolver:
+    r"""Attribute findings gitleaks reported under a lossy name, for one scan.
+
+    gitleaks writes each byte of a file name that is not valid UTF-8 as
+    U+FFFD, so several files can share one reported name (``conf\xe9.env``
+    and ``conf\xe8.env`` both read ``conf�.env``, as does a file
+    literally named with U+FFFD). The candidates for a report item are the
+    in-scope files with the reported spelling. The item goes, in order, to:
+
+    1. the candidates holding the secret on the reported line;
+    2. else, the candidates holding it anywhere (a line count gitleaks and
+       this check disagree on, or a value on the line after the one gitleaks
+       reports);
+    3. else, every candidate, flagged in ``description`` and ``metadata``.
+
+    An item with at least one candidate is never dropped: a finding reported
+    against one file too many is reviewable, a dropped secret is not. A file
+    outside the scan (excluded, or unchanged in a diff scan) that shares the
+    name is never read and never takes an item away. When the secret sits
+    only in such a file, no candidate confirms it and step 3 reports it,
+    flagged, with a note that names this possibility.
+
+    The one item that needs no check is that of a candidate whose reported
+    name no other file on disk shares: there is nothing to tell apart.
+    Indexes are built once per scan and directory listings are cached, so
+    the cost grows with the number of findings plus files, not their product.
+    """
+
+    def __init__(self, root: Path, allowed: set[str]) -> None:
+        self._root = root
+        self._allowed = allowed
+        self._in_scope: dict[str, list[str]] | None = None
+        self._listings: dict[str, dict[str, list[str]]] = {}
+
+    def resolve(self, finding: Finding) -> list[Finding]:
+        """Return the finding attributed to in-scope file(s); empty only when there is none."""
+        reported = finding.file_path
+        in_scope = sorted(self._in_scope_index(reported))
+        if not in_scope:
+            return []
+        outside = set(self._on_disk(reported)) - self._allowed
+        if len(in_scope) == 1 and not outside:
+            return self._assign(finding, in_scope)
+
+        secret = finding.match.encode("utf-8", "surrogatepass")
+        checks = {
+            name: _holds_secret(self._root / name, secret, finding.line_number)
+            if secret
+            else _Held()
+            for name in in_scope
+        }
+        on_line = [name for name in in_scope if checks[name].on_line]
+        if on_line:
+            return self._assign(finding, on_line)
+        anywhere = [name for name in in_scope if checks[name].anywhere]
+        if anywhere:
+            return self._assign(finding, anywhere)
+        return self._flag(finding, in_scope, shared_outside=bool(outside))
+
+    @staticmethod
+    def _assign(finding: Finding, names: list[str]) -> list[Finding]:
+        return [dataclasses.replace(finding, file_path=name) for name in names]
+
+    @staticmethod
+    def _flag(finding: Finding, in_scope: list[str], *, shared_outside: bool) -> list[Finding]:
+        note = (
+            f"gitleaks reported this secret under the name {finding.file_path}, which "
+            "several files share because their names are not valid UTF-8, and the secret "
+            "could not be found in any of them that this scan covers; it is reported "
+            "against each of those"
+        )
+        if shared_outside:
+            note += (
+                ". A file outside this scan (excluded, or unchanged in a diff scan) shares "
+                "the name and may be the one that holds it"
+            )
+        description = f"{finding.description} [{note}]" if finding.description else note
+        shown = [escape_undecodable(name) for name in in_scope]
+        return [
+            dataclasses.replace(
+                finding,
+                file_path=name,
+                description=description,
+                metadata={
+                    **finding.metadata,
+                    ATTRIBUTION_KEY: ATTRIBUTION_AMBIGUOUS,
+                    ATTRIBUTION_CANDIDATES_KEY: shown,
+                },
+            )
+            for name in in_scope
+        ]
+
+    def _in_scope_index(self, reported: str) -> list[str]:
+        """In-scope names whose report spelling is *reported* (built once per scan)."""
+        if self._in_scope is None:
+            self._in_scope = {}
+            for name in self._allowed:
+                spelled = _report_spelling(name)
+                if _LOST_BYTE in spelled:
+                    self._in_scope.setdefault(spelled, []).append(name)
+        return self._in_scope.get(reported, [])
+
+    def _listing(self, directory: str) -> dict[str, list[str]]:
+        """Entries of *directory* by report spelling (listed once per scan)."""
+        cached = self._listings.get(directory)
+        if cached is None:
+            cached = {}
+            try:
+                entries = os.listdir(self._root / directory if directory else self._root)
+            except OSError:
+                entries = []
+            for entry in entries:
+                cached.setdefault(_report_spelling(entry), []).append(entry)
+            self._listings[directory] = cached
+        return cached
+
+    def _on_disk(self, reported: str) -> list[str]:
+        """Every path under the root, in scope or not, whose report spelling is *reported*.
+
+        Only the names matter: they tell whether an in-scope file is the only
+        one with its reported name.
+        """
+        prefixes = [""]
+        for part in reported.split("/"):
+            found: list[str] = []
+            for prefix in prefixes:
+                if _LOST_BYTE in part:
+                    matches = self._listing(prefix).get(part, [])
+                else:
+                    base = self._root / prefix if prefix else self._root
+                    matches = [part] if os.path.lexists(base / part) else []
+                found.extend(f"{prefix}/{match}" if prefix else match for match in matches)
+            prefixes = found
+        return prefixes
+
 
 # Longest rendering of a single report field in a log line.
 _LOG_FIELD_MAX_CHARS = 80
@@ -244,14 +457,17 @@ class GitleaksPlugin:
     """
 
     name = "gitleaks"
-    version = "0.2.1"
+    version = "0.2.2"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
     # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
     # the entropy number, and gitleaks' own fingerprint (path, rule and line —
-    # it does not contain the secret).
+    # it does not contain the secret). The two attribution keys are set only
+    # on a finding flagged by _LossyNameResolver: a fixed word, and the
+    # printable names of the in-scope files the finding is reported against
+    # (each is also the file path of one of those findings).
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
-        {"entropy", "fingerprint", "gitleaks_rule"}
+        {"entropy", "fingerprint", "gitleaks_rule", ATTRIBUTION_KEY, ATTRIBUTION_CANDIDATES_KEY}
     )
 
     def __init__(self) -> None:
@@ -442,8 +658,21 @@ class GitleaksPlugin:
         secrets) — the old short-circuit surfaced all of them as a false RED.
         """
         allowed = {str(p) for p in context.files}
-        filtered = [f for f in findings if f.file_path in allowed]
-        dropped = len(findings) - len(filtered)
+        resolver = _LossyNameResolver(context.root, allowed)
+        filtered: list[Finding] = []
+        dropped = 0
+        for finding in findings:
+            if _LOST_BYTE not in finding.file_path:
+                # No byte was lost: the reported name is the file's own name.
+                if finding.file_path in allowed:
+                    filtered.append(finding)
+                else:
+                    dropped += 1
+                continue
+            mapped = resolver.resolve(finding)
+            if not mapped:
+                dropped += 1
+            filtered.extend(mapped)
         if dropped:
             logger.debug("Filtered %d gitleaks findings in excluded paths", dropped)
         return filtered
@@ -544,8 +773,12 @@ class GitleaksPlugin:
 
             # gitleaks may return absolute paths; make them relative to root
             if file_path and Path(file_path).is_absolute():
-                with contextlib.suppress(ValueError):
-                    file_path = str(Path(file_path).relative_to(root))
+                # A root whose name is not valid UTF-8 appears in the report
+                # in its lossy spelling (see _report_spelling).
+                for base in (root, Path(_report_spelling(str(root)))):
+                    with contextlib.suppress(ValueError):
+                        file_path = str(Path(file_path).relative_to(base))
+                        break
 
             return Finding(
                 rule_id=rule_id,

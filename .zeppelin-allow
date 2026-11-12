@@ -3693,3 +3693,33 @@ rule_id = 'internal-hostname'
 match = 'db-01.corp.exampleco.internal'
 path = 'openspec/specs/shared-data-models/spec.md'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = example-match\n")'
+path = 'tests/test_undecodable_paths.py'
+reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = example-match\n",'
+path = 'tests/test_undecodable_paths.py'
+reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": "example-match"'
+path = 'tests/test_undecodable_paths.py'
+reason = 'Synthetic test fixture: field name of a fabricated gitleaks report item'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = example-match\n"'
+path = 'tests/test_undecodable_paths.py'
+reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'token = example-match\n"),'
+path = 'tests/test_undecodable_paths.py'
+reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'

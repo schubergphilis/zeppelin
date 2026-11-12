@@ -171,10 +171,16 @@ class ScanCache:
                 }
 
         data = {"version": _CACHE_VERSION, "entries": entries}
+        # A file name that is not valid UTF-8 is held as a str with surrogate
+        # escapes, and the cache must key it losslessly so the file is found
+        # again. Inside a JSON string, json.dumps has already escaped every
+        # backslash, so "backslashreplace" turns each surrogate into exactly
+        # the JSON escape "\udcNN": the file stays valid UTF-8 and json.loads
+        # restores the original name. Every other character is written as
+        # before, so the cache of an ordinary repository is byte-identical.
         try:
-            cache_path.write_text(
-                json.dumps(data, indent=2, ensure_ascii=False),
-                encoding="utf-8",
+            cache_path.write_bytes(
+                json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace")
             )
         except Exception:
             logger.warning("Failed to write cache file %s", cache_path, exc_info=True)

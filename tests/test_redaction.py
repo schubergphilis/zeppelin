@@ -413,7 +413,16 @@ class TestDeclaredPublicKeys:
         ("plugin", "keys"),
         [
             ("credential_files", {"format", "host_class"}),
-            ("gitleaks", {"entropy", "fingerprint", "gitleaks_rule"}),
+            (
+                "gitleaks",
+                {
+                    "entropy",
+                    "file_attribution",
+                    "file_attribution_candidates",
+                    "fingerprint",
+                    "gitleaks_rule",
+                },
+            ),
             ("structured_pii", {"co_occurrence_applied", "pii_dataset"}),
             (
                 "presidio_pii",

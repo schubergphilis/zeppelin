@@ -25,6 +25,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from zeppelin.pathutil import printable_path
+
 
 class GitDiffError(Exception):
     """Raised when a requested git diff scope cannot be computed.
@@ -161,7 +163,7 @@ def changed_files(root: Path, base_ref: str) -> list[Path]:
     """
     if not is_git_repo(root):
         raise GitDiffError(
-            f"{root} is not a git repository; --changed-since requires a git "
+            f"{printable_path(root)} is not a git repository; --changed-since requires a git "
             "checkout to compute the changed-file set."
         )
 
