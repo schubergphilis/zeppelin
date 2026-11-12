@@ -41,7 +41,8 @@ jobs:
           python-version: "3.13"
 
       - name: Install ruff
-        run: pip install ruff==0.15.8
+        # Version and file hashes are pinned in ci/requirements-tools.txt.
+        run: pip install --require-hashes -r ci/requirements-tools.txt
 
       - name: Check linting
         run: ruff check ./src ./tests
@@ -71,7 +72,8 @@ jobs:
 
       - name: Install uv
         # Only used to read uv.lock; the packages are installed by pip below.
-        run: pip install uv==0.13.7
+        # Version and file hashes are pinned in ci/requirements-tools.txt.
+        run: pip install --require-hashes -r ci/requirements-tools.txt
 
       - name: Install dependencies
         # Exactly the versions in uv.lock, hash-checked, so CI scans the
