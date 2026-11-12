@@ -126,6 +126,12 @@ jobs:
           # truthy string, so `true && '0' || '1'` → '0' and `false && '0' || '1'`
           # → '1', which is the intended PR=full / push=shallow split.
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          # Keep the job token out of this tree's .git/config: Zeppelin,
+          # gitleaks and their pip dependencies all run over it. Nothing later
+          # talks to this repository's remote. The diff-scan steps read only
+          # objects this checkout already fetched (git cat-file, merge-base,
+          # diff), and the other checkouts carry their own token.
+          persist-credentials: false
 
       # --- Org config fetch ---------------------------------------------------
       # Skipped when the caller did not provide an org-config-repo. Failure is
