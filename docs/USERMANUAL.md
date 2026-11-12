@@ -2121,6 +2121,8 @@ After an org-config change that affects plugin behavior, bump the affected plugi
 
 **Artifact provenance is verified.** The collection workflow checks via the GitHub API that each artifact was produced by a run of the expected reusable workflow (`schubergphilis/zeppelin/.github/workflows/scan.yml`). Results from arbitrary workflows are rejected. This prevents a compromised repo from uploading a hand-crafted GREEN result.
 
+**Artifact size is bounded.** The collector rejects an artifact download larger than 4 MiB, an archive with more than 16 entries, a result file compressed with anything other than stored or deflate (the format `upload-artifact` writes), or a result file that decompresses to more than 1 MiB (measured while decompressing, not taken from the zip headers). A rejected repo is recorded as "not scanned" with the reason, and collection continues with the other repos, so a zip bomb from one repo cannot exhaust the collector's memory.
+
 **PAT rotation.** The fine-grained PAT must be rotated manually before it expires. The failure mode is defined and non-fatal: if the PAT is unavailable, the scan proceeds with local config and the result records `"org_config_loaded": false`. The dashboard flags those repos. Configure an expiry reminder in your team's calendar.
 
 ---

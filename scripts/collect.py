@@ -18,6 +18,7 @@ installs.
 from __future__ import annotations
 
 import argparse
+import copy
 import io
 import json
 import logging
@@ -29,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,6 +43,30 @@ ARTIFACT_NAME = "zeppelin-result"
 RESULT_FILENAME = "zeppelin-result.json"
 DEFAULT_ALLOWED_WORKFLOW_REF = "schubergphilis/zeppelin/.github/workflows/scan.yml"
 DEFAULT_MAX_AGE_DAYS = 90
+# Size limits for untrusted artifact bytes. Anyone who can change the scan
+# workflow of an onboarded repo controls the artifact, so a zip bomb must not
+# be able to exhaust the collector's memory and abort the run for every repo.
+# A real result file is about 1 KB, so these leave about 1000x headroom.
+#
+# MAX_RESULT_BYTES bounds the decompressed result entry. It is enforced by a
+# streaming read, not by trusting ZipInfo.file_size: that field is declared by
+# whoever built the zip, and zipfile decompresses the whole stream before
+# truncating to it when read without a size.
+MAX_RESULT_BYTES = 1024 * 1024
+# MAX_ARCHIVE_BYTES bounds the downloaded (compressed) zip. It also bounds how
+# many central-directory records zipfile parses before the entry count below
+# can be checked.
+MAX_ARCHIVE_BYTES = 4 * 1024 * 1024
+# The artifact holds exactly one file (upload-artifact of zeppelin-result.json).
+# 16 leaves room for a future companion file while rejecting archives padded
+# with entries, which no legitimate upload produces.
+MAX_ARCHIVE_ENTRIES = 16
+# Only these compression methods are read. The bounded read relies on zipfile
+# passing a length limit to the decompressor, which the standard library does
+# for deflate (and stored needs none) but not for bzip2, LZMA or zstd on every
+# supported Python 3.13/3.14 patch release. upload-artifact writes deflate.
+ALLOWED_COMPRESSION_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
+_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 # Segments that match REPO_NAME_RE but are path-traversal specials. Rejected
 # explicitly so a poisoned repos.toml can't steer writes out of results/.
@@ -282,13 +308,24 @@ def _yaml_uses_workflow(yaml_text: str, allowed_workflow_ref: str) -> bool:
 
 
 def _extract_result_json(archive: bytes) -> dict:
-    """Pull ``zeppelin-result.json`` out of the artifact zip."""
+    """Pull ``zeppelin-result.json`` out of the artifact zip.
+
+    The entry is read with a bounded streaming read so that memory use stays
+    around ``MAX_RESULT_BYTES`` whatever the archive's headers claim.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            entries = zf.infolist()
+            if len(entries) > MAX_ARCHIVE_ENTRIES:
+                raise CollectionError(
+                    f"artifact zip has {len(entries)} entries; at most "
+                    f"{MAX_ARCHIVE_ENTRIES} are accepted"
+                )
             try:
-                raw = zf.read(RESULT_FILENAME)
+                info = zf.getinfo(RESULT_FILENAME)
             except KeyError as exc:
                 raise CollectionError(f"artifact zip missing {RESULT_FILENAME!r}") from exc
+            raw = _read_entry_bounded(zf, info)
     except zipfile.BadZipFile as exc:
         raise CollectionError(f"artifact is not a valid zip: {exc}") from exc
 
@@ -299,6 +336,69 @@ def _extract_result_json(archive: bytes) -> dict:
     if not isinstance(payload, dict):
         raise CollectionError(f"{RESULT_FILENAME} must be a JSON object")
     return payload
+
+
+def _read_entry_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """Read one zip entry, decompressing at most ``MAX_RESULT_BYTES + 1`` bytes.
+
+    ``info.file_size`` comes from the archive and may lie. zipfile truncates
+    output to it, which would hide a stream that is really much larger (and
+    accept a truncated prefix as the result). So the entry is opened through
+    a copy that declares one byte more than the limit and is read for at most
+    that many bytes: the read stops at the real end of the stream or one byte
+    past the limit, whichever is first, and the true length is compared with
+    the declared one.
+
+    The copy also drops the CRC, because zipfile checks it whenever the read
+    reaches the declared size, which for an oversize stream would report a
+    CRC mismatch instead of the size problem. The CRC is verified here
+    instead, once the length is known to be right.
+
+    Entries that are not stored or deflate are rejected before opening (see
+    ``ALLOWED_COMPRESSION_METHODS``), because the read is not bounded for them.
+    """
+    if info.compress_type not in ALLOWED_COMPRESSION_METHODS:
+        raise CollectionError(
+            f"{RESULT_FILENAME} uses zip compression method {info.compress_type}; "
+            "only stored (0) and deflate (8) are accepted"
+        )
+    if info.file_size > MAX_RESULT_BYTES:
+        raise CollectionError(
+            f"{RESULT_FILENAME} declares {info.file_size} bytes, which exceeds the "
+            f"{MAX_RESULT_BYTES}-byte limit"
+        )
+    probe = copy.copy(info)
+    probe.file_size = MAX_RESULT_BYTES + 1
+    del probe.CRC  # ZipExtFile skips its own CRC check when the attribute is absent
+    with zf.open(probe) as fp:
+        raw = fp.read(MAX_RESULT_BYTES + 1)
+    if len(raw) > MAX_RESULT_BYTES:
+        raise CollectionError(
+            f"{RESULT_FILENAME} inflates to more than {MAX_RESULT_BYTES} bytes "
+            f"(declares {info.file_size})"
+        )
+    if len(raw) != info.file_size:
+        raise CollectionError(
+            f"{RESULT_FILENAME} declares {info.file_size} bytes but contains {len(raw)}"
+        )
+    if zlib.crc32(raw) != info.CRC:
+        raise CollectionError(f"{RESULT_FILENAME} fails its CRC-32 check")
+    return raw
+
+
+def _read_capped(resp, limit: int) -> bytes:
+    """Read ``resp`` to EOF, raising ``CollectionError`` past ``limit`` bytes.
+
+    Reads in chunks and stops one byte past the limit, so an oversized or
+    endless body never sits in memory in full.
+    """
+    buf = bytearray()
+    while len(buf) <= limit:
+        chunk = resp.read(min(_DOWNLOAD_CHUNK_BYTES, limit + 1 - len(buf)))
+        if not chunk:
+            return bytes(buf)
+        buf += chunk
+    raise CollectionError(f"artifact download exceeds the {limit}-byte limit")
 
 
 def _is_stale(created_at_iso: str, max_age_days: int) -> bool:
@@ -405,13 +505,27 @@ class GitHubClient:
             raise CollectionError(f"{repo}:{path}@{ref[:7]} is not UTF-8") from exc
 
     def download_artifact(self, archive_download_url: str) -> bytes:
-        """Download an artifact zip. Follows GH's 302 redirect."""
+        """Download an artifact zip. Follows GH's 302 redirect.
+
+        Rejects archives larger than ``MAX_ARCHIVE_BYTES``: up front when the
+        response declares a ``Content-Length``, and in any case by never
+        reading more than one byte past the limit.
+        """
         req = urllib.request.Request(
             archive_download_url,
             headers=self._auth_headers(),
         )
         with urllib.request.urlopen(req) as resp:
-            return resp.read()
+            try:
+                declared = int(resp.headers.get("Content-Length", ""))
+            except ValueError:
+                declared = None  # absent or malformed: the capped read still applies
+            if declared is not None and declared > MAX_ARCHIVE_BYTES:
+                raise CollectionError(
+                    f"artifact download Content-Length {declared} exceeds the "
+                    f"{MAX_ARCHIVE_BYTES}-byte limit"
+                )
+            return _read_capped(resp, MAX_ARCHIVE_BYTES)
 
     # -- internal ---------------------------------------------------------
 
