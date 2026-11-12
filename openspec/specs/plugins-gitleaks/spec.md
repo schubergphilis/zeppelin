@@ -136,6 +136,10 @@ The system SHALL set Finding.plugin to "gitleaks".
 
 The system SHALL skip malformed report items (returning None) without crashing, and continue processing remaining items.
 
+An item is malformed when it is not a JSON object or when a field the conversion reads has the wrong JSON type. RuleID and File SHALL be strings; StartLine an integer or null; Entropy a number; Commit, Secret, Match, Description and Fingerprint strings or null. A boolean is not a number. An absent field takes its default (RuleID "unknown", File "", Entropy 0.0, the others empty); null is accepted only where listed and means the same as absent. Such an item SHALL be skipped at conversion, so no later step (placeholder check, logging, output) can raise on it and lose the other findings of the report.
+
+The system SHALL log one warning for each skipped item that contains no value taken from the item. An item that fails conversion is malformed, so none of its fields can be trusted to hold what its name says: RuleID, File and StartLine may carry the secret or commit author data just like Secret, Match, Author, Email or Message. The warning SHALL consist only of the item's position in the report, the exception type, and the JSON type name (or "absent") of each field in a fixed list of known gitleaks field names (RuleID, File, StartLine, Commit, Secret, Match, Description, Entropy, Fingerprint); for an item that is not a JSON object, only its type name. The warning SHALL NOT contain any field value, whole or truncated, escaped or not, any of the item's own keys, the exception message, or a traceback.
+
 Parses the JSON report written by gitleaks detect and converts each entry into a Zeppelin Finding object.
 
 #### Scenario: valid report with one finding
@@ -179,6 +183,39 @@ Parses the JSON report written by gitleaks detect and converts each entry into a
 - GIVEN a report containing [null, {valid finding}]
 - WHEN the report is parsed
 - THEN one Finding is returned (the valid one) and the malformed item is skipped
+
+#### Scenario: item with a wrong-typed field skipped, others kept
+
+- GIVEN a report with a valid item, then an item that is valid except that one field has the wrong JSON type (for example Secret ["x"], RuleID 7, StartLine "12", Entropy true, File null), then a valid item
+- WHEN the report is parsed
+- THEN the two valid items are returned as Findings
+- AND the wrong-typed item is skipped with the content-free warning naming index 1
+- AND the plugin does not raise, so the scan does not record a gitleaks plugin error
+
+#### Scenario: null in an optional field
+
+- GIVEN an otherwise valid item whose StartLine, Commit, Secret, Match, Description or Fingerprint is null
+- WHEN the item is converted
+- THEN a Finding is returned with that field at its default (line None, commit None, empty text; a null Secret falls back to Match)
+
+#### Scenario: conversion warning contains no value from the item
+
+- GIVEN a report whose item at index 3 has a distinct marker string in every field (RuleID, File, StartLine, Secret, Match, Author, Email, Message and all others, plus an unknown key whose name is itself a marker) and Entropy null
+- WHEN the item fails conversion and is skipped
+- THEN a warning is logged that names index 3, the exception type, and the type of each known field (for example RuleID=str, StartLine=str, Entropy=NoneType)
+- AND no marker appears anywhere in the log
+
+#### Scenario: malformed identifying fields cannot carry content into the warning
+
+- GIVEN a report item that fails conversion whose RuleID, File or StartLine holds a marker as a string, as a number, inside a list, or as the key of an object
+- WHEN the warning is logged
+- THEN the warning shows only the field's type name (str, int, list, dict) and no marker appears in the log
+
+#### Scenario: item that is not an object
+
+- GIVEN a report whose item is a string, a number, a list or null
+- WHEN the item fails conversion
+- THEN the warning names its position and exception type and describes the item only as "item is <type>"
 
 #### Scenario: null report
 
@@ -277,7 +314,7 @@ The system SHALL disable suppression entirely when suppress_placeholder_values i
 
 The system SHALL apply case-insensitive matching to user-configured custom entries.
 
-The system SHALL log the count of suppressed findings at INFO level and individual suppressions at DEBUG level.
+The system SHALL log the count of suppressed findings at INFO level and individual suppressions at DEBUG level. The DEBUG line SHALL show the rule id and file path with control characters (newlines, terminal escape sequences) escaped and each value capped at 80 characters after escaping (a truncated value ends in a marker giving its original length), so a crafted rule id or file name cannot forge or corrupt log lines, and SHALL show the matched value only in redacted form.
 
 Suppresses findings whose matched value is a known placeholder. Comparison is case-insensitive after stripping surrounding quote characters and whitespace. The suppression list is configurable and replaces (not extends) the built-in defaults when set.
 
@@ -329,6 +366,12 @@ Suppresses findings whose matched value is a known placeholder. Comparison is ca
 - GIVEN suppress_placeholder_values configured as []
 - WHEN a finding with match "REDACTED" is checked
 - THEN it passes through (suppression disabled)
+
+#### Scenario: hostile file name in the suppression debug line
+
+- GIVEN a placeholder finding in a file whose name contains a terminal escape sequence and a newline
+- WHEN the finding is suppressed with DEBUG logging enabled
+- THEN the DEBUG line names the rule and the file with the escape sequence and newline escaped, on a single line
 
 #### Scenario: only placeholder findings dropped from mixed report
 

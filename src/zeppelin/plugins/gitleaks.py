@@ -68,6 +68,94 @@ _DISABLE_HINT = (
     "(CLI: --disable-plugin gitleaks; TUI: Settings screen)"
 )
 
+# Longest rendering of a single report field in a log line.
+_LOG_FIELD_MAX_CHARS = 80
+
+
+# Report fields whose types the conversion-failure warning describes. A fixed
+# list on purpose: the item's own keys are untrusted and could carry a secret.
+_CONVERTED_FIELDS: tuple[str, ...] = (
+    "RuleID",
+    "File",
+    "StartLine",
+    "Commit",
+    "Secret",
+    "Match",
+    "Description",
+    "Entropy",
+    "Fingerprint",
+)
+
+
+def _describe_unconvertible(item: object) -> str:
+    """Describe a report item that failed conversion without any of its content.
+
+    An item that fails conversion is malformed by definition, so no field can
+    be trusted to hold what its name says: a RuleID, File or StartLine may
+    carry the secret or commit author data. Only JSON type names are rendered
+    (``str``, ``int``, ``list``, ...), for a fixed list of field names; never a
+    value, never one of the item's own keys.
+    """
+    if not isinstance(item, dict):
+        return f"item is {type(item).__name__}"
+    return " ".join(
+        f"{name}={type(item[name]).__name__ if name in item else 'absent'}"
+        for name in _CONVERTED_FIELDS
+    )
+
+
+def _log_safe(value: object) -> str:
+    """Render one field of a successfully converted finding for a log message.
+
+    Used for identifying fields (rule id, file path) that are legitimately
+    shown, e.g. in the debug line for a suppressed placeholder. The value comes
+    from an external process, so strings are escaped (no newlines, terminal
+    escapes or other control characters that could forge or corrupt log lines)
+    and truncated, numbers are printed as text, and any other type is shown by
+    its type name only. Never use it to log a field of an item that failed
+    conversion: use ``_describe_unconvertible`` instead.
+    """
+    if value is None:
+        return "-"
+    if isinstance(value, str):
+        # Escape only a bounded prefix so the cost is bounded; repr() escapes
+        # newlines and control characters, [1:-1] drops its quotes. The cap
+        # applies to the escaped text, suffix included.
+        text = repr(value[:_LOG_FIELD_MAX_CHARS])[1:-1]
+        if len(value) <= _LOG_FIELD_MAX_CHARS and len(text) <= _LOG_FIELD_MAX_CHARS:
+            return text
+        suffix = f"...({len(value)} chars)"
+        return text[: _LOG_FIELD_MAX_CHARS - len(suffix)] + suffix
+    if isinstance(value, int | float):
+        # repr() of a huge int raises ValueError (int max_str_digits); this
+        # helper runs inside an exception handler and must never raise.
+        with contextlib.suppress(ValueError):
+            return repr(value)[:_LOG_FIELD_MAX_CHARS]
+    return f"<{type(value).__name__}>"
+
+
+def _typed_field(
+    item: dict[str, Any],
+    name: str,
+    types: type | tuple[type, ...],
+    default: Any,
+    *,
+    nullable: bool = True,
+) -> Any:
+    """Return ``item[name]`` if it has one of ``types``, else raise TypeError.
+
+    An absent field yields ``default``, and so does null when ``nullable``.
+    ``bool`` is never accepted as a number. The error message names the field
+    only, never its value.
+    """
+    value = item.get(name, default)
+    if value is None and nullable:
+        return default
+    if isinstance(value, bool) or not isinstance(value, types):
+        raise TypeError(f"gitleaks report field {name} has the wrong type")
+    return value
+
+
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
     {
@@ -380,16 +468,16 @@ class GitleaksPlugin:
 
         findings = []
         suppressed_count = 0
-        for item in raw:
-            finding = self._convert(item, root)
+        for index, item in enumerate(raw):
+            finding = self._convert(item, root, index=index)
             if finding is None:
                 continue
             if self._is_placeholder_value(finding.match):
                 suppressed_count += 1
                 logger.debug(
                     "Suppressed placeholder finding: rule=%s file=%s match=%r",
-                    finding.rule_id,
-                    finding.file_path,
+                    _log_safe(finding.rule_id),
+                    _log_safe(finding.file_path),
                     finding.redacted_match(),
                 )
                 continue
@@ -425,37 +513,63 @@ class GitleaksPlugin:
 
         return max(self._min_confidence, min(0.99, base))
 
-    def _convert(self, item: dict[str, Any], root: Path) -> Finding | None:
-        """Convert a single gitleaks JSON result to a Finding."""
+    def _convert(
+        self, item: dict[str, Any], root: Path, *, index: int | None = None
+    ) -> Finding | None:
+        """Convert a single gitleaks JSON result to a Finding.
+
+        ``index`` is the item's position in the report, used only to identify
+        an item that fails conversion in the warning.
+        """
         try:
-            file_path = item.get("File", "")
+            # Every field is type-checked here: Finding does not check types,
+            # and a wrong-typed value that got through would raise later
+            # (e.g. a list Secret in the placeholder check) outside this
+            # handler and lose every finding of the report, not just this one.
+            rule_id = _typed_field(item, "RuleID", str, "unknown", nullable=False)
+            file_path = _typed_field(item, "File", str, "", nullable=False)
+            line_number = _typed_field(item, "StartLine", int, None)
+            commit = _typed_field(item, "Commit", str, None)
+            secret = _typed_field(item, "Secret", str, "")
+            match = _typed_field(item, "Match", str, "")
+            description = _typed_field(item, "Description", str, "")
+            entropy = _typed_field(item, "Entropy", (int, float), 0.0, nullable=False)
+            fingerprint = _typed_field(item, "Fingerprint", str, "")
+
             # gitleaks may return absolute paths; make them relative to root
             if file_path and Path(file_path).is_absolute():
                 with contextlib.suppress(ValueError):
                     file_path = str(Path(file_path).relative_to(root))
 
             return Finding(
-                rule_id=item.get("RuleID", "unknown"),
+                rule_id=rule_id,
                 category=Category.SECRET,
                 severity=Severity.CRITICAL,
-                confidence=self._compute_confidence(
-                    item.get("RuleID", "unknown"),
-                    item.get("Entropy", 0.0),
-                ),
+                confidence=self._compute_confidence(rule_id, entropy),
                 file_path=file_path,
-                line_number=item.get("StartLine"),
-                commit=item.get("Commit") or None,
+                line_number=line_number,
+                commit=commit or None,
                 # "Secret" is the extracted secret value; "Match" is the full
                 # matched line — we prefer the narrower Secret field
-                match=item.get("Secret") or item.get("Match", ""),
-                description=item.get("Description", ""),
+                match=secret or match,
+                description=description,
                 plugin=self.name,
                 metadata={
-                    "gitleaks_rule": item.get("RuleID", ""),
-                    "entropy": item.get("Entropy", 0.0),
-                    "fingerprint": item.get("Fingerprint", ""),
+                    "gitleaks_rule": rule_id if "RuleID" in item else "",
+                    "entropy": entropy,
+                    "fingerprint": fingerprint,
                 },
             )
-        except Exception:
-            logger.warning("Failed to convert gitleaks finding: %r", item)
+        except Exception as exc:
+            # The warning is content-free: the item's position, the exception
+            # type and the type names of known fields. Never a value from the
+            # item (any field of a malformed item may hold the secret or
+            # author data) and never the exception text (e.g. float() echoes
+            # the offending value).
+            logger.warning(
+                "Skipped gitleaks report item at index %s that could not be converted (%s): %s",
+                "?" if index is None else index,
+                type(exc).__name__,
+                _describe_unconvertible(item),
+            )
             return None

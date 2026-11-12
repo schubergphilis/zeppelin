@@ -1,7 +1,11 @@
 """Tests for the gitleaks wrapper plugin."""
 
 import json
+import logging
+import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1121,3 +1125,520 @@ class TestConfigSchema:
         plugin.configure({"suppress_placeholder_values": "not-a-list"})
         # Should retain defaults, not crash
         assert "REDACTED" in plugin._suppress_placeholder_values
+
+
+# ---------------------------------------------------------------------------
+# Conversion-failure warning is content-free
+# ---------------------------------------------------------------------------
+#
+# An item that fails conversion is malformed, so ANY of its fields may hold
+# the secret or commit author data, including RuleID, File and StartLine.
+# Every field of the crafted items below carries a distinct marker, as a
+# string, as a number, inside a list, and as a dict key, and no marker may
+# ever reach the log.
+
+_MARK = "zpmark"  # every string marker starts with this
+_NUM_MARKS = {
+    "RuleID": 913_570_246_801_357_901,
+    "File": 913_570_246_801_357_902,
+    "StartLine": 913_570_246_801_357_903,
+    "Entropy": 913_570_246_801_357_904,
+    "item": 913_570_246_801_357_905,
+}
+_MARKERS = (_MARK, *(str(n) for n in _NUM_MARKS.values()))
+
+
+def _mark(name: str) -> str:
+    return f"{_MARK}-{name}-value"
+
+
+def _marked_item(**overrides):
+    """A gitleaks-shaped item in which every field is a distinct marker."""
+    item = {
+        name: _mark(name)
+        for name in (
+            "RuleID",
+            "Description",
+            "Match",
+            "Secret",
+            "File",
+            "SymlinkFile",
+            "Commit",
+            "Author",
+            "Email",
+            "Date",
+            "Message",
+            "Fingerprint",
+            "StartLine",
+            "Link",
+        )
+    }
+    item.update(
+        {
+            "EndLine": _NUM_MARKS["StartLine"] + 1,
+            "StartColumn": _NUM_MARKS["StartLine"] + 2,
+            "EndColumn": _NUM_MARKS["StartLine"] + 3,
+            "Tags": [_mark("Tags")],
+            "Entropy": None,
+            # An unknown key whose NAME is a marker: the item's own keys must
+            # never be iterated into the log.
+            _mark("unknown-key"): _mark("unknown-value"),
+        }
+    )
+    item.update(overrides)
+    return item
+
+
+def _as(kind: str, field: str):
+    """The marker for ``field`` rendered as the given JSON shape."""
+    return {
+        "str": _mark(field),
+        "num": _NUM_MARKS[field],
+        "list": [_mark(field), _NUM_MARKS[field]],
+        "dict": {_mark(f"{field}-key"): _mark(field)},
+    }[kind]
+
+
+_KINDS = ("str", "num", "list", "dict")
+
+# Shapes that fail conversion. Entropy is the trigger in the first group (it
+# also carries a marker where it can); the identifying fields vary across all
+# four kinds so each is tried as a string, a number, a list and a dict key.
+_FAILING_ITEMS = {
+    **{
+        f"entropy-{ent}-{field}-{kind}": _marked_item(
+            Entropy=None if ent == "null" else _as(ent, "Entropy"), **{field: _as(kind, field)}
+        )
+        for ent in ("null", "str", "list", "dict")
+        for field in ("RuleID", "File", "StartLine")
+        for kind in _KINDS
+    },
+    # The identifying field is itself the trigger, with a valid Entropy.
+    "file-num": _marked_item(Entropy=5.1, File=_as("num", "File")),
+    "file-list": _marked_item(Entropy=5.1, File=_as("list", "File")),
+    "file-dict": _marked_item(Entropy=5.1, File=_as("dict", "File")),
+    "ruleid-list": _marked_item(Entropy=5.1, RuleID=_as("list", "RuleID")),
+    "ruleid-dict": _marked_item(Entropy=5.1, RuleID=_as("dict", "RuleID")),
+    "ruleid-empty-list": _marked_item(Entropy=5.1, RuleID=[]),
+    # Not an object at all.
+    "item-null": None,
+    "item-str": _mark("item"),
+    "item-num": _NUM_MARKS["item"],
+    "item-list": [_mark("item"), _NUM_MARKS["item"], {_mark("item-key"): 1}],
+}
+
+# The whole warning, with nothing but fixed vocabulary in it.
+_TYPE = r"(?:str|int|float|bool|NoneType|list|dict|absent)"
+_WARNING_RE = re.compile(
+    r"Skipped gitleaks report item at index (?:\?|\d+) that could not be converted"
+    r" \(\w+\): (?:item is " + _TYPE + r"|"
+    r"RuleID="
+    + _TYPE
+    + r" File="
+    + _TYPE
+    + r" StartLine="
+    + _TYPE
+    + r" Commit="
+    + _TYPE
+    + r" Secret="
+    + _TYPE
+    + r" Match="
+    + _TYPE
+    + r" Description="
+    + _TYPE
+    + r" Entropy="
+    + _TYPE
+    + r" Fingerprint="
+    + _TYPE
+    + r")"
+)
+
+
+def _gitleaks_warnings(caplog):
+    return [
+        r
+        for r in caplog.records
+        if r.name == "zeppelin.plugins.gitleaks" and r.levelno == logging.WARNING
+    ]
+
+
+def _assert_no_marker(text: str) -> None:
+    for marker in _MARKERS:
+        assert marker not in text, f"log output contains {marker!r}: {text!r}"
+
+
+class TestConversionWarningIsContentFree:
+    """SPEC plugins-gitleaks/report-parsing: the warning for an item that
+    fails conversion contains no value from the item."""
+
+    @pytest.mark.parametrize("item", list(_FAILING_ITEMS.values()), ids=list(_FAILING_ITEMS))
+    def test_failing_item_warning_contains_no_value(self, tmp_path, caplog, item):
+        report = tmp_path / "report.json"
+        report.write_text(json.dumps([None, None, None, item]))
+        plugin = GitleaksPlugin()
+        with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
+            result = plugin._parse_report(report, tmp_path)
+
+        # Skip behaviour is unchanged: the item is dropped.
+        assert result == []
+        _assert_no_marker(caplog.text)
+        warnings = _gitleaks_warnings(caplog)
+        # One warning per item: the three null fillers, then the crafted item.
+        assert len(warnings) == 4
+        message = warnings[3].getMessage()
+        assert _WARNING_RE.fullmatch(message), message
+        assert "at index 3 " in message
+        # No traceback either: it would carry the exception text.
+        assert warnings[0].exc_info is None
+
+    def test_warning_describes_field_types(self, caplog):
+        plugin = GitleaksPlugin()
+        item = _marked_item(RuleID=[], StartLine=_NUM_MARKS["StartLine"], Entropy=None)
+        del item["Fingerprint"]
+        with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
+            plugin._convert(item, Path("/repo"), index=0)
+        assert _gitleaks_warnings(caplog)[0].getMessage() == (
+            "Skipped gitleaks report item at index 0 that could not be converted (TypeError): "
+            "RuleID=list File=str StartLine=int Commit=str Secret=str Match=str "
+            "Description=str Entropy=NoneType Fingerprint=absent"
+        )
+
+    def test_non_object_item_reports_type_only(self, caplog):
+        plugin = GitleaksPlugin()
+        with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
+            plugin._convert(_mark("item"), Path("/repo"), index=5)
+        assert _gitleaks_warnings(caplog)[0].getMessage() == (
+            "Skipped gitleaks report item at index 5 that could not be converted "
+            "(AttributeError): item is str"
+        )
+
+    def test_parse_report_names_position_skips_bad_keeps_good(self, tmp_path, caplog):
+        report = tmp_path / "report.json"
+        good = {
+            "RuleID": "aws-access-key-id",
+            "File": "config/settings.py",
+            "StartLine": 7,
+            "Secret": "AKIA0000000000000000",
+            "Entropy": 3.9,
+        }
+        report.write_text(json.dumps([good, _marked_item(), good]))
+        plugin = GitleaksPlugin()
+        with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
+            findings = plugin._parse_report(report, tmp_path)
+        assert [f.rule_id for f in findings] == ["aws-access-key-id", "aws-access-key-id"]
+        assert "at index 1 " in _gitleaks_warnings(caplog)[0].getMessage()
+        _assert_no_marker(caplog.text)
+
+
+# A fully valid gitleaks item: the right type in every field the plugin reads.
+_VALID_ITEM = {
+    "RuleID": "aws-access-key-id",
+    "Description": "AWS Access Key",
+    "File": "config/settings.py",
+    "StartLine": 7,
+    "Commit": "",
+    "Secret": "AKIA0000000000000000",
+    "Match": 'aws_key = "AKIA0000000000000000"',
+    "Entropy": 3.9,
+    "Fingerprint": "config/settings.py:aws-access-key-id:7",
+}
+
+# Every JSON shape a field can hold, as a marker where the shape allows one.
+_JSON_SHAPES = {
+    "str": _mark("wrong-type"),
+    "int": _NUM_MARKS["item"],
+    "float": 1.5,
+    "bool": True,
+    "list": [_mark("wrong-type")],
+    "dict": {_mark("wrong-type-key"): _mark("wrong-type")},
+    "null": None,
+}
+
+# The shapes each field accepts. Absence takes the field's default; null is
+# accepted only where it already converted before (it means "no value").
+_ACCEPTED_SHAPES = {
+    "RuleID": {"str"},
+    "File": {"str"},
+    "StartLine": {"int", "null"},
+    "Commit": {"str", "null"},
+    "Secret": {"str", "null"},
+    "Match": {"str", "null"},
+    "Description": {"str", "null"},
+    "Entropy": {"int", "float"},
+    "Fingerprint": {"str", "null"},
+}
+
+_WRONG_TYPED_ITEMS = {
+    f"{field}-{shape}": {**_VALID_ITEM, "File": "other.py", field: value}
+    for field, accepted in _ACCEPTED_SHAPES.items()
+    for shape, value in _JSON_SHAPES.items()
+    if shape not in accepted
+}
+
+
+class TestWrongTypedFieldIsSkipped:
+    """SPEC plugins-gitleaks/report-parsing: an item with a field of the wrong
+    JSON type fails conversion like any other malformed item. It is skipped
+    with the content-free warning and the other items are kept; nothing after
+    conversion raises on it."""
+
+    @pytest.mark.parametrize(
+        "item", list(_WRONG_TYPED_ITEMS.values()), ids=list(_WRONG_TYPED_ITEMS)
+    )
+    def test_wrong_typed_item_skipped_valid_items_kept(self, tmp_path, caplog, item):
+        report = tmp_path / "report.json"
+        report.write_text(json.dumps([_VALID_ITEM, item, _VALID_ITEM]))
+        plugin = GitleaksPlugin()
+        with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
+            findings = plugin._parse_report(report, tmp_path)
+
+        assert [f.file_path for f in findings] == ["config/settings.py"] * 2
+        warnings = _gitleaks_warnings(caplog)
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert _WARNING_RE.fullmatch(message), message
+        assert "at index 1 " in message
+        _assert_no_marker(caplog.text)
+
+    @pytest.mark.parametrize(
+        ("field", "shape"),
+        [
+            (field, shape)
+            for field, accepted in _ACCEPTED_SHAPES.items()
+            for shape in sorted(accepted)
+        ],
+    )
+    def test_accepted_shapes_convert_to_well_typed_finding(self, tmp_path, field, shape):
+        value = {"str": "text", "int": 12, "float": 4.7, "null": None}[shape]
+        finding = GitleaksPlugin()._convert({**_VALID_ITEM, field: value}, tmp_path)
+        assert finding is not None
+        assert isinstance(finding.rule_id, str)
+        assert isinstance(finding.file_path, str)
+        assert finding.line_number is None or type(finding.line_number) is int
+        assert finding.commit is None or isinstance(finding.commit, str)
+        assert isinstance(finding.match, str)
+        assert isinstance(finding.description, str)
+        assert isinstance(finding.metadata["gitleaks_rule"], str)
+        assert type(finding.metadata["entropy"]) in (int, float)
+        assert isinstance(finding.metadata["fingerprint"], str)
+
+    def test_null_secret_falls_back_to_match(self, tmp_path):
+        finding = GitleaksPlugin()._convert({**_VALID_ITEM, "Secret": None}, tmp_path)
+        assert finding.match == _VALID_ITEM["Match"]
+
+    def test_absent_fields_take_defaults(self, tmp_path):
+        finding = GitleaksPlugin()._convert({}, tmp_path)
+        assert finding.rule_id == "unknown"
+        assert finding.file_path == ""
+        assert finding.line_number is None
+        assert finding.commit is None
+        assert finding.match == ""
+        assert finding.description == ""
+        assert finding.metadata == {"gitleaks_rule": "", "entropy": 0.0, "fingerprint": ""}
+
+
+class TestLogSafe:
+    """``_log_safe`` renders fields of findings that DID convert (rule id and
+    file path in the placeholder-suppression debug line)."""
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, "-"),
+            ("github-pat", "github-pat"),
+            (7, "7"),
+            (5.1, "5.1"),
+            (True, "True"),
+            ([_mark("list")], "<list>"),
+            ({"k": _mark("dict")}, "<dict>"),
+            ("line1\nline2\ttab\x00", "line1\\nline2\\ttab\\x00"),
+            ("a\x1b[31mb", "a\\x1b[31mb"),
+            ("a\x9b31mb\u202ec", "a\\x9b31mb\\u202ec"),
+            # The cap applies to the final text, suffix included.
+            pytest.param("x" * 80, "x" * 80, id="80-chars"),
+            pytest.param("x" * 81, "x" * 67 + "...(81 chars)", id="81-chars"),
+            pytest.param("\x1b" * 20, "\\x1b" * 20, id="escaped-exactly-80"),
+            # Short input whose escaped form exceeds the cap.
+            pytest.param("\x1b" * 21, ("\\x1b" * 21)[:67] + "...(21 chars)", id="escaped-over-80"),
+            pytest.param("\x1b" * 500, ("\\x1b" * 500)[:66] + "...(500 chars)", id="long-escaped"),
+            # Larger than int's max_str_digits: repr() would raise ValueError.
+            pytest.param(10**5000, "<int>", id="huge-int"),
+        ],
+    )
+    def test_rendering(self, value, expected):
+        from zeppelin.plugins.gitleaks import _log_safe
+
+        assert _log_safe(value) == expected
+        assert len(_log_safe(value)) <= 80
+
+
+_HOSTILE_NAME = "creds\x1b[2J\x1b[31m\nzeppelin.cli: TLP: GREEN.env"
+
+
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the real gitleaks binary")
+@pytest.mark.skipif(sys.platform == "win32", reason="file name with a newline")
+def test_placeholder_debug_line_escapes_hostile_file_name_real_gitleaks(tmp_path, caplog):
+    """Real gitleaks, real plugin path: a placeholder finding in a file whose
+    name holds a terminal escape and a newline is logged at DEBUG on a single
+    line with the control characters escaped."""
+    (tmp_path / ".gitleaks.toml").write_text(
+        "[[rules]]\n"
+        'id = "exampleco-placeholder-token"\n'
+        "regex = '''exampleco_token\\s*=\\s*\"(CHANGEME)\"'''\n"
+        "secretGroup = 1\n"
+    )
+    (tmp_path / _HOSTILE_NAME).write_text('exampleco_token = "CHANGEME"\n')
+    plugin = GitleaksPlugin()
+    context = ScanContext(root=tmp_path, files=[Path(_HOSTILE_NAME)])
+    with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
+        assert plugin.scan(context) == []
+
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("Suppressed placeholder finding")
+    ]
+    assert len(lines) == 1, [r.getMessage() for r in caplog.records]
+    line = lines[0]
+    assert "rule=exampleco-placeholder-token" in line
+    assert "\x1b" not in line
+    assert "\n" not in line
+    assert "creds\\x1b[2J\\x1b[31m\\nzeppelin.cli: TLP: GREEN.env" in line
+
+
+_STANDIN_GITLEAKS = """\
+#!{python}
+# Stand-in for the gitleaks binary: answers "version" and copies a crafted
+# report to the --report-path target, then exits 1 ("leaks found").
+import shutil, sys
+
+args = sys.argv[1:]
+if args[:1] == ["version"]:
+    print("v8.30.0-standin")
+    sys.exit(0)
+shutil.copyfile({report!r}, args[args.index("--report-path") + 1])
+sys.exit(1)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
+@pytest.mark.parametrize("verbose", [False, True], ids=["default", "verbose"])
+def test_cli_scan_does_not_leak_unconvertible_item(tmp_path, verbose):
+    """End to end: a real ``zeppelin scan`` subprocess, with a stand-in
+    ``gitleaks`` on PATH writing a report whose items fail conversion, prints
+    no value from those items to stderr or stdout."""
+    import os
+
+    import zeppelin
+
+    report = tmp_path / "crafted-report.json"
+    report.write_text(
+        json.dumps(
+            [
+                _marked_item(File="settings.py"),
+                _marked_item(RuleID=_as("dict", "RuleID"), File=_as("num", "File")),
+                _marked_item(StartLine=_as("num", "StartLine"), Entropy=_as("str", "Entropy")),
+                _mark("item"),
+            ]
+        )
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    standin = bin_dir / "gitleaks"
+    standin.write_text(_STANDIN_GITLEAKS.format(python=sys.executable, report=str(report)))
+    standin.chmod(0o755)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "settings.py").write_text("DEBUG = False\n")
+    (repo / ".zeppelin.toml").write_text('[plugins]\nenabled = ["gitleaks"]\n')
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    src_dir = str(Path(zeppelin.__file__).resolve().parent.parent)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src_dir, env.get("PYTHONPATH")) if p)
+
+    cmd = [
+        sys.executable,
+        "-c",
+        "from zeppelin.cli import _cli_entry; _cli_entry()",
+        "scan",
+        str(repo),
+        "--no-cache",
+        "--non-interactive",
+    ]
+    if verbose:
+        cmd.append("-v")
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120, check=False)
+
+    _assert_no_marker(proc.stderr)
+    _assert_no_marker(proc.stdout)
+    # The conversion path was really exercised, once per item.
+    for index in range(4):
+        assert f"Skipped gitleaks report item at index {index} " in proc.stderr, proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
+def test_cli_scan_keeps_valid_finding_beside_wrong_typed_items(tmp_path):
+    """End to end: a real ``zeppelin scan`` subprocess, with a stand-in
+    ``gitleaks`` writing one valid item beside items whose Secret is a list
+    and whose RuleID is a number. The valid finding is reported, the bad items
+    are skipped with a warning, and the plugin does not error."""
+    import os
+
+    import zeppelin
+
+    report = tmp_path / "crafted-report.json"
+    report.write_text(
+        json.dumps(
+            [
+                {**_VALID_ITEM, "File": "settings.py", "StartLine": 2},
+                {**_WRONG_TYPED_ITEMS["Secret-list"], "File": "settings.py"},
+                {**_WRONG_TYPED_ITEMS["RuleID-int"], "File": "settings.py"},
+            ]
+        )
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    standin = bin_dir / "gitleaks"
+    standin.write_text(_STANDIN_GITLEAKS.format(python=sys.executable, report=str(report)))
+    standin.chmod(0o755)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "settings.py").write_text('DEBUG = False\naws_key = "AKIA0000000000000000"\n')
+    (repo / ".zeppelin.toml").write_text('[plugins]\nenabled = ["gitleaks"]\n')
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    src_dir = str(Path(zeppelin.__file__).resolve().parent.parent)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src_dir, env.get("PYTHONPATH")) if p)
+
+    cmd = [
+        sys.executable,
+        "-c",
+        "from zeppelin.cli import _cli_entry; _cli_entry()",
+        "scan",
+        str(repo),
+        "--no-cache",
+        "--non-interactive",
+        "--format",
+        "json",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120, check=False)
+
+    assert "raised an error" not in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+    for index in (1, 2):
+        assert f"Skipped gitleaks report item at index {index} " in proc.stderr, proc.stderr
+    assert "at index 0 " not in proc.stderr
+    _assert_no_marker(proc.stderr)
+    _assert_no_marker(proc.stdout)
+    result = json.loads(proc.stdout)
+    assert result["tlp_level"] == "red", proc.stdout
+    gitleaks_findings = [f for f in result["findings"] if f["plugin"] == "gitleaks"]
+    assert [(f["rule_id"], f["file_path"], f["line_number"]) for f in gitleaks_findings] == [
+        ("aws-access-key-id", "settings.py", 2)
+    ]
