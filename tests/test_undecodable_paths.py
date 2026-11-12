@@ -22,6 +22,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,7 @@ import threading
 import tomllib
 import unicodedata
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -336,15 +338,23 @@ class TestGitleaksNameMapping:
         assert "file_attribution" not in kept.metadata
         assert kept.description == ""
 
-    def test_secret_of_an_out_of_scope_twin_is_not_pinned_on_a_clean_file(
+    def test_secret_held_only_by_an_out_of_scope_twin_is_flagged_on_the_in_scope_file(
         self, tmp_path: Path
     ) -> None:
         # The twin holding the secret is excluded (or unchanged in a diff
-        # scan): the finding belongs to it, so it is dropped, not moved.
+        # scan). Nothing proves the item is that file's, so it is never
+        # dropped: it cannot be confirmed in the in-scope file either, so it
+        # is reported there as a guess, flagged, and the note says why.
         _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
         _make_file(tmp_path, b"conf\xe8.env", b"nothing here\n")
-        kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], [os.fsdecode(b"conf\xe8.env")])
-        assert kept == []
+        in_scope = os.fsdecode(b"conf\xe8.env")
+        (kept,) = self._filter(tmp_path, [_finding("conf\ufffd.env")], [in_scope])
+        assert kept.file_path == in_scope
+        assert kept.metadata["file_attribution"] == "ambiguous-file-name"
+        assert kept.metadata["file_attribution_candidates"] == ["conf\\xe8.env"]
+        assert "could not be found in any of them" in kept.description
+        assert "A file outside this scan" in kept.description
+        assert "xe9" not in kept.description  # a report never names an excluded file
 
     def test_single_twin_on_disk_out_of_scope_is_dropped(self, tmp_path: Path) -> None:
         _make_file(tmp_path, b"conf\xe9.env", b"token = example-match\n")
@@ -392,7 +402,7 @@ class TestGitleaksNameMapping:
         kept = self._filter(tmp_path, [_finding("d\ufffd/app.env")], files)
         assert [f.file_path for f in kept] == [os.fsdecode(b"d\xe9/app.env")]
 
-    # -- what an out-of-scope twin may absorb ---------------------------------
+    # -- a file outside the scan never takes a report item away ---------------
 
     def _twins(self, tmp_path: Path, in_scope: bytes, excluded: bytes) -> list[str]:
         """``conf\\xe9.env`` (in scope) and ``conf\\xe8.env`` (excluded); returns the scope."""
@@ -404,32 +414,55 @@ class TestGitleaksNameMapping:
         self, tmp_path: Path
     ) -> None:
         # gitleaks found the secret in the in-scope file (base64, line 3) and
-        # in the excluded twin (literally, line 1). The twin explains only the
-        # line-1 item; the line-3 item stays with the in-scope file, flagged.
+        # in the excluded twin (literally, line 1). Neither item can be
+        # confirmed in the in-scope file, so both are reported there, flagged.
         files = self._twins(
             tmp_path, b"# a\n# b\nblob: ZXhhbXBsZQ==\n", b"token = example-match\n"
         )
         from_twin = _finding("conf\ufffd.env")
         from_in_scope = dataclasses.replace(from_twin, line_number=3)
         kept = self._filter(tmp_path, [from_twin, from_in_scope], files)
-        assert [(f.file_path, f.line_number) for f in kept] == [(files[0], 3)]
-        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+        assert [(f.file_path, f.line_number) for f in kept] == [(files[0], 1), (files[0], 3)]
+        assert all(f.metadata["file_attribution"] == "ambiguous-file-name" for f in kept)
 
-    def test_excluded_twin_absorbs_at_most_one_identical_item(self, tmp_path: Path) -> None:
-        # Both files yield the same (line, rule, secret) item, the in-scope one
-        # only after decoding. One item is the twin's; the other is not.
-        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", b"token = example-match\n")
-        kept = self._filter(
-            tmp_path, [_finding("conf\ufffd.env"), _finding("conf\ufffd.env")], files
-        )
+    @pytest.mark.parametrize(
+        "excluded",
+        [
+            _HOLDER_LINE,  # holds the value as written, on the reported line
+            _HOLDER_LINE[:-1] + _IGNORE_COMMENT,  # ... on a line gitleaks skips
+            b"# a\n" + _HOLDER_LINE,  # ... on another line
+            b"nothing here\n",
+        ],
+        ids=["literal", "inline-ignore", "other-line", "clean"],
+    )
+    @pytest.mark.parametrize("commit", [None, "0123abc"], ids=["tree", "history"])
+    def test_whatever_an_excluded_twin_holds_the_item_stays_with_the_in_scope_file(
+        self, tmp_path: Path, excluded: bytes, commit: str | None
+    ) -> None:
+        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", excluded)
+        reported = dataclasses.replace(_finding("conf\ufffd.env"), commit=commit)
+        kept = self._filter(tmp_path, [reported], files)
         assert [f.file_path for f in kept] == files
         assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
 
-    def test_history_item_is_never_absorbed_by_current_content(self, tmp_path: Path) -> None:
-        # A finding from a commit cannot be explained by what a file holds now.
-        files = self._twins(tmp_path, b"nothing now\n", b"token = example-match\n")
-        historical = dataclasses.replace(_finding("conf\ufffd.env"), commit="0123abc")
-        kept = self._filter(tmp_path, [historical], files)
+    def test_symlink_twin_out_of_scope_takes_nothing(self, tmp_path: Path) -> None:
+        _make_file(tmp_path, b"conf\xe9.env", b"blob: ZXhhbXBsZQ==\n")
+        (tmp_path / "vault").mkdir()
+        (tmp_path / "vault" / "real.env").write_bytes(b"token = example-match\n")
+        os.symlink(b"vault/real.env", os.path.join(os.fsencode(tmp_path), b"conf\xe8.env"))
+        files = [os.fsdecode(b"conf\xe9.env")]
+        kept = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert [f.file_path for f in kept] == files
+        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+
+    def test_twin_behind_a_symlinked_directory_takes_nothing(self, tmp_path: Path) -> None:
+        os.mkdir(os.path.join(os.fsencode(tmp_path), b"d\xe9"))
+        _make_file(tmp_path / os.fsdecode(b"d\xe9"), b"app.env", b"blob: ZXhhbXBsZQ==\n")
+        (tmp_path / "vault").mkdir()
+        (tmp_path / "vault" / "app.env").write_bytes(b"token = example-match\n")
+        os.symlink(b"vault", os.path.join(os.fsencode(tmp_path), b"d\xe8"))
+        files = [os.fsdecode(b"d\xe9/app.env")]
+        kept = self._filter(tmp_path, [_finding("d\ufffd/app.env")], files)
         assert [f.file_path for f in kept] == files
         assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
 
@@ -439,128 +472,119 @@ class TestGitleaksNameMapping:
         assert kept.metadata["file_attribution_candidates"] == ["conf\\xe9.env"]
         assert "xe8" not in kept.description
 
-    # -- an out-of-scope twin gitleaks did not report absorbs nothing ---------
+    def test_note_mentions_a_file_outside_the_scan_only_when_there_is_one(
+        self, tmp_path: Path
+    ) -> None:
+        _make_file(tmp_path, b"conf\xe9.env", b"one\n")
+        _make_file(tmp_path, b"conf\xe8.env", b"two\n")
+        both = [os.fsdecode(b"conf\xe9.env"), os.fsdecode(b"conf\xe8.env")]
+        reported = [_finding("conf\ufffd.env")]
+        all_in_scope = self._filter(tmp_path, reported, both)
+        one_excluded = self._filter(tmp_path, reported, both[:1])
+        assert all("outside this scan" not in f.description for f in all_in_scope)
+        assert "outside this scan" in one_excluded[0].description
 
-    def test_twin_muted_by_an_inline_ignore_comment_absorbs_nothing(self, tmp_path: Path) -> None:
-        # gitleaks skips a line carrying its inline ignore comment, so the one
-        # item it reports is the in-scope file's (decoded from base64 there).
-        muted = _HOLDER_LINE[:-1] + _IGNORE_COMMENT
-        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", muted)
-        kept = self._filter(tmp_path, [_finding("conf�.env")], files)
-        assert [f.file_path for f in kept] == files
-        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+    def test_files_outside_the_scan_are_never_read(self, tmp_path: Path, monkeypatch) -> None:
+        from zeppelin.plugins import gitleaks
 
-    def test_ignore_comment_after_a_multi_line_secret_mutes_the_twin(self, tmp_path: Path) -> None:
-        # The comment counts on every line the secret spans, not only the first.
-        spanning = "first-half\nsecond-half"
-        muted = b"key: first-half\nsecond-half" + _IGNORE_COMMENT
-        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", muted)
-        kept = self._filter(tmp_path, [_finding("conf�.env", match=spanning)], files)
-        assert [f.file_path for f in kept] == files
+        files = self._twins(tmp_path, b"blob: ZXhhbXBsZQ==\n", b"token = example-match\n")
+        read: list[str] = []
+        real = gitleaks._holds_secret
 
-    def test_ignore_comment_on_another_line_does_not_stop_absorption(self, tmp_path: Path) -> None:
-        # Only the lines holding the secret matter: this twin's secret line is
-        # not muted, gitleaks reported it, and the clean in-scope file stays clean.
-        holder = b"token = example-match\n" + b"other = 1  # gitleaks:allow\n"
-        files = self._twins(tmp_path, b"nothing here\n", b"# gitleaks:allow\n" + holder)
-        reported = dataclasses.replace(_finding("conf�.env"), line_number=2)
-        assert self._filter(tmp_path, [reported], files) == []
+        def recording(path, secret, line):
+            read.append(os.path.basename(path))
+            return real(path, secret, line)
 
-    def test_symlink_twin_absorbs_nothing(self, tmp_path: Path) -> None:
-        # gitleaks does not follow symbolic links: it never reported the twin.
+        monkeypatch.setattr(gitleaks, "_holds_secret", recording)
+        self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert read == files
+
+    def test_in_scope_twin_holding_the_secret_is_confirmed_beside_an_excluded_twin(
+        self, tmp_path: Path
+    ) -> None:
+        files = self._twins(tmp_path, b"token = example-match\n", b"token = example-match\n")
+        (kept,) = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert kept.file_path == files[0]
+        assert "file_attribution" not in kept.metadata
+
+    def test_only_file_with_its_reported_name_needs_no_confirmation(self, tmp_path: Path) -> None:
+        # No other file shares the name, so there is nothing to tell apart: a
+        # secret gitleaks decoded is this file's, unflagged.
         _make_file(tmp_path, b"conf\xe9.env", b"blob: ZXhhbXBsZQ==\n")
-        (tmp_path / "vault").mkdir()
-        (tmp_path / "vault" / "real.env").write_bytes(b"token = example-match\n")
-        os.symlink(b"vault/real.env", os.path.join(os.fsencode(tmp_path), b"conf\xe8.env"))
         files = [os.fsdecode(b"conf\xe9.env")]
-        kept = self._filter(tmp_path, [_finding("conf�.env")], files)
-        assert [f.file_path for f in kept] == files
-        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+        (kept,) = self._filter(tmp_path, [_finding("conf\ufffd.env")], files)
+        assert kept.file_path == files[0]
+        assert "file_attribution" not in kept.metadata
 
-    def test_twin_behind_a_symlinked_directory_absorbs_nothing(self, tmp_path: Path) -> None:
-        os.mkdir(os.path.join(os.fsencode(tmp_path), b"d\xe9"))
-        _make_file(tmp_path / os.fsdecode(b"d\xe9"), b"app.env", b"blob: ZXhhbXBsZQ==\n")
-        (tmp_path / "vault").mkdir()
-        (tmp_path / "vault" / "app.env").write_bytes(b"token = example-match\n")
-        os.symlink(b"vault", os.path.join(os.fsencode(tmp_path), b"d\xe8"))
-        files = [os.fsdecode(b"d\xe9/app.env")]
-        kept = self._filter(tmp_path, [_finding("d�/app.env")], files)
-        assert [f.file_path for f in kept] == files
-        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+    # -- the guarantee: an item with an in-scope candidate is never dropped ---
 
-    def test_second_twin_still_absorbs_when_the_first_is_muted(self, tmp_path: Path) -> None:
-        # A muted twin is passed over, not a reason to stop looking: the third
-        # file holds the secret unmuted and accounts for the item.
-        muted = _HOLDER_LINE[:-1] + _IGNORE_COMMENT
-        files = self._twins(tmp_path, b"nothing here\n", muted)
-        _make_file(tmp_path, b"conf\xea.env", b"token = example-match\n")
-        assert self._filter(tmp_path, [_finding("conf�.env")], files) == []
+    _BODIES: ClassVar[dict[str, bytes]] = {
+        "clean": b"nothing here\n",
+        "line1": _HOLDER_LINE,
+        "line3": b"# a\n# b\n" + _HOLDER_LINE,
+        "inline-ignore": _HOLDER_LINE[:-1] + _IGNORE_COMMENT,
+        "encoded": b"blob: ZXhhbXBsZQ==\n",
+        "two-line": b"token =\n  example-match\n",
+        "binary": b"\x00\x01" + _HOLDER_LINE,
+        "empty": b"",
+    }
+    # A symbolic link to a file holding the value, and a FIFO, have no body.
+    _KINDS = (*_BODIES, "symlink", "fifo")
+    _HOLDING = frozenset({"line1", "line3", "inline-ignore", "two-line", "binary", "symlink"})
 
-    # -- an item gitleaks decoded is never an out-of-scope literal holder's -----
-
-    def _filter_report(
-        self, root: Path, items: list[tuple[int, list[str] | None]], files: list[str]
-    ) -> list[Finding]:
-        """Parse a fabricated gitleaks report of (line, tags) items, then filter it."""
-        from zeppelin.plugins.gitleaks import GitleaksPlugin
-
-        value = _finding("unused").match
-        report = [
-            {"File": "conf�.env", "RuleID": "rule", "StartLine": line, "Secret": value}
-            | ({} if tags is None else {"Tags": tags})
-            for line, tags in items
-        ]
-        report_path = root.parent / f"{root.name}-gitleaks-report.json"
-        report_path.write_text(json.dumps(report), encoding="utf-8")
-        plugin = GitleaksPlugin()
-        parsed = plugin._parse_report(report_path, root)
-        context = ScanContext(root=root, files=[Path(f) for f in files])
-        return plugin._filter_excluded(parsed, context)
-
-    @pytest.mark.parametrize("encoding", ["base64", "hex", "percent", "unicode"])
-    def test_decoded_item_is_never_absorbed(self, tmp_path: Path, encoding: str) -> None:
-        # The excluded twin holds the value literally on the reported line and
-        # nothing mutes it visibly, but gitleaks says it found this item by
-        # decoding: no literal holder produced it, so it is the in-scope file's.
-        root = tmp_path / "repo"
-        root.mkdir()
-        files = self._twins(root, b"blob: ZXhhbXBsZQ==\n", _HOLDER_LINE)
-        tags = [f"decoded:{encoding}", "decode-depth:1"]
-        kept = self._filter_report(root, [(1, tags)], files)
-        assert [f.file_path for f in kept] == files
-        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
-
-    @pytest.mark.parametrize("decoded_first", [True, False])
-    def test_literal_item_is_absorbed_and_its_decoded_double_is_kept(
-        self, tmp_path: Path, decoded_first: bool
+    @pytest.mark.parametrize("seed", range(250))
+    def test_item_with_an_in_scope_candidate_always_yields_a_finding(
+        self, tmp_path: Path, seed: int
     ) -> None:
-        # Two items with the same file, line, rule and value (so the same
-        # finding id): the undecoded one is the excluded twin's, the decoded
-        # one is not, whichever comes first in the report.
-        root = tmp_path / "repo"
-        root.mkdir()
-        files = self._twins(root, b"blob: ZXhhbXBsZQ==\n", _HOLDER_LINE)
-        items: list[tuple[int, list[str] | None]] = [(1, ["decoded:base64"]), (1, [])]
-        kept = self._filter_report(root, items if decoded_first else items[::-1], files)
-        assert [f.file_path for f in kept] == files
-        assert kept[0].metadata["file_attribution"] == "ambiguous-file-name"
+        """Random twins, scopes, contents and report items; the rule, as properties.
 
-    @pytest.mark.parametrize("tags", [None, [], ["decode-depth:1"], ["key", "undecoded:x"]])
-    def test_item_without_a_decoded_tag_is_still_absorbed(
-        self, tmp_path: Path, tags: list[str] | None
-    ) -> None:
-        # The genuine excluded twin: its own item must not land on the clean file.
-        root = tmp_path / "repo"
-        root.mkdir()
-        files = self._twins(root, b"nothing here\n", _HOLDER_LINE)
-        assert self._filter_report(root, [(1, tags)], files) == []
+        For any report item under a lossy name: with no in-scope candidate
+        nothing is returned; with at least one, at least one finding is
+        returned, only for in-scope candidates; and a finding is unflagged
+        only when its file holds the secret or is the only file with that
+        reported name — a guess is always flagged, on every in-scope candidate.
+        """
+        rng = random.Random(seed)
+        names = [b"conf\xe8.env", b"conf\xe9.env", b"conf\xea.env", "conf\ufffd.env".encode()]
+        (tmp_path / "vault.env").write_bytes(_HOLDER_LINE)
+        holders: dict[str, bool] = {}
+        for name in rng.sample(names, rng.randint(1, len(names))):
+            kind = rng.choice(self._KINDS)
+            target = os.path.join(os.fsencode(tmp_path), name)
+            if kind == "symlink":
+                os.symlink(b"vault.env", target)
+            elif kind == "fifo":
+                if not hasattr(os, "mkfifo"):
+                    kind = "clean"
+                else:
+                    os.mkfifo(target)
+            if kind in self._BODIES:
+                _make_file(tmp_path, name, self._BODIES[kind])
+            holders[os.fsdecode(name)] = kind in self._HOLDING
+        on_disk = sorted(holders)
+        in_scope = sorted(rng.sample(on_disk, rng.randint(0, len(on_disk))))
+        reported = dataclasses.replace(
+            _finding("conf\ufffd.env"),
+            line_number=rng.choice([None, 1, 2, 3, 7]),
+            commit=rng.choice([None, "0123abc"]),
+        )
 
-    def test_decoded_tags_stay_out_of_the_finding(self, tmp_path: Path) -> None:
-        root = tmp_path / "repo"
-        root.mkdir()
-        files = self._twins(root, b"blob: ZXhhbXBsZQ==\n", b"nothing here\n")
-        (kept,) = self._filter_report(root, [(1, ["decoded:base64", "decode-depth:1"])], files)
-        assert "decod" not in json.dumps(kept.metadata) + kept.description
+        kept = self._filter(tmp_path, [reported], [*in_scope, "vault.env"])
+
+        layout = f"seed {seed}: on disk {holders}, in scope {in_scope}, item {reported}"
+        if not in_scope:
+            assert kept == [], layout
+            return
+        assert kept, f"a report item with an in-scope candidate was dropped ({layout})"
+        assert {f.file_path for f in kept} <= set(in_scope), layout
+        flagged = [f for f in kept if f.metadata.get("file_attribution")]
+        if flagged:
+            assert len(flagged) == len(kept), layout
+            assert sorted(f.file_path for f in kept) == in_scope, layout
+            assert not any(holders[name] for name in in_scope), layout
+        else:
+            alone = len(on_disk) == 1
+            assert all(holders[f.file_path] or alone for f in kept), layout
 
     # -- the secret is in an in-scope twin, but not on the reported line ---------
 
@@ -789,6 +813,48 @@ class TestScanCli:
         assert (code, payload["tlp_level"]) == (0, "green")
         assert [f["file_path"] for f in payload["findings"] if f["allowed"]] == [KEYSTORE_SHOWN]
 
+    def test_second_baseline_adds_nothing(self, keystore_repo: Path, xdg: Path) -> None:
+        # The writer must spell the entry printably (a strict UTF-8 encode of
+        # the operating-system name raises) and the next run must find the
+        # finding covered.
+        allow_file = keystore_repo / ".zeppelin-allow"
+        first = _zeppelin(
+            "baseline", ".", "--reason", "synthetic test", cwd=keystore_repo, xdg=xdg
+        )
+        assert first.returncode == 0, _stdout(first, xdg)
+        assert "Added 1 entries" in _stdout(first, xdg)
+        written = allow_file.read_bytes()
+        assert [e["match"] for e in tomllib.loads(written.decode("utf-8"))["allow"]] == [
+            KEYSTORE_SHOWN
+        ]
+
+        second = _zeppelin(
+            "baseline", ".", "--reason", "synthetic test", cwd=keystore_repo, xdg=xdg
+        )
+        assert second.returncode == 0, _stdout(second, xdg)
+        assert "No new findings to baseline." in _stdout(second, xdg)
+        assert allow_file.read_bytes() == written
+
+    def test_baseline_recognises_an_existing_entry_by_its_printable_match(
+        self, keystore_repo: Path, xdg: Path
+    ) -> None:
+        # baseline skips a finding whose (rule_id, match) is already in the
+        # allow file, whatever that entry's scope. The file holds the printable
+        # spelling, so the comparison must use it: here the entry is scoped to
+        # another directory, so the finding is still active and only this
+        # comparison keeps baseline from writing a second entry.
+        allow_file = keystore_repo / ".zeppelin-allow"
+        allow_file.write_text(
+            '[[allow]]\nrule_id = "binary-keystore"\nmatch = "schl\\\\xfcssel.jks"\n'
+            'path = "elsewhere/"\nreason = "synthetic test"\n',
+            encoding="utf-8",
+        )
+        written = allow_file.read_bytes()
+        proc = _zeppelin("baseline", ".", "--reason", "synthetic test", cwd=keystore_repo, xdg=xdg)
+        assert proc.returncode == 0, _stdout(proc, xdg)
+        assert "(1 already covered in .zeppelin-allow)" in _stdout(proc, xdg)
+        assert allow_file.read_bytes() == written
+
     def test_path_copied_from_the_report_suppresses(self, keystore_repo: Path, xdg: Path) -> None:
         _code, payload = _scan_json(keystore_repo, xdg, "--no-cache")
         reported = payload["findings"][0]["file_path"]
@@ -854,14 +920,26 @@ def test_gitleaks_finding_in_undecodable_file_is_reported(tmp_path: Path, xdg: P
 
 @pytest.mark.real_gitleaks
 @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
-def test_gitleaks_secret_of_excluded_twin_is_not_reported(tmp_path: Path, xdg: Path) -> None:
-    """The secret is in an excluded file; its clean twin must not inherit it."""
+def test_gitleaks_secret_of_excluded_twin_is_flagged_on_the_in_scope_twin(
+    tmp_path: Path, xdg: Path
+) -> None:
+    """Only the excluded file holds the secret: its in-scope twin gets a flagged finding, RED."""
     config = 'exclude_paths = ["conf\\\\xe9.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
     repo = _repo(tmp_path, config)
     _make_file(repo, b"conf\xe9.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
     _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
     code, payload = _scan_json(repo, xdg, "--no-cache")
-    assert (code, payload["findings"]) == (0, [])
+    assert (code, payload["tlp_level"]) == (2, "red"), payload
+    (finding,) = payload["findings"]
+    assert (finding["file_path"], finding["line_number"]) == ("conf\\xe8.env", 1)
+    assert finding["metadata"]["file_attribution"] == "ambiguous-file-name"
+    assert finding["metadata"]["file_attribution_candidates"] == ["conf\\xe8.env"]
+    assert "A file outside this scan" in finding["description"]
+
+    proc = _zeppelin("scan", ".", "--non-interactive", "--no-cache", cwd=repo, xdg=xdg)
+    assert _stdout(proc, xdg).count("[ambiguous-file]") == 1
+    proc = _zeppelin("scan", ".", "--no-cache", cwd=repo, xdg=xdg)
+    assert "[ambiguous-file]" in _stdout(proc, xdg)
 
 
 @pytest.mark.real_gitleaks
@@ -906,16 +984,21 @@ def _b64_token_lines() -> bytes:
 @pytest.mark.real_gitleaks
 @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
 class TestExcludedTwinCannotSwallowAnInScopeSecret:
-    """An out-of-scope twin holding the secret literally must not hide the in-scope finding."""
+    """An out-of-scope twin holding the secret literally must not hide the in-scope finding.
+
+    gitleaks reports the secret twice under the shared name: line 1 (the
+    out-of-scope twin's literal copy) and line 3 (the in-scope file's encoded
+    copy). Neither can be confirmed in the in-scope file, so both are reported
+    against it, flagged.
+    """
 
     def _assert_in_scope_flagged(self, code: int, payload: dict) -> None:
-        assert code == 2, payload
-        found = [(f["file_path"], f["line_number"]) for f in payload["findings"]]
-        assert found == [("conf\\xe9.env", 3)]
-        assert payload["findings"][0]["metadata"]["file_attribution"] == "ambiguous-file-name"
-        assert payload["findings"][0]["metadata"]["file_attribution_candidates"] == [
-            "conf\\xe9.env"
-        ]
+        assert (code, payload["tlp_level"]) == (2, "red"), payload
+        found = sorted((f["file_path"], f["line_number"]) for f in payload["findings"])
+        assert found == [("conf\\xe9.env", 1), ("conf\\xe9.env", 3)]
+        for finding in payload["findings"]:
+            assert finding["metadata"]["file_attribution"] == "ambiguous-file-name"
+            assert finding["metadata"]["file_attribution_candidates"] == ["conf\\xe9.env"]
 
     def test_excluded_twin(self, tmp_path: Path, xdg: Path) -> None:
         config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
@@ -935,9 +1018,11 @@ class TestExcludedTwinCannotSwallowAnInScopeSecret:
         _git(repo, "commit", "-qm", "change: adds the encoded token")
         self._assert_in_scope_flagged(*_scan_json(repo, xdg, "--changed-since", "HEAD~1"))
 
-    def test_clean_change_beside_an_unchanged_secret_twin_is_green(
+    def test_clean_change_beside_an_unchanged_secret_twin_is_flagged(
         self, tmp_path: Path, xdg: Path
     ) -> None:
+        # Diff mode, only the unchanged twin holds the secret: the changed,
+        # clean twin gets the finding as a flagged guess, RED.
         repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
         _make_file(repo, b"conf\xe9.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
         _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
@@ -949,7 +1034,11 @@ class TestExcludedTwinCannotSwallowAnInScopeSecret:
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "change: only the clean twin")
         code, payload = _scan_json(repo, xdg, "--changed-since", "HEAD~1")
-        assert (code, payload["findings"]) == (0, [])
+        assert (code, payload["tlp_level"]) == (2, "red"), payload
+        (finding,) = payload["findings"]
+        assert (finding["file_path"], finding["line_number"]) == ("conf\\xe8.env", 1)
+        assert finding["metadata"]["file_attribution"] == "ambiguous-file-name"
+        assert "A file outside this scan" in finding["description"]
 
     def test_history_finding_beside_an_excluded_twin(self, tmp_path: Path, xdg: Path) -> None:
         config = (
@@ -976,6 +1065,12 @@ class TestExcludedTwinCannotSwallowAnInScopeSecret:
 _TOKEN = "ghp_" + "".join("q7Wz2Kx9Lm"[(i * 7) % 10] for i in range(36))
 
 
+def _synthetic_value() -> str:
+    """Derived at run time: a synthetic value with enough entropy for gitleaks' generic rule."""
+    digest = hashlib.sha256(b"exampleco synthetic value").digest()
+    return base64.b32encode(digest).decode().lower()[:36]
+
+
 def _b64_token_line() -> bytes:
     """The token base64-encoded on line 1 (gitleaks decodes it; raw bytes cannot confirm it)."""
     return b"blob: " + base64.b64encode(f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode()) + b"\n"
@@ -984,7 +1079,12 @@ def _b64_token_line() -> bytes:
 @pytest.mark.real_gitleaks
 @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
 class TestTwinGitleaksDidNotReport:
-    """An excluded twin gitleaks skipped cannot account for the item gitleaks did report."""
+    """gitleaks skipped the excluded twin, so its one report item is the in-scope file's.
+
+    Zeppelin does not evaluate why gitleaks skipped a file (an inline ignore
+    comment, a symbolic link, the repository's gitleaks configuration): no
+    file outside the scan ever takes a report item away.
+    """
 
     def _assert_in_scope_flagged(self, repo: Path, xdg: Path, shown: str) -> None:
         code, payload = _scan_json(repo, xdg, "--no-cache")
@@ -1028,9 +1128,6 @@ class TestTwinGitleaksDidNotReport:
     def test_twin_muted_by_a_gitleaks_configuration_allow_list(
         self, tmp_path: Path, xdg: Path
     ) -> None:
-        # Zeppelin does not evaluate the repository's gitleaks configuration,
-        # but gitleaks tags the one item it reports as decoded, and a decoded
-        # item cannot be the excluded twin's literal value.
         config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
         repo = _repo(tmp_path, config)
         (repo / ".gitleaks.toml").write_text(
@@ -1041,18 +1138,30 @@ class TestTwinGitleaksDidNotReport:
         _make_file(repo, b"conf\xe9.env", _b64_token_line())
         _make_file(repo, b"conf\xe8.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
         self._assert_in_scope_flagged(repo, xdg, "conf\\xe9.env")
-        proc = _zeppelin("scan", ".", "--format", "json", "--no-cache", cwd=repo, xdg=xdg)
-        assert "decoded:" not in _stdout(proc, xdg)  # the tag is not part of any output
 
-    def test_genuine_excluded_twin_beside_a_clean_file_stays_green(
+    def test_value_on_the_line_after_its_key_beside_a_muted_twin(
         self, tmp_path: Path, xdg: Path
     ) -> None:
+        # The excluded twin holds the value as written on line 1, muted by the
+        # repository's gitleaks configuration. The in-scope file holds the key
+        # on line 1 and the value on line 2; gitleaks reports it on line 1,
+        # the muted twin's line. The in-scope file holds the value, so the
+        # finding is its own, unflagged.
         config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
         repo = _repo(tmp_path, config)
-        _make_file(repo, b"conf\xe9.env", b"NOTHING = here\n")
-        _make_file(repo, b"conf\xe8.env", f'GITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+        (repo / ".gitleaks.toml").write_text(
+            "[extend]\nuseDefault = true\n\n"
+            '[allowlist]\nregexTarget = "line"\nregexes = ["^MUTED_KEY"]\n',
+            encoding="utf-8",
+        )
+        value = _synthetic_value()
+        _make_file(repo, b"conf\xe9.env", b"api_key =\n  " + f'"{value}"\n'.encode())
+        _make_file(repo, b"conf\xe8.env", f'MUTED_KEY = "{value}"\n'.encode())
         code, payload = _scan_json(repo, xdg, "--no-cache")
-        assert (code, payload["findings"]) == (0, [])
+        assert (code, payload["tlp_level"]) == (2, "red"), payload
+        found = [(f["file_path"], f["line_number"]) for f in payload["findings"]]
+        assert found == [("conf\\xe9.env", 1)]
+        assert "file_attribution" not in payload["findings"][0]["metadata"]
 
 
 @pytest.mark.real_gitleaks
@@ -1060,9 +1169,7 @@ class TestTwinGitleaksDidNotReport:
 def test_gitleaks_value_on_the_line_after_the_key_is_reported(tmp_path: Path, xdg: Path) -> None:
     """gitleaks reports the key's line; the value on the next line still pins the file."""
     repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
-    # Derived at run time: a synthetic value with enough entropy for gitleaks' generic rule.
-    digest = hashlib.sha256(b"exampleco synthetic value").digest()
-    value = base64.b32encode(digest).decode().lower()[:36]
+    value = _synthetic_value()
     _make_file(repo, b"conf\xe9.env", b"api_key =\n  " + f'"{value}"\n'.encode())
     _make_file(repo, b"conf\xe8.env", b"NOTHING = here\n")
 
