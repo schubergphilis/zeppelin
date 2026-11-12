@@ -30,6 +30,7 @@
 - [x] 5.4 (plugins) Address the code-review findings on false-negative and false-positive risk: a first version let an out-of-scope twin absorb (drop) an item it held, which lost real in-scope findings in each review round. The trust level of ambiguous copies (a confidence decision for the pii-expert and the maintainer) is left as an open question in `design.md`.
 - [x] 5.5 (plugins) Remove out-of-scope absorption after review, with the symbolic-link check, the `gitleaks:allow` check, the decoded-tag bookkeeping, the commit exception and the per-item accounting that existed only for it: an item with an in-scope candidate is never dropped, and a file outside the scan is never read. `design.md` records why it was tried and removed.
 - [x] 5.6 (plugins) When a path outside the scan shares the reported name, say in the flagged finding's note that such a file may hold the secret, without naming it.
+- [x] 5.7 (plugins) Declare `file_attribution` and `file_attribution_candidates` in the plugin's `public_metadata_keys` and in the per-key table of `shared-plugin-system`, so the report projection prints them. Verify with the declaration pin and the both-directions drift test in the redaction suites, and through the CLI in JSON, SARIF, plain and terminal output and in the TUI inspector that no `[redacted` marker replaces the flag.
 
 ## 6. Tests
 

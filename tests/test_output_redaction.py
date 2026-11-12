@@ -700,11 +700,19 @@ class TestEveryEmittedKeyIsDeclared:
             assert not unexercised, f"fixture never makes {plugin} emit {unexercised}"
 
     def test_gitleaks_keys_are_declared(self, tmp_path):
-        """Unit-level, so it does not depend on the gitleaks binary."""
+        """Unit-level, so it does not depend on the gitleaks binary.
+
+        Both directions, over the two kinds of finding the plugin produces: a
+        plain one, and one flagged because gitleaks reported it under a file
+        name that two files share (the only finding the two attribution keys
+        are set on).
+        """
+        from zeppelin.models import ScanContext
         from zeppelin.plugins.gitleaks import GitleaksPlugin
         from zeppelin.redaction import public_metadata
 
-        finding = GitleaksPlugin()._convert(
+        plugin = GitleaksPlugin()
+        finding = plugin._convert(
             {
                 "RuleID": "generic-api-key",
                 "File": "src/settings.py",
@@ -717,12 +725,48 @@ class TestEveryEmittedKeyIsDeclared:
             },
             tmp_path,
         )
-        assert set(finding.metadata) == registry.public_metadata_keys("gitleaks")
-        assert public_metadata(finding) == {
+        plain = {
             "gitleaks_rule": "generic-api-key",
             "entropy": 3.9,
             "fingerprint": "src/settings.py:generic-api-key:12",
         }
+        assert finding.metadata == plain
+        assert public_metadata(finding) == plain
+
+        # gitleaks writes each byte of a file name that is not valid UTF-8 as
+        # U+FFFD, so these two in-scope names (bytes 0xe9 and 0xe8, held as
+        # surrogate escapes) share one reported name. Neither file holds the
+        # secret, so the finding is reported against both, flagged.
+        twins = ["conf\udce8.env", "conf\udce9.env"]
+        reported = plugin._convert(
+            {
+                "RuleID": "generic-api-key",
+                "File": "conf\ufffd.env",
+                "StartLine": 1,
+                "Secret": "Zq8GitleaksSynthPw3x",
+                "Entropy": 3.9,
+                "Fingerprint": "conf\ufffd.env:generic-api-key:1",
+            },
+            tmp_path,
+        )
+        flagged = plugin._filter_excluded(
+            [reported], ScanContext(root=tmp_path, files=[Path(name) for name in twins])
+        )
+        assert [f.file_path for f in flagged] == twins
+        attribution = {
+            "file_attribution": "ambiguous-file-name",
+            "file_attribution_candidates": ["conf\\xe8.env", "conf\\xe9.env"],
+        }
+        emitted = set(finding.metadata)
+        for copy in flagged:
+            emitted |= set(copy.metadata)
+            assert public_metadata(copy) == {
+                "gitleaks_rule": "generic-api-key",
+                "entropy": 3.9,
+                "fingerprint": "conf\ufffd.env:generic-api-key:1",
+                **attribution,
+            }
+        assert emitted == registry.public_metadata_keys("gitleaks")
 
 
 # ---------------------------------------------------------------------------

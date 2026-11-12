@@ -462,9 +462,12 @@ class GitleaksPlugin:
     supports_cache = False
     # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
     # the entropy number, and gitleaks' own fingerprint (path, rule and line —
-    # it does not contain the secret).
+    # it does not contain the secret). The two attribution keys are set only
+    # on a finding flagged by _LossyNameResolver: a fixed word, and the
+    # printable names of the in-scope files the finding is reported against
+    # (each is also the file path of one of those findings).
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
-        {"entropy", "fingerprint", "gitleaks_rule"}
+        {"entropy", "fingerprint", "gitleaks_rule", ATTRIBUTION_KEY, ATTRIBUTION_CANDIDATES_KEY}
     )
 
     def __init__(self) -> None:

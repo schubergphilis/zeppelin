@@ -1190,6 +1190,177 @@ def test_gitleaks_value_on_the_line_after_the_key_is_reported(tmp_path: Path, xd
     assert "file_attribution" not in payload["findings"][0]["metadata"]
 
 
+# ---------------------------------------------------------------------------
+# Reports print a projection of metadata and description (zeppelin.redaction)
+# ---------------------------------------------------------------------------
+
+_AMBIGUITY_NOTE = "could not be found in any of them that this scan covers"
+
+
+def _stand_in_gitleaks(directory: Path, items: list[dict]) -> Path:
+    """An executable that answers like gitleaks and writes *items* as its report.
+
+    The tests below are about what Zeppelin does with a report, so they must
+    run where the gitleaks binary is not installed too.
+    """
+    report = directory / "stand-in-report.json"
+    report.write_text(json.dumps(items), encoding="utf-8")
+    script = directory / "stand-in-gitleaks.py"
+    script.write_text(
+        "import shutil, sys\n"
+        "args = sys.argv[1:]\n"
+        "if 'detect' not in args:\n"
+        "    print('stand-in')\n"
+        "    raise SystemExit(0)\n"
+        f"shutil.copyfile({str(report)!r}, args[args.index('--report-path') + 1])\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    binary = directory / "stand-in-gitleaks"
+    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+    binary.chmod(0o755)
+    return binary
+
+
+def _report_item(file: str, line: int = 1, **fields: object) -> dict:
+    return {
+        "RuleID": "github-pat",
+        "File": file,
+        "StartLine": line,
+        "Secret": _TOKEN,
+        "Description": "Synthetic token rule.",
+        "Entropy": 3.6,
+        "Fingerprint": f"{file}:github-pat:{line}",
+        **fields,
+    }
+
+
+class TestReportProjectionAndPrintableNames:
+    r"""Two rules meet in every report: names are printed in their printable
+    spelling, and ``metadata`` / ``description`` are printed as a projection
+    in which a key the plugin does not declare public reads ``[redacted]``.
+
+    A finding gitleaks reported under a name two files share is flagged in
+    exactly those two fields, so the flag must come through the projection:
+    the two attribution keys by name, the candidate names as the reports
+    spell them, the note in the description, and no ``[redacted`` marker.
+    """
+
+    @pytest.fixture
+    def twins(self, tmp_path: Path) -> Path:
+        """Two in-scope files gitleaks cannot tell apart; neither holds the token literally."""
+        binary = _stand_in_gitleaks(tmp_path, [_report_item("conf�.env")])
+        repo = _repo(
+            tmp_path,
+            f'[plugins]\nenabled = ["gitleaks"]\n[plugins.gitleaks]\nbinary = "{binary}"\n',
+        )
+        _make_file(repo, b"conf\xe9.env", b"NOTHING = here\n")
+        _make_file(repo, b"conf\xe8.env", b"NOTHING = there\n")
+        return repo
+
+    def test_json_prints_both_attribution_keys(self, twins: Path, xdg: Path) -> None:
+        proc = _zeppelin("scan", ".", "--no-cache", "--format", "json", cwd=twins, xdg=xdg)
+        out = _stdout(proc, xdg)
+        assert proc.returncode == 2, out
+        assert "[redacted" not in out
+        findings = sorted(json.loads(out)["findings"], key=lambda f: f["file_path"])
+        assert [f["file_path"] for f in findings] == ["conf\\xe8.env", "conf\\xe9.env"]
+        for finding in findings:
+            assert finding["metadata"] == {
+                "gitleaks_rule": "github-pat",
+                "entropy": 3.6,
+                "fingerprint": "conf�.env:github-pat:1",
+                "file_attribution": "ambiguous-file-name",
+                "file_attribution_candidates": ["conf\\xe8.env", "conf\\xe9.env"],
+            }
+            assert finding["description"].startswith("Synthetic token rule. [gitleaks reported")
+            assert _AMBIGUITY_NOTE in finding["description"]
+            assert finding["match_redacted"] == "ghp_" + "*" * 36
+
+    def test_sarif_keeps_the_note_and_the_printable_name(self, twins: Path, xdg: Path) -> None:
+        proc = _zeppelin("scan", ".", "--no-cache", "--format", "sarif", cwd=twins, xdg=xdg)
+        out = _stdout(proc, xdg)
+        assert "[redacted" not in out
+        (run,) = json.loads(out)["runs"]
+        locations = [r["locations"][0]["physicalLocation"] for r in run["results"]]
+        uris = sorted(location["artifactLocation"]["uri"] for location in locations)
+        assert uris == ["conf\\xe8.env", "conf\\xe9.env"]
+        assert all(_AMBIGUITY_NOTE in r["message"]["text"] for r in run["results"])
+        assert _TOKEN not in out
+
+    @pytest.mark.parametrize("extra", [("--non-interactive",), ()], ids=["plain", "terminal"])
+    def test_terminal_output_keeps_the_tag(
+        self, twins: Path, xdg: Path, extra: tuple[str, ...]
+    ) -> None:
+        proc = _zeppelin("scan", ".", "--no-cache", *extra, cwd=twins, xdg=xdg)
+        out = _stdout(proc, xdg)
+        assert out.count("[ambiguous-file]") == 2
+        assert "conf\\xe8.env:1" in out and "conf\\xe9.env:1" in out
+        assert "[redacted" not in out
+
+    def test_wrong_typed_item_is_skipped_and_a_lossy_named_item_is_still_mapped(
+        self, tmp_path: Path, xdg: Path
+    ) -> None:
+        """Both rules of the report conversion hold for one report.
+
+        The first item has a list where the secret belongs: it is skipped with
+        a warning that carries nothing of it. The second is well-typed and
+        named lossily: it is mapped to the file.
+        """
+        marker = "Zq8" + "WrongTyped" + "SynthMarker"
+        binary = _stand_in_gitleaks(
+            tmp_path,
+            [
+                _report_item("conf�.env", Secret=[marker], Match=marker),
+                _report_item("conf�.env", line=2),
+            ],
+        )
+        repo = _repo(
+            tmp_path,
+            f'[plugins]\nenabled = ["gitleaks"]\n[plugins.gitleaks]\nbinary = "{binary}"\n',
+        )
+        _make_file(repo, b"conf\xe9.env", f'A = 1\nGITHUB_TOKEN = "{_TOKEN}"\n'.encode())
+
+        proc = _zeppelin("scan", ".", "--no-cache", "--format", "json", cwd=repo, xdg=xdg)
+        out = _stdout(proc, xdg)
+        errors = proc.stderr.decode("utf-8")
+        assert proc.returncode == 2, errors
+        found = [(f["file_path"], f["line_number"]) for f in json.loads(out)["findings"]]
+        assert found == [("conf\\xe9.env", 2)]
+        assert "Skipped gitleaks report item at index 0" in errors
+        assert "Secret=list" in errors
+        assert marker not in out + errors
+
+    def test_credentialed_url_in_an_undecodable_file(self, tmp_path: Path, xdg: Path) -> None:
+        """The credential finding carries no host, under the printable file name."""
+        password = "Zq8" + "Undecodable" + "SynthPw3x"
+        host = "db-01.corp.exampleco.internal"
+        repo = _repo(tmp_path)
+        line = f"DATABASE_URL=postgres://svc_app:{password}@{host}:5432/app\n"
+        _make_file(repo, b"datenbank\xfc.env", line.encode())
+
+        for args in (("--format", "json"), ("--format", "sarif"), ("--non-interactive",), ()):
+            proc = _zeppelin("scan", ".", "--no-cache", *args, cwd=repo, xdg=xdg)
+            out = _stdout(proc, xdg)
+            assert proc.returncode == 2, out
+            assert password not in out + proc.stderr.decode("utf-8")
+            assert "[redacted" not in out
+            assert "datenbank\\xfc.env" in out or "datenbank\\\\xfc.env" in out  # JSON doubles "\"
+
+        _code, payload = _scan_json(repo, xdg, "--no-cache")
+        by_rule = {f["rule_id"]: f for f in payload["findings"]}
+        assert {"connection-string", "connection-string-host"} <= set(by_rule)
+        assert {f["file_path"] for f in payload["findings"]} == {"datenbank\\xfc.env"}
+        host_keys = {"hostname", "host", "host_class", "registry", "source_url"}
+        for finding in payload["findings"]:
+            if finding["category"] == "secret":
+                assert not host_keys & set(finding["metadata"]), finding
+                assert "exampleco" not in json.dumps(finding)
+        assert by_rule["connection-string"]["metadata"]["scheme"] == "postgres"
+        assert by_rule["connection-string-host"]["category"] == "infrastructure"
+        assert by_rule["connection-string-host"]["metadata"]["host_class"] == "internal"
+
+
 class TestEveryCommandWritesValidUtf8:
     """Every CLI command that prints paths, on a tree with undecodable names.
 

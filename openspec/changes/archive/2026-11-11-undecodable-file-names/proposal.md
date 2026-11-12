@@ -39,6 +39,7 @@ None.
 - `pipeline-allow-list`: `path` and `match` are compared with the printable spelling.
 - `plugins-gitleaks`: attribution of findings reported under lossy names.
 - `crash-handler`: crash file encoding.
+- `shared-plugin-system`: the `gitleaks` rows of the built-in public metadata keys gain `file_attribution` and `file_attribution_candidates`, so reports print the ambiguity flag instead of withholding it.
 
 ## Impact
 

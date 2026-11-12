@@ -383,6 +383,8 @@ The declarations of the built-in plugins, and what each value is:
 | `gitleaks` | `gitleaks_rule` | the rule id from the gitleaks rule set (the finding's `rule_id`) |
 | | `entropy` | number |
 | | `fingerprint` | gitleaks' `[commit:]file:rule:line` — the finding's location, which every report prints anyway |
+| | `file_attribution` | constant (`ambiguous-file-name`); only on a finding reported under a file name that several files share (`plugins-gitleaks` / `lossy-name-ambiguous-flag`) |
+| | `file_attribution_candidates` | on the same finding: the printable names of the in-scope files it is reported against — locations, each printed as the file path of one of those findings |
 | `presidio_pii` | `entity_type`, `recognizer` | names from the Presidio configuration |
 | | `presidio_score`, `hint_fired_count`, `hint_penalty_applied` | numbers |
 | | `co_occurrence_applied` | boolean |
