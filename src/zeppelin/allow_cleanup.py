@@ -41,8 +41,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from zeppelin.allow_entries import AllowEntry, as_raw_entry
-from zeppelin.allowlist import _load_org_allow_file, entry_covers, entry_validity_error
+from zeppelin.allow_entries import AllowEntry, as_raw_entry, entry_problem
+from zeppelin.allowlist import _load_org_allow_file, entry_covers
 from zeppelin.config import NO_ORG_SCAN_SCOPE_RISK, OrgScanScopeRisk
 from zeppelin.models import Finding, PluginError, PluginSkip, ScanResult
 
@@ -406,7 +406,7 @@ def classify_entries(
         if allow_dirs[index] is None:
             # Outside the resolved root: not ours to judge and never written.
             continue
-        problem = entry_validity_error(as_raw_entry(entry))
+        problem = entry_problem(entry)
         if problem is not None:
             removals[index] = Removal(entry, RemovalReason.INVALID, detail=problem)
         else:

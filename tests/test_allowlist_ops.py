@@ -600,25 +600,45 @@ class TestMarkStaleEntries:
 
     def test_wildcard_entry_in_subdirectory_excludes_findings_outside_it(self, tmp_path):
         """A wildcard entry's allow-file directory still bounds it — it covers
-        its own subtree, not the whole repo, even with no explicit ``path``.
+        its own subtree, not the whole repo, even when its ``path`` reaches
+        further.
         """
-        self._write_wildcard_allow_file(tmp_path, entry_path=None, subdir="terraform")
+        self._write_wildcard_allow_file(
+            tmp_path, entry_path="terraform/", subdir="terraform/modules"
+        )
         in_scope = _finding(
             rule_id="public-ip",
             match="203.0.113.10",
-            file_path="terraform/main.tf",
+            file_path="terraform/modules/main.tf",
             category=Category.INFRASTRUCTURE,
         )
         out_of_scope = _finding(
             rule_id="public-ip",
             match="203.0.113.10",
-            file_path="src/app/main.py",
+            file_path="terraform/main.tf",
             category=Category.INFRASTRUCTURE,
         )
         entries = load_allow_entries(tmp_path)
         mark_stale_entries(entries, [in_scope, out_of_scope], [], tmp_path)
         assert entries[0].affected_count == 1
         assert entries[0].is_stale is False
+
+    def test_entry_the_scanner_rejects_covers_nothing(self, tmp_path):
+        """An entry with neither ``match`` nor ``path`` is skipped by the
+        scanner, so it must not be counted as covering findings here either.
+        """
+        self._write_wildcard_allow_file(tmp_path, entry_path=None, subdir="terraform")
+        finding = _finding(
+            rule_id="public-ip",
+            match="203.0.113.10",
+            file_path="terraform/main.tf",
+            category=Category.INFRASTRUCTURE,
+        )
+        entries = load_allow_entries(tmp_path)
+        mark_stale_entries(entries, [finding], [], tmp_path)
+        assert entries[0].invalid == "neither match nor path (one is required)"
+        assert entries[0].affected_count == 0
+        assert entries[0].is_stale is True
 
 
 # ---------------------------------------------------------------------------

@@ -1841,7 +1841,7 @@ class TestBaselineCommand:
         with patch("zeppelin.cli.Scanner", mock):
             runner.invoke(main, ["baseline", str(tmp_path), "--reason", "first run"])
 
-        # Second run — _baseline_existing_entries skips the already-written entry
+        # Second run — read_existing_keys skips the already-written entry
         with patch("zeppelin.cli.Scanner", mock):
             runner.invoke(main, ["baseline", str(tmp_path), "--reason", "second run"])
 

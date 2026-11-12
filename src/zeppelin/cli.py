@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import sys
-import tomllib
 from pathlib import Path
 from typing import NoReturn
 
@@ -13,7 +12,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from zeppelin import gitutil
+from zeppelin import __version__, gitutil
 from zeppelin.allow_cleanup import (
     STANDING_CONFIG_SKIP,
     CleanupPlan,
@@ -26,9 +25,12 @@ from zeppelin.allow_cleanup import (
 from zeppelin.allow_entries import (
     AllowEntry,
     ApplyResult,
+    NewAllowEntry,
+    append_allow_entries,
     apply_removals,
     iter_allow_files,
     load_allow_entries_with_errors,
+    read_existing_keys,
     redact_match,
 )
 from zeppelin.config import (
@@ -129,7 +131,7 @@ def _preflight_summary_json_out(path: Path) -> None:
 
 
 @click.group()
-@click.version_option(package_name="zeppelin")
+@click.version_option(version=__version__, prog_name="zeppelin")
 def main() -> None:
     """Zeppelin - scan repositories for sensitive data and classify AI-readiness."""
 
@@ -1034,12 +1036,7 @@ def _output_sarif(result: ScanResult) -> None:
     Suppressed (below-threshold) findings are omitted — they are noise, not
     reviewed findings.
     """
-    try:
-        from importlib.metadata import version as pkg_version
-
-        tool_version = pkg_version("zeppelin-scanner")
-    except Exception:
-        tool_version = "0.0.0"
+    tool_version = __version__
 
     # Collect unique rules from all reported findings (active + allowed)
     rules: dict[str, dict] = {}
@@ -1184,7 +1181,7 @@ def baseline(
     candidates = [f for f in result.findings if not f.allowed and f.confidence >= min_conf]
 
     allow_file = path.resolve() / ".zeppelin-allow"
-    existing = _baseline_existing_entries(allow_file)
+    existing = read_existing_keys(allow_file)
     # Entries hold the printable spelling (the allow file is UTF-8 TOML), so
     # compare with that: a match carrying a file name that is not valid UTF-8
     # is otherwise never recognised as already covered.
@@ -1209,7 +1206,12 @@ def baseline(
             print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
         sys.exit(0)
 
-    _baseline_append_entries(allow_file, new_entries, reason)
+    append_allow_entries(
+        allow_file,
+        # The printable spelling: the writer refuses text that is not valid
+        # UTF-8, and it is the spelling allow-list matching compares with.
+        [NewAllowEntry(f.rule_id, escape_undecodable(f.match), reason) for f in new_entries],
+    )
 
     print(f"Added {len(new_entries)} entries to .zeppelin-allow")
     if already_covered:
@@ -1885,36 +1887,6 @@ def ui(
 ) -> None:
     """Launch the interactive terminal UI (alias for 'interactive')."""
     _launch_tui(path, org_config, enable_plugin, disable_plugin)
-
-
-def _baseline_existing_entries(allow_file: Path) -> set[tuple[str, str]]:
-    """Return (rule_id, match) pairs already present in the root allow file."""
-    if not allow_file.is_file():
-        return set()
-    try:
-        with open(allow_file, "rb") as f:
-            data = tomllib.load(f)
-        return {(e.get("rule_id", ""), e.get("match", "")) for e in data.get("allow", [])}
-    except Exception:
-        logger.warning(
-            "Could not parse %s — existing entries will not be de-duplicated", allow_file
-        )
-        return set()
-
-
-def _baseline_append_entries(allow_file: Path, findings: list[Finding], reason: str) -> None:
-    """Append new [[allow]] entries to the allow file, creating it if absent."""
-    with open(allow_file, "a", encoding="utf-8") as f:
-        for finding in findings:
-            f.write("\n[[allow]]\n")
-            f.write(f"rule_id = {_toml_str(finding.rule_id)}\n")
-            f.write(f"match = {_toml_str(escape_undecodable(finding.match))}\n")
-            f.write(f"reason = {_toml_str(reason)}\n")
-
-
-def _toml_str(s: str) -> str:
-    """Escape a string value for TOML double-quoted format."""
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _finding_to_dict(finding: Finding) -> dict:
