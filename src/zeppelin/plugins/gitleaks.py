@@ -247,6 +247,12 @@ class GitleaksPlugin:
     version = "0.2.1"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
+    # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
+    # the entropy number, and gitleaks' own fingerprint (path, rule and line —
+    # it does not contain the secret).
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
+        {"entropy", "fingerprint", "gitleaks_rule"}
+    )
 
     def __init__(self) -> None:
         self._binary: str = "gitleaks"

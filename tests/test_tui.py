@@ -2251,6 +2251,231 @@ class TestFindingInspectorAllowListRefresh:
 
 
 # ---------------------------------------------------------------------------
+# FindingInspectorScreen — metadata and description use the report projection
+# ---------------------------------------------------------------------------
+
+
+class TestFindingInspectorMetadataProjection:
+    """SPEC shared-data-models/finding-report-projection — TUI inspector.
+
+    The inspector shows the match in full on purpose. Metadata and description
+    are a different matter: they must not be a second, unintended copy of the
+    match, nor carry another finding's credential.
+    """
+
+    def test_inspector_metadata_withholds_and_scrubs(self, tmp_path):
+        async def _test():
+            from textual.app import App
+            from textual.widgets import Static
+
+            from zeppelin.tui.dialogs import FindingInspectorScreen
+
+            password = "Zq8InspectorSynthPw3x"
+            host = "db-01.corp.exampleco.internal"
+            (tmp_path / "app.cfg").write_text("mode = batch\n")
+            # As replayed from a cache written before the fix: the raw URL is
+            # still under source_url. Plus a key no plugin declares.
+            f = _finding(
+                rule_id="connection-string-host",
+                category=Category.INFRASTRUCTURE,
+                file_path="app.cfg",
+                match=host,
+                plugin="secrets_regex",
+                description=f"Host taken from postgres://svc_app:{password}@{host}:5432/app",
+                metadata={
+                    "scheme": "postgres",
+                    "host_class": "internal",
+                    "source_url": f"postgres://svc_app:{password}@{host}:5432/app",
+                    "undeclared_copy": password,
+                },
+            )
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(FindingInspectorScreen(f, tmp_path, 0))
+
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                rendered = "\n".join(str(w.render()) for w in app.screen.query(Static))
+                assert "InspectorSynth" not in rendered
+                assert "svc_app" not in rendered
+
+                metadata = str(app.screen.query_one("#inspector-metadata", Static).render())
+                assert "scheme: postgres" in metadata
+                assert "host_class: internal" in metadata
+                # Neither key is declared: the stale source and the copy are
+                # withheld, name and value. Shown literally — not swallowed
+                # as a Textual style tag.
+                assert "[redacted-key-1]: [redacted]" in metadata
+                assert "[redacted-key-2]: [redacted]" in metadata
+                assert "undeclared_copy" not in metadata
+                assert "source_url" not in metadata
+
+        _run(_test())
+
+
+class TestCredentialedUrlInResultsAndInspector:
+    """Driven with Pilot on a real scan of a credentialed URL.
+
+    SPEC cli-interface/no-unmasked-finding-data-in-output — TUI
+
+    Two things at once: unmasking works exactly as before (the user reveals
+    the raw match in the results table, and the inspector shows it in full),
+    and the credential finding names no host — the host is on its
+    INFRASTRUCTURE sibling.
+    """
+
+    HOST = "db-01.corp.exampleco.internal"
+    URL = f"postgres://svc_app:Zq8TuiSynthPw3x@{HOST}:5432/app"
+
+    def _scan(self, root: Path) -> ScanResult:
+        from zeppelin.scanner import Scanner
+
+        (root / "service.conf").write_text(f"url {self.URL}\n")
+        config = ZeppelinConfig(plugins_enabled=["secrets_regex"])
+        return Scanner(config, cache_mode="off").scan(root)
+
+    async def _put_cursor_on(self, pilot, screen, rule_id: str) -> int:
+        """Move the table cursor to the finding with ``rule_id``; return its index."""
+        for _ in range(len(screen._sorted_findings) + 1):
+            idx = screen._current_cursor_idx()
+            if idx is not None and screen._sorted_findings[idx].rule_id == rule_id:
+                return idx
+            await pilot.press("down")
+            await pilot.pause()
+        raise AssertionError(f"no row for {rule_id}")
+
+    def test_unmask_and_inspect_the_secret_and_its_host(self, tmp_path):
+        async def _test():
+            from textual.app import App
+            from textual.widgets import DataTable, Static
+
+            from zeppelin.tui.dialogs import FindingInspectorScreen
+
+            result = self._scan(tmp_path)
+            rules = {f.rule_id for f in result.findings}
+            assert {"connection-string", "connection-string-host"} <= rules
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(ResultsScreen(tmp_path, ZeppelinConfig(), result))
+
+            app = _DriverApp()
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                results = app.screen
+                table = results.query_one("#results-table", DataTable)
+
+                # Masked by default, for every row.
+                for idx, finding in enumerate(results._sorted_findings):
+                    assert table.get_cell(str(idx), "match") == finding.redacted_match()
+
+                # --- the credential finding -------------------------------
+                secret_idx = await self._put_cursor_on(pilot, results, "connection-string")
+                await pilot.press("m")
+                await pilot.pause()
+                # Unmask reveals the raw match, as it always has; only this row.
+                assert table.get_cell(str(secret_idx), "match") == self.URL
+                for idx, finding in enumerate(results._sorted_findings):
+                    if idx != secret_idx:
+                        assert table.get_cell(str(idx), "match") == finding.redacted_match()
+
+                await pilot.press("enter")
+                await pilot.pause()
+                inspector = app.screen
+                assert isinstance(inspector, FindingInspectorScreen)
+                texts = [str(w.render()) for w in inspector.query(Static)]
+                # The inspector shows the match in full, in its own section...
+                assert f"  {self.URL}" in texts
+                # ...and the credential finding's metadata names no host.
+                metadata = str(inspector.query_one("#inspector-metadata", Static).render())
+                assert "scheme: postgres" in metadata
+                for key in ("hostname", "host_class", "source_url", "host:"):
+                    assert key not in metadata
+                assert self.HOST not in metadata
+                details = next(t for t in texts if "Rule ID:" in t)
+                assert self.HOST not in details
+
+                await pilot.press("escape")
+                await pilot.pause()
+                assert app.screen is results
+
+                # --- its INFRASTRUCTURE sibling ----------------------------
+                host_idx = await self._put_cursor_on(pilot, results, "connection-string-host")
+                assert table.get_cell(str(host_idx), "match") == "db-0" + "*" * (
+                    len(self.HOST) - 4
+                )
+                await pilot.press("m")
+                await pilot.pause()
+                assert table.get_cell(str(host_idx), "match") == self.HOST
+
+                await pilot.press("enter")
+                await pilot.pause()
+                inspector = app.screen
+                assert isinstance(inspector, FindingInspectorScreen)
+                texts = [str(w.render()) for w in inspector.query(Static)]
+                # The host is this finding's match: shown in full in the Match
+                # section, masked inside its own metadata.
+                assert f"  {self.HOST}" in texts
+                metadata = str(inspector.query_one("#inspector-metadata", Static).render())
+                assert "scheme: postgres" in metadata
+                assert "host_class: internal" in metadata
+                # No source and no port: nothing positional on a host finding.
+                assert "source_url" not in metadata
+                assert "5432" not in metadata
+                assert self.HOST not in metadata
+                # (The Source Context section shows the file's lines, as it
+                # always has; metadata and details carry no credential.)
+                details = next(t for t in texts if "Rule ID:" in t)
+                assert "Zq8TuiSynth" not in metadata + details
+
+        _run(_test())
+
+    def test_inspector_names_no_host_for_a_url_split_inside_its_password(self, tmp_path):
+        """The shape no parsing rule could decide: a literal split after an "@".
+
+        The first line reads as a complete URL whose "host" is a piece of the
+        password. The inspector shows the match and the source lines in full,
+        as it always has — but nothing presents that piece as a host.
+        """
+
+        async def _test():
+            from textual.app import App
+            from textual.widgets import Static
+
+            from zeppelin.scanner import Scanner
+            from zeppelin.tui.dialogs import FindingInspectorScreen
+
+            (tmp_path / "settings.py").write_text(
+                "DATABASE_URL = (\n"
+                '    "postgres://svc_app:Zq8SplitHeadSynth@SplitMidSynth"\n'
+                f'    "SplitTailSynth7x@{self.HOST}:5432/app"\n'
+                ")\n"
+            )
+            config = ZeppelinConfig(plugins_enabled=["secrets_regex"])
+            result = Scanner(config, cache_mode="off").scan(tmp_path)
+            (secret,) = [f for f in result.findings if f.rule_id == "connection-string"]
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(FindingInspectorScreen(secret, tmp_path, 0))
+
+            app = _DriverApp()
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                texts = [str(w.render()) for w in app.screen.query(Static)]
+                metadata = str(app.screen.query_one("#inspector-metadata", Static).render())
+                details = next(t for t in texts if "Rule ID:" in t)
+                assert "scheme: postgres" in metadata
+                for section in (metadata, details):
+                    assert "splitmidsynth" not in section.lower()
+                    assert "host" not in section.lower()
+
+        _run(_test())
+
+
+# ---------------------------------------------------------------------------
 # Phase 5 Step 2 — AllowListDialog
 # ---------------------------------------------------------------------------
 

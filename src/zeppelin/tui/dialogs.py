@@ -14,6 +14,7 @@ from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
 from zeppelin.models import AllowSource, Category, Finding
+from zeppelin.redaction import public_description, public_metadata
 
 # -- Helpers -------------------------------------------------------------------
 
@@ -292,15 +293,26 @@ class FindingInspectorScreen(Screen):
             details_lines.append(f"  Trust Level: {trust}")
             details_lines.append(f"  Severity:    {f.severity.value.upper()}")
             details_lines.append(f"  Plugin:      {f.plugin or '?'}")
-            if f.description:
-                details_lines.append(f"  Description: {f.description}")
+            description = public_description(f)
+            if description:
+                details_lines.append(f"  Description: {description}")
             yield Static("\n".join(details_lines), classes="inspector-section-body")
 
-            # Section 4: Metadata
+            # Section 4: Metadata — the report projection, never the raw dict.
+            # The match above is shown in full on purpose; metadata is not the
+            # place a second copy of it (or of anything else a plugin stored)
+            # should come from.
             if f.metadata:
                 yield Static("Metadata", classes="inspector-section-header")
-                meta_lines = [f"  {k}: {v}" for k, v in f.metadata.items()]
-                yield Static("\n".join(meta_lines), classes="inspector-section-body")
+                meta_lines = [f"  {k}: {v}" for k, v in public_metadata(f).items()]
+                # markup=False: a withheld value is shown as "[redacted]", which
+                # Textual would otherwise read as a style tag and drop.
+                yield Static(
+                    "\n".join(meta_lines),
+                    classes="inspector-section-body",
+                    markup=False,
+                    id="inspector-metadata",
+                )
 
             # Section 5: Allow-list status
             yield Static("Allow-list Status", classes="inspector-section-header")

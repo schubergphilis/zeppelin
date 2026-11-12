@@ -170,7 +170,7 @@ and `--format result-json` / `--summary-json-out` report `scan_mode: "partial"` 
 | `--cache-readonly` | Read from the cache but do not update it |
 | `--refresh-cache` | Force a full rescan and rewrite the cache — use this to repair poisoned or stale entries |
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
-| `-v` / `--verbose` | Enable debug logging |
+| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value in its masked form, never in full |
 
 > **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
 
@@ -593,6 +593,32 @@ File-type context adjustments also record their reason in `metadata`:
 }
 ```
 
+A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
+
+> **Where host names appear.** Only as the match of an INFRASTRUCTURE finding, which is masked like every match. A finding for a credential carries no host — not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `docker-auth-registry`), and that finding's metadata holds no copy of the host, no port and no source either: only the scheme or format and a host class. To see the host in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
+
+For a connection string this means the password finding carries the scheme and nothing about the host, and the host finding carries the scheme and the host's class:
+
+```json
+{
+  "rule_id": "connection-string",
+  "match_redacted": "post**********************************************************************",
+  "match_length": 74,
+  "metadata": { "scheme": "postgres" }
+}
+```
+
+```json
+{
+  "rule_id": "connection-string-host",
+  "match_redacted": "db-0*************************",
+  "match_length": 29,
+  "metadata": { "scheme": "postgres", "host_class": "internal" }
+}
+```
+
+`host_class` is one of `internal`, `private` or `public`. It is omitted when the host is not certain — for instance when the URL's password contains characters that make it impossible to tell where the host starts — in which case the host finding carries the scheme only.
+
 Pass `--show-suppressed` to also include a `"suppressed"` array.
 
 #### Aggregation fields
@@ -710,6 +736,8 @@ Severity mapping:
 Allow-listed findings appear in SARIF with `level: "none"` and a `suppressions` array containing the justification — so reviewers can see what was acknowledged and why.
 
 The TLP level is stored in `runs[0].properties.tlpLevel`.
+
+SARIF carries no match and no metadata. The finding description in `message.text` and `shortDescription.text` is scrubbed the same way as in JSON output.
 
 ---
 
@@ -1012,7 +1040,7 @@ When a connection string contains a password AND a host that is private (RFC 191
 - A SECRET finding for the password — category SECRET, TLP RED.
 - An INFRASTRUCTURE finding for the host — category INFRASTRUCTURE, TLP AMBER.
 
-Both can be allow-listed independently. This is useful when the password is a placeholder variable (`${DB_PASSWORD}`) but the host is a real internal address, or when the password is real but the host is already allow-listed. Localhost and documentation IP ranges (RFC 5737) do not produce an INFRASTRUCTURE finding.
+The SECRET finding does not name the host — not in its metadata, not in its description; the INFRASTRUCTURE finding on the same line does, as its (masked) match. Both can be allow-listed independently. This is useful when the password is a placeholder variable (`${DB_PASSWORD}`) but the host is a real internal address, or when the password is real but the host is already allow-listed. Localhost and documentation IP ranges (RFC 5737) do not produce an INFRASTRUCTURE finding.
 
 **Placeholder handling**
 
@@ -2678,7 +2706,8 @@ Press `Enter` on any finding to open the full-screen finding inspector. It shows
 
 - 5+ lines of source context with the matching line highlighted
 - Full (unmasked) match value
-- All metadata: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin
+- All details: category, rule ID, confidence (with original value if adjusted), trust level, severity, plugin, description
+- Plugin metadata, in the same form as in JSON output: entries the plugin has not declared printable are shown as `[redacted-key-N]: [redacted]`, and the match and URL credentials are masked inside the others. A credential finding shows no host; the host is on its INFRASTRUCTURE sibling, where the inspector shows it in full as that finding's match and nowhere in its metadata. The inspector shows the match once, in full, in its own section — not a second time through metadata
 - Allow-list status and reason (if accepted)
 
 Press `a` from the inspector to open the allow-list dialog for that finding. Press `Esc` to return to the results table.

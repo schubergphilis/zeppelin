@@ -117,6 +117,43 @@ The `"detectors"` type is special: `choices` lists all available detector IDs fr
 
 Plugins that do not implement `config_schema()` show only an enable/disable toggle in the settings screen. All plugins should implement it.
 
+### Public Metadata Keys
+
+`Finding.metadata` is free-form: a plugin may store anything there, and the pipeline reads flags from it. Reports are a different matter. A match is masked in every report, so a metadata value derived from the match — the URL a host was parsed from, the line a keyword was found on — printed next to it would undo the masking. Nothing in `metadata` is therefore printed unless the plugin that produced the finding says it may be:
+
+```python
+class MyPlugin:
+    name = "my_plugin"
+    ...
+    # Values of these keys are printed in reports. Everything else the plugin
+    # stores in Finding.metadata is shown as "[redacted-key-N]": "[redacted]".
+    public_metadata_keys: ClassVar[frozenset[str]] = frozenset({"entropy", "host_class"})
+```
+
+`public_metadata_keys` is an optional class attribute, read with `getattr` like `supports_cache`. Without it the plugin declares nothing, and every value it stores is withheld from JSON output and from the TUI inspector.
+
+**Rule for plugin authors:** declare a key only when its value can never be, or contain, a credential or personal data taken from the scanned content. Concretely, the value must be a boolean or number you computed, a word from a fixed vocabulary, or scanned text you have *reduced* to a form that cannot hold a credential. Text copied from the file as written does not qualify, whatever you expect it to contain: a Docker registry key is "a host" until someone writes `user:password@host` there, a JWT `alg` is "an algorithm name" until a header says otherwise.
+
+A host is the commonest case, and the rule for it is stricter than "reduce it": **a host is reported as the match of an INFRASTRUCTURE finding, and stored nowhere else** (see below). Metadata carries no host, no port and no source.
+
+The declaration is the first of two layers, both implemented in `src/zeppelin/redaction.py` and applied by every renderer through `public_metadata(finding)` and `public_description(finding)`:
+
+1. **Default-deny by key.** An undeclared entry is printed as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name (a name can be built from content too), but still one entry per key, so the omission is visible. Keys the pipeline writes during context adjustment (`confidence_boost`, `file_type_context`, `test_context`, ...) are declared by the pipeline and are public for findings of every plugin; they are *reserved*: the scanner discards whatever a plugin stored under them before the pipeline runs, so a plugin cannot get a string printed by naming it `boost_reason`. The two flags plugins and pipeline share (`co_occurrence_applied`, `pii_dataset`) are printed only while they are booleans.
+2. **Scrub of what is let through.** In the value of a declared key, and in the finding's `description`, every occurrence of the finding's own raw match is replaced by the redacted match, and in every URL the userinfo and the query string are replaced by `***`. This catches the two mistakes a declaration does not: copying the match under a declared key, and keeping a credentialed URL.
+
+The scrub is a safety net, not a secret detector. Under a declared key (and in a description) it does not catch another secret than the finding's own match, a `key=value` pair, a scheme-less `user:password@host`, a token in a URL path, a re-cased or re-encoded copy of the match, or the keys of a nested mapping. That is why the rule above is about what a plugin *stores*, and why the declared sets are small, listed per key with what each value is in the `shared-plugin-system` spec, and pinned by a test — widening one is a reviewable change.
+
+The same care applies to the names the pipeline records in `file_type_context`: a key name is copied only when it looks like a name (no URL, path, key-value or quoting characters, at most 64 characters); otherwise the generic label is recorded.
+
+**A host is the match of an INFRASTRUCTURE finding, and nothing else.** When a plugin reports a credential together with the system it belongs to (a connection string, a `.pgpass` line, a Docker registry entry), the host is a finding of its own: an INFRASTRUCTURE finding whose match is the host, masked like every match.
+
+- *A credential finding carries no host.* The SECRET finding stores no host and nothing derived from one — no `hostname`, no `host_class`, no source.
+- *A host finding stores nothing positional.* No `source_url`, no port, no registry key, no copy of the host: its metadata is the scheme or format and, when the host is certain, its class — words from fixed vocabularies.
+
+Both are rules about what is stored, not about parsing, and they exist because parsing cannot be made safe. A host taken out of a URL whose password contains reserved characters can be a piece of that password: review found a new shape of that three times, and one shape — a URL literal split across lines inside its password — cannot be decided from one line at all. Its first line is a complete URL, so a host-shaped piece of the password is reported as a host, and the digits after it look like a port. With nothing positional stored, what such a finding prints is a masked match and a class word; with a `source_url` it printed four characters of the password as a port.
+
+`credential_free_host()` and `is_plain_host()` in `zeppelin.redaction` are how a plugin decides whether a host is certain (an `@` after the authority, an IPv6 literal without brackets or an invalid port make it uncertain). `secrets_regex` records the host class only for a certain host, and — because its pattern can cut a URL off inside a password — also treats the host as uncertain whenever an `@` occurs anywhere on the rest of the line after its match.
+
 ### Fatal Plugin Error Contract
 
 Three exception classes form the fatal-error family, all defined in `zeppelin.plugins.base` and re-exported from `zeppelin.scanner` for backward compatibility:
@@ -174,12 +211,13 @@ class Finding:
     # Content
     match: str                       # The matched text (redacted in reports)
     context: str                     # Surrounding context for human review
-    description: str                 # Human-readable explanation
+    description: str                 # Human-readable explanation (scrubbed in reports)
 
     # Source
     plugin: str                      # Which plugin produced this finding
 
     # Plugin-specific data (wrapper plugins preserve source tool details here)
+    # Printed only for keys the plugin declares public — see "Public Metadata Keys".
     metadata: dict[str, Any]         # e.g., gitleaks entropy, presidio entity type
 
     # Allow-list resolution (populated by core engine, not plugins)
@@ -312,6 +350,8 @@ Connection strings (URI format and ODBC/ADO.NET key-value format) produce two in
 
 1. **SECRET finding** — the embedded password (e.g., `rule_id: connection-string`, category SECRET, severity CRITICAL).
 2. **INFRASTRUCTURE finding** — the host, when the host is classified as private (RFC 1918), internal (known organizational suffix), or public (routable). Private/internal hosts emit at 0.85–0.90 confidence; public hosts emit at 0.70 (REVIEW). Localhost, documentation IP ranges, and well-known DNS resolvers do not produce an INFRASTRUCTURE finding.
+
+Neither finding stores the connection string in `metadata`. The SECRET finding stores nothing about the host: its metadata is the `scheme` (URI) or empty (ODBC). The INFRASTRUCTURE finding has the host as its match and stores the `scheme` and, when the host is certain, its `host_class` — no source URL, no port. The host is not certain when an `@` occurs anywhere after the URL's authority — inside the match or on the rest of its line — which is what a password containing `/`, `?`, `#`, a quote or a blank leaves behind, nor for an ODBC server value that is not a plain host. The finding is emitted either way; an uncertain host just gets no class.
 
 Both findings are emitted at the same line number and can be allow-listed independently. This is intentional: a password might be a placeholder (`${DB_PASSWORD}`) while the host is still a real internal address worth flagging — or vice versa. In gitleaks, this pattern is architecturally impossible because gitleaks operates on the whole match and produces a single finding.
 
@@ -540,6 +580,12 @@ With `--group-by category`:
 Each bucket is a dict keyed by uppercase category name in canonical order: `SECRET` → `PII` → `INFRASTRUCTURE` → `CUSTOM`. Only populated categories appear within each bucket. Active, allowed, and suppressed findings are strictly separated.
 
 `--group-by` has no effect outside `--format json` — a warning is written to stderr and the scan proceeds normally.
+
+#### Finding objects: what is never printed
+
+A finding object carries `match_redacted` and `match_length`, never its own match. Its `description` and `metadata` are the report projection described under [Public Metadata Keys](#public-metadata-keys), not the raw fields: a metadata entry the producing plugin has not declared public is emitted as `"[redacted-key-N]": "[redacted]"`, and declared values and the description have the finding's own match and any URL credentials masked. A credential finding carries no host: the host a credential belongs to is reported by its INFRASTRUCTURE sibling, masked (see Public Metadata Keys). The same projection feeds SARIF (`message.text`, `shortDescription.text`) and the TUI inspector. Logs follow the same rule at every level: a plugin logs a candidate in its masked form, and the warning for a record from an external tool that cannot be converted contains no value taken from that record.
+
+Three artefacts are outside this guarantee, by design: the scan cache (it stores raw matches to replay them — see [Scan Cache](#scan-cache)), `.zeppelin-allow` entries (they identify a finding by its match), and the text of an exception raised by a plugin, which reaches the log and the crash report as written.
 
 ### Result JSON Schema
 
