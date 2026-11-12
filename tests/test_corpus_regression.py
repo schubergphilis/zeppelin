@@ -24,14 +24,16 @@ Design decisions, each of them load-bearing:
   because it is probably a fixture that still needs ``git add``.
 * **Real detectors, never stubs.** The test is marked ``real_gitleaks`` so the
   autouse fixture in ``conftest.py`` cannot neutralise gitleaks. In CI a
-  missing or wrongly versioned detector fails the test. On a contributor
-  machine a *missing* detector skips it with the install hint (the suite
-  already degrades that way for gitleaks, and CI stays authoritative); a
-  detector of a *different version* still runs, and a failure then names the
-  version difference as a possible cause.
-* **The expectation is tied to the pinned detector versions** (gitleaks and
-  the spaCy model, both pinned in ``.github/actions/scan/action.yml``). They
-  are written into the expectation file, so bumping a pin forces a
+  missing or wrongly versioned detector or detection library fails the test.
+  On a contributor machine a *missing* one skips it with the install hint
+  (the suite already degrades that way for gitleaks, and CI stays
+  authoritative); one of a *different version* still runs, and a failure
+  then names the version difference as a possible cause.
+* **The expectation is tied to the pinned versions of what detects**: the
+  external detectors (gitleaks and the spaCy model, pinned in
+  ``.github/actions/scan/action.yml``) and the Python libraries whose
+  releases can move a finding (pinned in ``uv.lock``, which CI installs).
+  They are written into the expectation file, so bumping a pin forces a
   regeneration and a reviewed diff.
 * **Matched text is not recorded**, only its length: the expectation holds no
   secret, yet a detector that starts matching a different span is caught.
@@ -79,9 +81,30 @@ from zeppelin.plugins.base import registry
 from zeppelin.scanner import Scanner
 
 SCAN_ACTION = REPO_ROOT / ".github" / "actions" / "scan" / "action.yml"
+UV_LOCK = REPO_ROOT / "uv.lock"
 README = CORPUS_ROOT / "README.md"
 
 SPACY_MODEL = "en_core_web_lg"
+
+# The Python libraries whose own releases can change what the corpus scan
+# reports, by their normalised names as uv.lock spells them:
+#
+# * phonenumbers: regex_pii keeps a phone number only if it is valid in the
+#   numbering-plan metadata, which every release updates. The corpus uses
+#   unissued ranges on purpose, and a release that issues one adds a finding.
+# * email-validator: regex_pii keeps an address only if it validates; the
+#   syntax rules and the special-use domain list change between releases.
+# * presidio-analyzer and spacy: presidio_pii reports the PERSON entities the
+#   spaCy pipeline finds, so tokenisation and entity spans move with either.
+#   The model has its own pin on the "detectors" line.
+# * pyyaml: structured_pii reads keys and values out of the corpus YAML files.
+#
+# Left out, because nothing in the corpus reaches them: idna and dnspython
+# (email-validator uses them only for internationalised domains and the
+# disabled deliverability check), and the recognisers presidio-analyzer loads
+# for other entity types (regex, tldextract). The numeric libraries under the
+# spaCy model (thinc, numpy, blis) are pinned in CI by uv.lock with the rest.
+DETECTION_LIBRARIES = ("email-validator", "phonenumbers", "presidio-analyzer", "pyyaml", "spacy")
 UPDATE_OPTION = "--update-corpus-expectation"
 UPDATE_COMMAND = f"pytest tests/test_corpus_regression.py {UPDATE_OPTION}"
 
@@ -109,19 +132,33 @@ HEADER = f"""\
 #   {UPDATE_COMMAND}
 # and review the diff. tests/corpus/README.md explains the format.
 #
-# The result is tied to the detector versions on the "detectors" line, which
-# are the pins in .github/actions/scan/action.yml.
+# The result is tied to the versions on the "detectors" line, pinned in
+# .github/actions/scan/action.yml, and on the "libraries" line, pinned in uv.lock.
 """
 
 
 class DetectorVersions(NamedTuple):
-    """Versions of the two external detectors the default scan depends on."""
+    """Versions of everything the corpus result is tied to; ``None`` for absent.
+
+    The two external detectors the default scan depends on, and the detection
+    libraries (:data:`DETECTION_LIBRARIES`) as ``(name, version)`` pairs.
+    """
 
     gitleaks: str | None
     spacy_model: str | None
+    libraries: tuple[tuple[str, str | None], ...]
+
+    def named(self) -> list[tuple[str, str | None]]:
+        """Every pinned component with its version, detectors first."""
+        return [("gitleaks", self.gitleaks), (SPACY_MODEL, self.spacy_model), *self.libraries]
 
     def describe(self) -> str:
+        """The "detectors" line of the expectation."""
         return f"gitleaks {self.gitleaks}, {SPACY_MODEL} {self.spacy_model}"
+
+    def describe_libraries(self) -> str:
+        """The "libraries" line of the expectation."""
+        return ", ".join(f"{name} {version}" for name, version in self.libraries)
 
 
 class Row(NamedTuple):
@@ -167,17 +204,42 @@ class Expectation(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
+def locked_versions(lock_text: str, names: Iterable[str]) -> tuple[tuple[str, str], ...]:
+    """The version ``uv.lock`` pins for each of ``names``, in that order.
+
+    Fails unless the lock holds exactly one version of each: a library that
+    is not locked, or locked in several versions for different platforms, has
+    no single version an expectation could be tied to.
+    """
+    packages = tomllib.loads(lock_text).get("package", [])
+    versions = []
+    for name in names:
+        found = [package.get("version") for package in packages if package["name"] == name]
+        if len(found) != 1 or not found[0]:
+            raise ValueError(f"uv.lock must pin exactly one version of {name}, found {found}")
+        versions.append((name, str(found[0])))
+    return tuple(versions)
+
+
 def pinned_detectors() -> DetectorVersions:
-    """The detector versions CI installs: the defaults of the scan action."""
+    """The versions CI installs: the scan action's defaults and ``uv.lock``."""
     inputs = yaml.safe_load(SCAN_ACTION.read_text(encoding="utf-8"))["inputs"]
     return DetectorVersions(
         gitleaks=str(inputs["gitleaks-version"]["default"]),
         spacy_model=str(inputs["spacy-model-version"]["default"]),
+        libraries=locked_versions(UV_LOCK.read_text(encoding="utf-8"), DETECTION_LIBRARIES),
     )
 
 
+def _installed_version(package: str) -> str | None:
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
 def installed_detectors() -> DetectorVersions:
-    """The detector versions on this machine; ``None`` for one that is absent."""
+    """The versions on this machine; ``None`` for one that is absent."""
     gitleaks: str | None = None
     binary = shutil.which("gitleaks")
     if binary is not None:
@@ -185,11 +247,11 @@ def installed_detectors() -> DetectorVersions:
             [binary, "version"], capture_output=True, text=True, timeout=30, check=False
         ).stdout.strip()
         gitleaks = output.removeprefix("v") or "unknown"
-    try:
-        spacy_model: str | None = importlib.metadata.version(SPACY_MODEL)
-    except importlib.metadata.PackageNotFoundError:
-        spacy_model = None
-    return DetectorVersions(gitleaks=gitleaks, spacy_model=spacy_model)
+    return DetectorVersions(
+        gitleaks=gitleaks,
+        spacy_model=_installed_version(SPACY_MODEL),
+        libraries=tuple((name, _installed_version(name)) for name in DETECTION_LIBRARIES),
+    )
 
 
 def running_in_ci(environ: Mapping[str, str]) -> bool:
@@ -206,27 +268,30 @@ def detector_gate(
     in_ci: bool,
     updating: bool,
 ) -> str | None:
-    """Decide whether the corpus scan may run with the installed detectors.
+    """Decide whether the corpus scan may run with the installed versions.
 
-    Returns ``None`` when the detectors match the pins, or a note to attach to
-    a failure when the scan may run with a different detector version (a
-    contributor machine, comparing only). Fails where a wrong result would be
-    trusted (CI) or committed (regeneration), and skips only where a detector
-    is absent on a contributor machine.
+    Returns ``None`` when every detector and detection library matches its
+    pin, or a note to attach to a failure when the scan may run with a
+    different version (a contributor machine, comparing only). Fails where a
+    wrong result would be trusted (CI) or committed (regeneration), and skips
+    only where something is absent on a contributor machine.
     """
-    names = ("gitleaks", SPACY_MODEL)
+    have = dict(installed.named())
     missing = [
         f"{name} is not installed (pinned: {want})"
-        for name, want, have in zip(names, pinned, installed, strict=True)
-        if have is None
+        for name, want in pinned.named()
+        if have.get(name) is None
     ]
     different = [
-        f"{name} is {have}, the expectation is pinned to {want}"
-        for name, want, have in zip(names, pinned, installed, strict=True)
-        if have is not None and have != want
+        f"{name} is {have[name]}, the expectation is pinned to {want}"
+        for name, want in pinned.named()
+        if have.get(name) is not None and have[name] != want
     ]
     problems = "; ".join(missing + different)
-    hint = "Install the versions pinned in .github/actions/scan/action.yml (see CONTRIBUTING.md)."
+    hint = (
+        "Install the versions pinned in .github/actions/scan/action.yml and uv.lock "
+        "(see CONTRIBUTING.md)."
+    )
 
     if updating and in_ci:
         pytest.fail(
@@ -238,8 +303,8 @@ def detector_gate(
         return None
     if in_ci:
         pytest.fail(
-            f"Corpus regression test cannot run in CI with these detectors: {problems}. "
-            "A missing or drifted detector must fail here, not skip.",
+            f"Corpus regression test cannot run in CI with these versions: {problems}. "
+            "A missing or drifted detector or detection library must fail here, not skip.",
             pytrace=False,
         )
     if updating:
@@ -297,6 +362,7 @@ def render_expectation(
 
     summary = {
         "detectors": detectors.describe(),
+        "libraries": detectors.describe_libraries(),
         "plugins": ", ".join(sorted(result.plugins_ran)),
         "tlp": result.tlp_level.value,
         "files scanned": str(result.scanned_file_count),
@@ -491,14 +557,10 @@ def sync_readme(text: str, summaries: Mapping[str, str]) -> str:
 
 def _detection_environment(installed: DetectorVersions) -> str:
     """Versions of everything that can move detection, for a failure message."""
-    packages = ("presidio-analyzer", "spacy", "phonenumbers", "email-validator")
-    versions = [f"gitleaks {installed.gitleaks}", f"{SPACY_MODEL} {installed.spacy_model}"]
-    for package in packages:
-        try:
-            versions.append(f"{package} {importlib.metadata.version(package)}")
-        except importlib.metadata.PackageNotFoundError:
-            versions.append(f"{package} <not installed>")
-    return ", ".join(versions)
+    return ", ".join(
+        f"{name} {'<not installed>' if version is None else version}"
+        for name, version in installed.named()
+    )
 
 
 def scan_corpus_copy(destination: Path) -> tuple[ScanResult, list[str]]:
@@ -626,7 +688,17 @@ def test_corpus_scan_matches_expectation(
 # The comparison and the gate themselves (no scan needed)
 # ---------------------------------------------------------------------------
 
-PINNED = DetectorVersions(gitleaks="8.30.0", spacy_model="3.8.0")
+PINNED = DetectorVersions(
+    gitleaks="8.30.0",
+    spacy_model="3.8.0",
+    libraries=(("phonenumbers", "9.0.42"), ("spacy", "3.8.18")),
+)
+
+
+def _with_library(name: str, version: str | None) -> DetectorVersions:
+    """:data:`PINNED` with one library at another version, or absent (``None``)."""
+    libraries = tuple((n, version if n == name else v) for n, v in PINNED.libraries)
+    return PINNED._replace(libraries=libraries)
 
 
 def _row(**overrides: object) -> Row:
@@ -863,9 +935,11 @@ def test_sync_readme_rewrites_only_the_generated_lines_of_the_file_sections() ->
 
 
 def test_expectation_names_the_pinned_detector_versions() -> None:
-    """Bumping a detector pin without regenerating must fail, even without a scan."""
+    """Bumping a pin without regenerating must fail, even without a scan."""
     summary = parse_expectation(EXPECTATION.read_text(encoding="utf-8")).summary
-    assert summary["detectors"] == pinned_detectors().describe()
+    pinned = pinned_detectors()
+    assert summary["detectors"] == pinned.describe()
+    assert summary["libraries"] == pinned.describe_libraries()
 
 
 def _gate(installed: DetectorVersions, *, in_ci: bool, updating: bool) -> tuple[str, str]:
@@ -887,12 +961,15 @@ def _gate(installed: DetectorVersions, *, in_ci: bool, updating: bool) -> tuple[
 MISSING_OR_DRIFTED = pytest.mark.parametrize(
     "installed",
     [
-        DetectorVersions(gitleaks=None, spacy_model="3.8.0"),
-        DetectorVersions(gitleaks="8.30.0", spacy_model=None),
-        DetectorVersions(gitleaks=None, spacy_model=None),
-        DetectorVersions(gitleaks="8.28.0", spacy_model="3.8.0"),
-        DetectorVersions(gitleaks="8.30.0", spacy_model="3.7.1"),
-        DetectorVersions(gitleaks="unknown", spacy_model="3.8.0"),
+        PINNED._replace(gitleaks=None),
+        PINNED._replace(spacy_model=None),
+        PINNED._replace(gitleaks=None, spacy_model=None),
+        PINNED._replace(gitleaks="8.28.0"),
+        PINNED._replace(spacy_model="3.7.1"),
+        PINNED._replace(gitleaks="unknown"),
+        _with_library("phonenumbers", None),
+        _with_library("phonenumbers", "9.0.43"),
+        _with_library("spacy", "3.8.7"),
     ],
     ids=[
         "no-gitleaks",
@@ -901,6 +978,9 @@ MISSING_OR_DRIFTED = pytest.mark.parametrize(
         "other-gitleaks",
         "other-spacy-model",
         "unversioned-gitleaks",
+        "no-phonenumbers",
+        "other-phonenumbers",
+        "other-spacy-library",
     ],
 )
 
@@ -925,10 +1005,11 @@ def test_detector_gate_fails_in_ci_for_any_missing_or_drifted_detector(
 @pytest.mark.parametrize(
     ("installed", "named"),
     [
-        (DetectorVersions(gitleaks=None, spacy_model="3.8.0"), "gitleaks is not installed"),
-        (DetectorVersions(gitleaks="8.30.0", spacy_model=None), "en_core_web_lg is not installed"),
+        (PINNED._replace(gitleaks=None), "gitleaks is not installed"),
+        (PINNED._replace(spacy_model=None), "en_core_web_lg is not installed"),
         # Missing wins over drifted: the scan cannot run at all.
-        (DetectorVersions(gitleaks="8.28.0", spacy_model=None), "en_core_web_lg is not installed"),
+        (PINNED._replace(gitleaks="8.28.0", spacy_model=None), "en_core_web_lg is not installed"),
+        (_with_library("phonenumbers", None), "phonenumbers is not installed (pinned: 9.0.42)"),
     ],
 )
 def test_detector_gate_skips_locally_when_a_detector_is_missing(
@@ -938,17 +1019,42 @@ def test_detector_gate_skips_locally_when_a_detector_is_missing(
 
     assert outcome == "skip"
     assert named in message
-    assert ".github/actions/scan/action.yml" in message
+    assert ".github/actions/scan/action.yml and uv.lock" in message
 
 
 def test_detector_gate_runs_locally_with_another_version_and_says_so() -> None:
-    installed = DetectorVersions(gitleaks="8.28.0", spacy_model="3.8.0")
+    installed = PINNED._replace(gitleaks="8.28.0")
 
     outcome, note = _gate(installed, in_ci=False, updating=False)
 
     assert outcome == "run"
     assert "gitleaks is 8.28.0, the expectation is pinned to 8.30.0" in note
     assert "en_core_web_lg" not in note
+
+
+@pytest.mark.parametrize(
+    ("in_ci", "updating", "outcome", "says"),
+    [
+        (True, False, "fail", "cannot run in CI"),
+        (False, False, "run", "Differences below may come from that"),
+        (False, True, "fail", "Refusing to regenerate"),
+    ],
+    ids=["ci", "local-compare", "local-regenerate"],
+)
+def test_detector_gate_names_a_drifted_library_and_both_versions(
+    in_ci: bool, updating: bool, outcome: str, says: str
+) -> None:
+    """A phonenumbers metadata release is the drift this check exists for."""
+    drifted = _with_library("phonenumbers", "9.0.43")
+
+    result, message = _gate(drifted, in_ci=in_ci, updating=updating)
+
+    assert result == outcome
+    assert says in message
+    assert "phonenumbers is 9.0.43, the expectation is pinned to 9.0.42" in message
+    # Only the drifted library is named; the matching ones are not noise.
+    assert "spacy is" not in message
+    assert "gitleaks is" not in message
 
 
 @MISSING_OR_DRIFTED
@@ -961,7 +1067,7 @@ def test_detector_gate_refuses_to_regenerate_without_the_pinned_detectors(
     assert "Refusing to regenerate" in message
 
 
-@pytest.mark.parametrize("installed", [PINNED, DetectorVersions(gitleaks=None, spacy_model=None)])
+@pytest.mark.parametrize("installed", [PINNED, PINNED._replace(gitleaks=None, spacy_model=None)])
 def test_detector_gate_never_regenerates_in_ci(installed: DetectorVersions) -> None:
     """Not even with the pinned detectors: CI must compare, never rewrite."""
     outcome, message = _gate(installed, in_ci=True, updating=True)
@@ -994,7 +1100,11 @@ def test_installed_detectors_reports_absent_detectors_as_none(
     monkeypatch.setattr(shutil, "which", lambda name: None)
     monkeypatch.setattr(importlib.metadata, "version", no_such_package)
 
-    assert installed_detectors() == DetectorVersions(gitleaks=None, spacy_model=None)
+    assert installed_detectors() == DetectorVersions(
+        gitleaks=None,
+        spacy_model=None,
+        libraries=tuple((name, None) for name in DETECTION_LIBRARIES),
+    )
 
 
 @pytest.mark.parametrize(
@@ -1011,14 +1121,80 @@ def test_installed_detectors_normalises_the_gitleaks_version(
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: completed)
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "3.8.0")
 
-    assert installed_detectors() == DetectorVersions(gitleaks=expected, spacy_model="3.8.0")
+    installed = installed_detectors()
+
+    assert (installed.gitleaks, installed.spacy_model) == (expected, "3.8.0")
+
+
+def test_installed_detectors_asks_for_every_detection_library(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    def version(name: str) -> str:
+        asked.append(name)
+        return f"1.0+{name}"
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+    installed = installed_detectors()
+
+    assert installed.libraries == tuple((name, f"1.0+{name}") for name in DETECTION_LIBRARIES)
+    assert asked == [SPACY_MODEL, *DETECTION_LIBRARIES]
 
 
 def test_pinned_detectors_come_from_the_scan_action() -> None:
     """The pins are read, not transcribed: both must be real version strings."""
     pinned = pinned_detectors()
-    assert all(part.isdigit() for version in pinned for part in version.split("."))
+    versions = (pinned.gitleaks, pinned.spacy_model)
+    assert all(part.isdigit() for version in versions for part in version.split("."))
     assert f'default: "{pinned.gitleaks}"' in SCAN_ACTION.read_text(encoding="utf-8")
+
+
+def test_pinned_libraries_come_from_uv_lock() -> None:
+    """Every detection library is locked, and the pin is the lock's version."""
+    pinned = pinned_detectors()
+    lock = UV_LOCK.read_text(encoding="utf-8")
+
+    assert [name for name, _ in pinned.libraries] == list(DETECTION_LIBRARIES)
+    for name, version in pinned.libraries:
+        assert f'name = "{name}"\nversion = "{version}"\n' in lock
+
+
+LOCK = """\
+version = 1
+
+[[package]]
+name = "phonenumbers"
+version = "9.0.42"
+
+[[package]]
+name = "numpy"
+version = "2.5.4"
+
+[[package]]
+name = "numpy"
+version = "2.3.0"
+
+[[package]]
+name = "zeppelin-scanner"
+source = { editable = "." }
+"""
+
+
+def test_locked_versions_reads_the_named_packages_in_order() -> None:
+    assert locked_versions(LOCK, ["phonenumbers"]) == (("phonenumbers", "9.0.42"),)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["email-validator", "numpy", "zeppelin-scanner"],
+    ids=["not-locked", "locked-twice", "no-version"],
+)
+def test_locked_versions_refuses_a_package_without_one_pinned_version(name: str) -> None:
+    with pytest.raises(ValueError, match=f"exactly one version of {name}"):
+        locked_versions(LOCK, ["phonenumbers", name])
 
 
 def test_every_repository_exclusion_names_the_corpus_root() -> None:
