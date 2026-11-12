@@ -12,7 +12,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from zeppelin import gitutil
+from zeppelin import __version__, gitutil
 from zeppelin.allow_cleanup import (
     STANDING_CONFIG_SKIP,
     CleanupPlan,
@@ -125,7 +125,7 @@ def _preflight_summary_json_out(path: Path) -> None:
 
 
 @click.group()
-@click.version_option(package_name="zeppelin")
+@click.version_option(version=__version__, prog_name="zeppelin")
 def main() -> None:
     """Zeppelin - scan repositories for sensitive data and classify AI-readiness."""
 
@@ -1025,12 +1025,7 @@ def _output_sarif(result: ScanResult) -> None:
     Suppressed (below-threshold) findings are omitted — they are noise, not
     reviewed findings.
     """
-    try:
-        from importlib.metadata import version as pkg_version
-
-        tool_version = pkg_version("zeppelin-scanner")
-    except Exception:
-        tool_version = "0.0.0"
+    tool_version = __version__
 
     # Collect unique rules from all reported findings (active + allowed)
     rules: dict[str, dict] = {}
