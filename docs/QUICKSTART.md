@@ -269,7 +269,7 @@ To run without secret detection, pass `--disable-plugin gitleaks` (or set `gitle
 
 ## Settings (interactive mode)
 
-Select **[3] Settings** from the main menu to configure Zeppelin without hand-editing `.zeppelin.toml`. You can adjust confidence thresholds, enable or disable plugins, and change plugin-specific options. Changes are saved to `.zeppelin.toml` in the project root when you press `s`.
+Select **[3] Settings** from the main menu to configure Zeppelin without hand-editing `.zeppelin.toml`. You can adjust confidence thresholds, enable or disable plugins, and change plugin-specific options. Changes are saved to `.zeppelin.toml` in the project root when you press `s`. With `--org-config`, only the repository's own values are saved there; org values are not copied into it.
 
 ## Verbose output
 
