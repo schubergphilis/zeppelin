@@ -41,7 +41,7 @@ ruff format --check ./src ./tests
 pytest tests/test_gitleaks_plugin.py       # run the tests for what you touched
 ```
 
-Use the ruff version pinned in `.github/workflows/code-ci.yml`. The full test suite is heavy because it loads spaCy and runs gitleaks, and it can exhaust memory on a small machine. Run targeted tests locally and let CI run the full suite on your pull request.
+Use the ruff version pinned in `ci/requirements-ruff.txt`. The full test suite is heavy because it loads spaCy and runs gitleaks, and it can exhaust memory on a small machine. Run targeted tests locally and let CI run the full suite on your pull request.
 
 ### The sample corpus
 
