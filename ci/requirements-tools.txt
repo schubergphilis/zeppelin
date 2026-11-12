@@ -1,12 +1,7 @@
-# Tools that Code CI installs before anything else: ruff for the lint job and
-# uv to read uv.lock in the test job. Installed with
-#   pip install --require-hashes -r ci/requirements-tools.txt
-# so pip refuses any file whose SHA-256 is not listed here, even when the
-# package index serves a different file for the same version.
-#
-# One hash per file published for the release, so the install works on any
-# runner platform. To bump a tool, regenerate the whole file body:
+# Code CI tools, installed with --require-hashes. To bump a version:
 #   printf 'ruff==<version>\nuv==<version>\n' \
+#     | uv pip compile --generate-hashes --no-header --no-annotate -
+ruff==<version>\nuv==<version>\n' \
 #     | uv pip compile --generate-hashes --no-header --no-annotate -
 # and review the diff: only the bumped tool's version and hashes may change.
 ruff==0.17.4 \
