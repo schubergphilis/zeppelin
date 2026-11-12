@@ -41,7 +41,14 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class AllowEntry:
-    """A single parsed [[allow]] entry with its source location."""
+    """A single parsed [[allow]] entry with its source location.
+
+    The text fields are always strings, so an entry can be displayed and
+    located whatever the file held. A field the file gave another TOML type
+    is rendered as text here (see :func:`field_text`) and the entry carries
+    the reason it is invalid in ``invalid``: the rendering is for display
+    only and never makes the entry valid.
+    """
 
     rule_id: str
     match: str
@@ -52,6 +59,9 @@ class AllowEntry:
     index_in_file: int  # 0-based index among [[allow]] entries in this file
     is_stale: bool = False  # True when no finding matches this entry
     affected_count: int = 0  # number of findings this entry covers
+    # Why the allow-list engine rejects this entry, as the object of "has ...";
+    # ``None`` when the raw TOML entry passed ``entry_validity_error``.
+    invalid: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -109,16 +119,38 @@ def load_allow_entries_with_errors(
                 continue
             entries.append(
                 AllowEntry(
-                    rule_id=raw.get("rule_id", ""),
-                    match=raw.get("match", ""),
-                    reason=raw.get("reason", ""),
-                    path=raw.get("path") or None,
+                    rule_id=field_text(raw.get("rule_id", "")),
+                    match=field_text(raw.get("match", "")),
+                    reason=field_text(raw.get("reason", "")),
+                    path=_path_text(raw.get("path")),
                     source_file=allow_file,
                     source_file_rel=rel,
                     index_in_file=idx,
+                    invalid=entry_validity_error(raw),
                 )
             )
     return entries, errors
+
+
+def field_text(value: object) -> str:
+    """Render a raw allow-entry field as text for display and identity.
+
+    A string is returned unchanged. Any other TOML value — only an invalid
+    entry holds one — is rendered the way it reads in the file where that is
+    unambiguous (``true``, ``123``), else with ``str()``.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _path_text(value: object) -> str | None:
+    """The ``path`` field as text, ``None`` when absent or empty."""
+    if value is None:
+        return None
+    return field_text(value) or None
 
 
 def iter_allow_files(root: Path, exclude_patterns: Sequence[str] = ()) -> Iterator[Path]:
@@ -160,7 +192,9 @@ def as_raw_entry(entry: AllowEntry) -> dict[str, str]:
 
     Lets the shared predicates in :mod:`zeppelin.allowlist` — ``entry_covers``
     and ``entry_validity_error`` — judge a parsed entry exactly as they judge
-    the entry the scanner loaded.
+    the entry the scanner loaded. An entry that was loaded invalid stays
+    invalid: read its validity from :func:`entry_problem`, not from this view,
+    whose fields are already rendered as text.
     """
     return {
         "rule_id": entry.rule_id,
@@ -168,6 +202,18 @@ def as_raw_entry(entry: AllowEntry) -> dict[str, str]:
         "reason": entry.reason,
         "path": entry.path or "",
     }
+
+
+def entry_problem(entry: AllowEntry) -> str | None:
+    """Why the allow-list engine rejects *entry*, or ``None`` when it applies it.
+
+    The verdict ``entry_validity_error`` gave the raw TOML entry at load time
+    when there was one; otherwise (an entry built in memory) the same
+    predicate applied to its raw view.
+    """
+    if entry.invalid is not None:
+        return entry.invalid
+    return entry_validity_error(as_raw_entry(entry))
 
 
 # ---------------------------------------------------------------------------
@@ -188,10 +234,17 @@ def mark_stale_entries(
     across both lists. Coverage is ``allowlist.entry_covers``, so a
     wildcard entry (no ``match``) counts every finding of its rule within
     its scope rather than reading as stale.
+
+    An invalid entry (see :func:`entry_problem`) covers nothing — the scanner
+    never applies it — so it counts no finding and reads as stale.
     """
     all_findings = list(findings) + list(suppressed)
 
     for entry in entries:
+        if entry_problem(entry) is not None:
+            entry.affected_count = 0
+            entry.is_stale = True
+            continue
         try:
             allow_dir = entry.source_file.parent.relative_to(root)
         except ValueError:
@@ -211,12 +264,18 @@ def mark_stale_entries(
 # ---------------------------------------------------------------------------
 
 
-def redact_match(match: str, visible_chars: int = 4) -> str:
+def redact_match(match: object, visible_chars: int = 4) -> str:
     """Return the match with most characters replaced by asterisks.
 
     Standalone version of ``Finding.redacted_match`` for use with
     ``AllowEntry`` objects that do not carry a Finding reference.
+
+    A value that is not a string — a hand-written ``match = 123456782`` in an
+    entry that failed validation — is redacted as its text rendering rather
+    than raising, so one mistyped entry cannot take down a screen or report
+    that lists it.
     """
+    match = field_text(match)
     if len(match) <= visible_chars:
         return "*" * len(match)
     return match[:visible_chars] + "*" * (len(match) - visible_chars)
@@ -344,15 +403,13 @@ def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
         return set()
     keys: set[tuple[str, str]] = set()
     for e in allow_list:
-        # Count only entries the scanner would honour for this exact value:
-        # structurally valid (see entry_validity_error) with a string rule_id
-        # and match. A hand-written ``match = 123`` never covers a finding, so
-        # treating it as covered would leave the finding unbaselined.
+        # Count only entries the scanner would honour (see
+        # entry_validity_error), which also guarantees string fields. A
+        # hand-written ``match = 123`` never covers a finding, so treating it
+        # as covered would leave the finding unbaselined.
         if entry_validity_error(e) is not None:
             continue
-        rule_id, match = e.get("rule_id", ""), e.get("match", "")
-        if isinstance(rule_id, str) and isinstance(match, str):
-            keys.add((rule_id, match))
+        keys.add((e.get("rule_id", ""), e.get("match", "")))
     return keys
 
 
@@ -533,13 +590,61 @@ def _delete_ranges(lines: list[str], ranges: list[tuple[int, int]]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _raw_entry_at(text: str, index: int) -> object:
+    """The raw TOML value of the *index*-th ``allow`` entry in *text*.
+
+    ``None`` when the text does not parse, has no allow list, or has no
+    entry at that position.
+    """
+    try:
+        raw_entries = tomllib.loads(text).get("allow", [])
+    except tomllib.TOMLDecodeError:
+        return None
+    if not isinstance(raw_entries, list) or index >= len(raw_entries):
+        return None
+    return raw_entries[index]
+
+
+def reason_edit_refusal(entry: AllowEntry) -> str | None:
+    """Why the reason of *entry* cannot be edited in place, or ``None`` if it can.
+
+    :func:`edit_entry_reason` replaces a reason it recognises and inserts one
+    where there is none. A ``reason`` key holding something other than a
+    string (``reason = true``) is neither: inserting a second ``reason`` key
+    would make the whole file unparseable, so that no entry in it applies.
+    Such an entry has to be corrected in the file by hand.
+    """
+    try:
+        text = entry.source_file.read_text()
+    except OSError as exc:
+        return f"{entry.source_file_rel} could not be read: {exc}"
+    raw = _raw_entry_at(text, entry.index_in_file)
+    if not isinstance(raw, dict):
+        return f"entry {entry.index_in_file + 1} could not be found in {entry.source_file_rel}"
+    if "reason" in raw and not isinstance(raw["reason"], str):
+        return (
+            f"its reason is not a quoted string; correct entry {entry.index_in_file + 1} "
+            f"in {entry.source_file_rel} by hand"
+        )
+    return None
+
+
 def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
     """Rewrite the reason field of an allow entry in its source file.
 
     Uses line-level surgery: finds the Nth ``[[allow]]`` block and
     replaces its ``reason = "..."`` line. If no reason line exists, one
     is inserted after the last known key in the block.
+
+    Raises ``ValueError`` without touching the file when
+    :func:`reason_edit_refusal` refuses the entry. After the write the
+    entry's validity is re-read from the file, so an entry that was invalid
+    only for want of a reason becomes valid, and one invalid for another
+    reason stays invalid.
     """
+    refusal = reason_edit_refusal(entry)
+    if refusal is not None:
+        raise ValueError(refusal)
     lines = _toml_lines(entry.source_file.read_text(), keepends=True)
 
     bounds = _find_block_bounds(
@@ -581,8 +686,13 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
                 ending = "\r\n"
         lines.insert(insert_at, f"reason = {escaped}{ending}")
 
-    entry.source_file.write_text("".join(lines))
+    text = "".join(lines)
+    entry.source_file.write_text(text)
     entry.reason = new_reason
+    raw = _raw_entry_at(text, entry.index_in_file)
+    entry.invalid = (
+        entry_validity_error(raw) if raw is not None else "an entry that could not be re-read"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -880,9 +990,16 @@ def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None
 
 
 def _same_entry(entry: AllowEntry, raw: dict[str, object]) -> bool:
-    """Whether a raw TOML entry is the one that was classified."""
+    """Whether a raw TOML entry is the one that was classified.
+
+    Compared through the same text rendering the entry was loaded with, so an
+    invalid entry holding a non-string field is still recognised in place.
+    Validity is compared too: the rendering makes ``match = 123`` and
+    ``match = "123"`` read alike, and only the first may be removed as invalid.
+    """
     return (
-        raw.get("rule_id", "") == entry.rule_id
-        and raw.get("match", "") == entry.match
-        and (raw.get("path") or None) == entry.path
+        field_text(raw.get("rule_id", "")) == entry.rule_id
+        and field_text(raw.get("match", "")) == entry.match
+        and _path_text(raw.get("path")) == entry.path
+        and (entry_validity_error(raw) is None) == (entry_problem(entry) is None)
     )

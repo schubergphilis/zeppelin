@@ -86,6 +86,8 @@ The system SHALL load `.zeppelin-allow` files in TOML format from any directory 
 - `reason` (string, required) -- justification for suppression; entries without a reason are skipped
 - `path` (string, optional when `match` is provided; required when `match` is omitted) -- scope restriction; a file path for exact-file scoping, or a path ending with `/` for directory scoping
 
+Any other key in an entry is ignored, whatever its value, so an entry may carry annotations of its own (a ticket reference, a review date).
+
 Example (exact match):
 
 ```toml
@@ -288,6 +290,68 @@ Inline comments in source files suppress individual findings on the same line or
 - GIVEN a finding on line 1 and no inline comment on that line
 - WHEN allow-list resolution runs
 - THEN no crash occurs and the finding is not marked as allowed
+### Requirement: entry-validity
+
+The system SHALL define **entry validity** as the single authority for whether an allow entry is structurally usable. Allow-list resolution at scan time (repo-level and org-level files alike), `zeppelin baseline`'s "already covered" check, allow-file cleanup, and the TUI's allow-list management screen SHALL all use this definition. Consumers SHALL NOT re-derive it.
+
+An entry is valid when ALL of the following hold, checked in this order; the first that fails is the reason reported:
+
+- It is a table.
+- Each of `rule_id`, `match`, `path` and `reason` that is present is a string. A value of any other TOML type — integer, float, boolean, array, table, date, date-time or time — makes the entry invalid; it is never read as if the key were absent. Reading an unquoted `match = 123456782` as "no match" would turn an exact-value entry into a wildcard, and reading `path = 123` as "no path" would widen a file-scoped entry to the whole allow-file directory.
+- `rule_id` is non-empty.
+- `reason` is non-empty (see `mandatory-justification`).
+- `match` or `path` is non-empty (see `path-scoping`).
+
+Keys other than those four are ignored whatever their type and do not affect validity.
+
+An invalid entry SHALL suppress nothing, and SHALL NOT cause allow-list resolution, `baseline`, `clean` or the TUI to raise. Validity is judged per entry: the valid entries in the same file, before or after the invalid one, SHALL still apply.
+
+For each invalid entry, the system SHALL log a warning naming the allow file, the entry's 1-based position among that file's `[[allow]]` entries, its `rule_id` when that is a non-empty string, and the reason it is invalid. The warning SHALL NOT include the entry's `match` value. Entry coverage (see `entry-coverage`) SHALL treat a non-string `match` or `path` as covering nothing, so a caller that bypasses validity still cannot suppress a finding through one.
+
+#### Scenario: a mistyped field invalidates only its entry
+
+- GIVEN a `.zeppelin-allow` file whose first entry has `rule_id = "bsn"`, `match = 123456782` (an unquoted integer), and a reason
+- AND whose second entry is a valid entry for rule "bsn" and match "111222333"
+- AND findings with rule "bsn" and matched values "123456782" and "111222333"
+- WHEN allow-list resolution runs
+- THEN the finding with "123456782" is not marked as allowed
+- AND the finding with "111222333" is marked as allowed
+- AND a warning names the file, "allow entry 1 for 'bsn'", and "a non-string match (integer)"
+
+#### Scenario: a non-string path does not widen the entry
+
+- GIVEN an entry with `rule_id = "bsn"`, `match = "123456782"`, `path = 123`, and a reason
+- AND a finding with rule "bsn" and matched value "123456782"
+- WHEN allow-list resolution runs
+- THEN resolution completes without raising
+- AND the finding is not marked as allowed
+
+#### Scenario: a non-string reason is not a justification
+
+- GIVEN an entry with `rule_id = "bsn"`, `match = "123456782"`, and `reason = true`
+- WHEN allow-list resolution runs
+- THEN the entry is skipped with a warning naming "a non-string reason (boolean)"
+
+#### Scenario: an entry without a rule_id is invalid
+
+- GIVEN an entry with a `match` and a reason but no `rule_id`, or an empty one
+- WHEN allow-list resolution runs
+- THEN the entry is skipped with a warning naming "no rule_id (mandatory)"
+
+#### Scenario: an invalid org-level entry is skipped like a repo-level one
+
+- GIVEN an org config directory whose `.zeppelin-allow` holds an entry with `path = 123` and a valid entry after it
+- WHEN a repository is scanned with that org config
+- THEN the scan completes
+- AND the valid org entry still applies
+- AND a warning names the org allow file and the invalid entry
+
+#### Scenario: unknown keys are ignored
+
+- GIVEN a valid entry that also has `expires = 2026-01-01` and `ticket = [1, 2]`
+- WHEN allow-list resolution runs
+- THEN the entry applies as if those keys were absent, and no warning is logged
+
 ### Requirement: mandatory-justification
 
 The system SHALL skip file-based allow entries that have no reason or an empty reason.

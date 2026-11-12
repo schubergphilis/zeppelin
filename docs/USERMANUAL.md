@@ -1089,6 +1089,16 @@ Place `.zeppelin-allow` files close to the code they apply to. A root-level `.ze
 | `path` | Optional | Scope restriction: a file path, or a directory path ending in `/`. **Required when `match` is omitted** |
 | `reason` | Yes | Justification for suppressing this finding |
 
+Every field is a **quoted string**. Any other key in an entry is ignored, so you can keep notes of your own (`ticket = "SEC-1234"`, `reviewed = 2026-04-21`) next to the four above.
+
+**Invalid entries are skipped, never guessed at.** An entry is invalid when it has no `rule_id`, no `reason`, neither `match` nor `path`, or when any of the four fields holds something other than a string — an unquoted number (`match = 123456782`), `true`/`false`, a list, a table, or a date. An invalid entry suppresses nothing; every valid entry in the same file still applies. Zeppelin reports it on stderr, naming the file, the entry's position in it, and what is wrong:
+
+```text
+zeppelin.allowlist: /repo/.zeppelin-allow: allow entry 3 for 'bsn' has a non-string match (integer), skipping
+```
+
+The same applies to org-level allow files. Fix the entry by quoting the value (`match = "123456782"`), or let `zeppelin clean` remove it — it lists such entries under *Invalid*. In the interactive UI, the allow-list management screen marks them `INVALID` and shows the reason in the detail bar.
+
 **Rule-scoped wildcards.** When a single file or subtree contains many vetted findings of the same rule — for example, a Terraform file pinning reviewed public IPs, or a fixtures directory full of synthetic BSNs — you can omit `match` to allow every finding of that `rule_id` in the `path` scope with one entry:
 
 ```toml
@@ -2769,7 +2779,7 @@ The screen lists all allow entries found in `.zeppelin-allow` files under the sc
 | Match | Matched value, masked by default |
 | Reason | Truncated reason text |
 | Scope | The `path` field if set, otherwise `—` (entire project). For inline entries: the source file and line number |
-| Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `ORG` for org-level entries, `INLINE` for inline source comments |
+| Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `LOCAL ✗ INVALID` for local entries the scanner skips as invalid (the detail bar says why; they suppress nothing and count as stale for `S`; adding a missing reason with `e` makes the entry live and the label goes away, while an entry whose `reason` is not a quoted string must be fixed in the file by hand, and `e` refuses it), `ORG` for org-level entries, `INLINE` for inline source comments |
 
 #### Detail bar
 
