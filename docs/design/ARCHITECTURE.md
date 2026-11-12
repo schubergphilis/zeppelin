@@ -200,7 +200,7 @@ class Finding:
 - `file_path` holds the operating-system name unchanged. File access, the scan cache key, deduplication and the finding `id` use it. The `id` hashes it with `surrogatepass`, which is lossless and gives exactly the plain UTF-8 bytes for every valid name, so no existing id changes.
 - `display_path` (`zeppelin.pathutil.escape_undecodable`) writes each undecodable byte as `\xNN` and leaves every valid name untouched. Every report (terminal, JSON, SARIF), baseline, the TUI, allow-list matching of `path` and `match`, and `exclude_paths` matching use it, so a name copied from a report into `.zeppelin-allow` or `.zeppelin.toml` matches on the next scan.
 
-The cache file stores the operating-system name with each surrogate as the JSON escape `\udcNN`, which keeps the file valid UTF-8 and reloads losslessly. gitleaks reports such a name with U+FFFD per undecodable byte; the gitleaks plugin maps that spelling back to the in-scope file (see `plugins-gitleaks`).
+The cache file stores the operating-system name with each surrogate as the JSON escape `\udcNN`, which keeps the file valid UTF-8 and reloads losslessly. gitleaks reports such a name with U+FFFD per undecodable byte; the gitleaks plugin maps that spelling back to the in-scope file. When several files share the spelling it confirms the secret in the in-scope files' raw bytes, and reports a secret it cannot confirm against every one of them, flagged `ambiguous-file-name`; a finding is never dropped while an in-scope file has the reported name (see `plugins-gitleaks`).
 
 ### ScanResult
 
