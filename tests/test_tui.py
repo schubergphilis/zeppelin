@@ -10468,6 +10468,41 @@ class TestCommandLinePluginFlagsAreNotSaved:
         _cli_session(repo, None, _steps, flags)
         assert (repo / ".zeppelin.toml").read_text(encoding="utf-8") == text
 
+    def test_untouched_save_under_flag_reports_nothing_removed(self, tmp_path):
+        """The save report compares the file with file-derived values, never with a flag.
+
+        The repo file lists every default plugin except `regex_pii`, and
+        `--enable-plugin regex_pii` makes the session's set equal the
+        inherited default. Were the save computed from the session config,
+        it would drop `plugins.enabled` and report it as removed. Keys 3, s:
+        the file is byte-identical and the only notification is the plain
+        "Saved" one.
+        """
+        from zeppelin.plugins.base import discover_plugins, registry
+
+        discover_plugins()
+        enabled = sorted(n for n in registry.default_names if n != "regex_pii")
+        text = _tomli_w_text(
+            {
+                "exclude_paths": ["build/**"],
+                "thresholds": {"low": 0.3},
+                "plugins": {"enabled": enabled},
+            }
+        )
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(text, encoding="utf-8")
+
+        async def _steps(pilot, app):
+            await pilot.press("3")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+
+        notes = _cli_session(repo, None, _steps, ("--enable-plugin", "regex_pii"))
+        assert (repo / ".zeppelin.toml").read_text(encoding="utf-8") == text
+        assert notes == [("information", "Saved to .zeppelin.toml")]
+
     def test_untouched_save_does_not_create_a_repo_file_section(self, tmp_path):
         """No repo file: an untouched save writes no `[plugins]` table."""
         repo = tmp_path / "repo"
