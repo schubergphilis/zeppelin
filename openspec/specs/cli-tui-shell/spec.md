@@ -418,7 +418,14 @@ If the existing repository `.zeppelin.toml` cannot be read or parsed at save tim
 
 ### Requirement: settings-save-atomic-write
 
-The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. When `.zeppelin.toml` is a symlink, the file it points to SHALL be updated and the link kept. An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place so every name sees the new content; if that write fails part-way, the old bytes SHALL be written back (best effort).
+The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. When `.zeppelin.toml` is a symlink, the file it points to SHALL be updated and the link kept. An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place (see the hard-link scenario).
+
+#### Scenario: hard-linked repository file
+
+- **GIVEN** the repository `.zeppelin.toml` has more than one hard link
+- **WHEN** the user saves
+- **THEN** the file is written in place so every name sees the new content
+- **AND** if that write fails part-way, the old bytes SHALL be written back (best effort)
 
 #### Scenario: symlinked repository file
 
