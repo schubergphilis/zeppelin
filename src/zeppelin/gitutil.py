@@ -25,7 +25,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from zeppelin.pathutil import printable_path
+from zeppelin.pathutil import find_executable, printable_path
 
 
 class GitDiffError(Exception):
@@ -217,7 +217,7 @@ def changed_files(root: Path, base_ref: str) -> list[Path]:
 def run_git(path: Path, args: list[str]) -> str | None:
     """Run a git command under ``path`` and return stdout, or None on failure.
 
-    Returns None when git is not installed, when the subprocess cannot be
+    Returns None when git is not in an absolute ``PATH`` entry, when the subprocess cannot be
     launched (any OSError, which includes FileNotFoundError), or when git
     exits with a non-zero status.
 
@@ -232,9 +232,12 @@ def run_git(path: Path, args: list[str]) -> str | None:
     ``os.fsencode`` reproduces the original path, which is Python's canonical
     handling for filesystem path bytes.
     """
+    git = find_executable("git")
+    if git is None:
+        return None
     try:
         completed = subprocess.run(
-            ["git", "-C", str(path), *args],
+            [git, "-C", str(path), *args],
             capture_output=True,
             encoding="utf-8",
             errors="surrogateescape",
