@@ -397,7 +397,7 @@ The cache file SHALL always be valid UTF-8 and SHALL key a file whose name is no
 
 ### Requirement: cache-file-safety
 
-The system SHALL read and write the cache file only relative to a descriptor of its directory opened without following a symlink, and SHALL neither read nor write a cache path that is not a regular file. A write SHALL create a new mode-0600 temporary file in the same directory and rename it over the cache path, so a link at that path is replaced and never written through. Each write SHALL remove leftover regular files matching `.zeppelin-cache.json.<16 hex>.tmp` in that directory.
+The system SHALL read and write the cache file only relative to a descriptor of its directory opened without following a symlink, and SHALL neither read nor write a cache path that is not a regular file. A write SHALL create a new mode-0600 file in that directory and only then rename it to the cache path, so a link there is replaced, not written through. Where `O_TMPFILE` works, the file SHALL stay unnamed until complete; elsewhere a leftover is scanned like any file.
 
 #### Scenario: symlinked cache is not written through
 
@@ -423,11 +423,17 @@ The system SHALL read and write the cache file only relative to a descriptor of 
 - WHEN the cache is saved
 - THEN nothing is written to the symlink's target directory
 
-#### Scenario: leftover temporary file is removed
+#### Scenario: killed write leaves no file
 
-- GIVEN a regular file `.zeppelin-cache.json.<16 hex>.tmp` left by a killed scan, and a symlink with the same pattern
-- WHEN a scan writes the cache
-- THEN the regular file is removed, the symlink and its target are untouched, and neither was scanned
+- GIVEN a file system that supports `O_TMPFILE`
+- WHEN the scan process is killed while writing the cache
+- THEN no new file is left in the scan root
+
+#### Scenario: a committed file with a temporary-file name is scanned and kept
+
+- GIVEN a committed `config/.zeppelin-cache.json.prod.tmp` holding a token
+- WHEN a scan runs and writes the cache
+- THEN the token is reported and the file is unchanged
 
 #### Scenario: cache file is private
 
@@ -481,7 +487,7 @@ The system SHALL store a finding's raw `match`, and SHALL store its description 
 
 ### Requirement: untrusted-cache
 
-The cache SHALL be treated as untrusted input: validation cannot detect a well-formed entry that claims a file has fewer or no findings. The system SHALL keep a RED finding from a plugin that does not use the cache even when a cached finding at the same place has a higher confidence. Documentation SHALL describe committing the cache as possible but not recommended.
+Whoever can write the cache SHALL be assumed able to change the result: an entry can claim no, fewer or weaker findings or another rule, and can relabel or hide what an uncached detector reports at the same place. Documentation SHALL say so, SHALL tell CI and any run whose result is relied on to use `--no-cache`, and SHALL describe committing the cache as not recommended.
 
 #### Scenario: forged finding cannot hide an uncached secret
 
@@ -489,6 +495,13 @@ The cache SHALL be treated as untrusted input: validation cannot detect a well-f
 - AND a cache entry of another plugin reporting the same match there as PII with confidence 1.0
 - WHEN a scan runs
 - THEN the result is RED and the secret is reported
+
+#### Scenario: forged secret under an allowed rule is the documented limit
+
+- GIVEN an uncached plugin that reports a secret at `app.py:2` and an allow entry for rule `email` in `app.py`
+- AND a cache entry reporting the same match there as a SECRET under rule `email` with confidence 1.0
+- WHEN a scan runs with that cache
+- THEN the replayed finding absorbs the secret and is accepted, and a scan with `--no-cache` is RED
 
 #### Scenario: forged clean entry is the documented limit
 

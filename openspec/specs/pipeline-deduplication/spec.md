@@ -10,7 +10,7 @@ Removes duplicate findings produced by overlapping plugins so that each real-wor
 
 The system SHALL remove findings with duplicate IDs, keeping the finding with the highest confidence for each ID.
 
-When duplicates differ in natural TLP level, the system SHALL keep the highest-confidence finding of the highest level, and that of a lower level only if its confidence is higher than every kept finding's. A non-secret with a higher confidence (from another plugin or a forged cache entry) thus never turns RED into AMBER.
+Exactly one finding SHALL survive per ID. When duplicates differ in natural TLP level, the one of the higher level SHALL survive regardless of confidence. A shared ID means a shared rule_id, so this only happens with a forged cache entry; it keeps IDs unique and RED from turning AMBER.
 
 #### Scenario: duplicate ID keeps highest confidence
 
@@ -23,8 +23,7 @@ When duplicates differ in natural TLP level, the system SHALL keep the highest-c
 
 - GIVEN a SECRET finding with confidence 0.9 and a PII finding with confidence 1.0 sharing one ID
 - WHEN exact-ID deduplication runs
-- THEN both findings are retained
-- AND with the PII finding at confidence 0.8 instead, only the SECRET finding is retained
+- THEN only the SECRET finding is retained
 
 #### Scenario: different files are not duplicates
 
@@ -72,7 +71,7 @@ CSV column indices are assigned between the two dedup passes. This ensures that 
 
 ### Requirement: cross-plugin-dedup
 
-The system SHALL group findings by (file_path, line_number, match, csv_column_index) and keep only the highest-confidence finding per group, except that a finding of a higher natural TLP level is never hidden, exactly as in `exact-id-dedup`.
+The system SHALL group findings by (file_path, line_number, match, csv_column_index) and keep only the highest-confidence finding per group, except that when that finding has a lower natural TLP level than another member, the best member of the higher level is kept beside it.
 
 The system SHALL NOT group findings with line_number=None — they are always treated as unique.
 
@@ -125,23 +124,6 @@ When different plugins detect the same match value at the same location (file, l
 - GIVEN a single finding with no overlapping findings
 - WHEN cross-plugin dedup runs
 - THEN the finding is retained unchanged
-
-### Requirement: replayed-never-absorbs-fresh
-
-In both dedup passes the system SHALL NOT let a finding replayed from the scan cache absorb a finding produced in the current run; both SHALL be kept and allow-listed on their own rule_id. A fresh finding SHALL absorb a replayed one only if its natural TLP level and confidence are both at least the replayed one's.
-
-#### Scenario: forged secret under an allowed rule_id
-
-- GIVEN gitleaks reports `github-pat` at app.py:2 and `.zeppelin-allow` accepts rule `email` in app.py
-- AND a cache entry replays a SECRET finding with rule `email`, confidence 1.0, the same match at app.py:2
-- WHEN a scan runs
-- THEN both findings are kept, only the replayed one is accepted, and the result is RED
-
-#### Scenario: fresh finding absorbs a weaker replayed one
-
-- GIVEN a fresh SECRET finding with confidence 0.9 and a replayed SECRET finding with confidence 0.5 at the same place
-- WHEN deduplication runs
-- THEN only the fresh finding is kept
 
 ### Requirement: pipeline-ordering
 
