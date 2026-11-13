@@ -2283,3 +2283,91 @@ class TestRecordedNamesArePrintable:
         adjust_confidence([f], _default_config(), tmp_path)
         assert f.metadata["file_type_context"] == "column=order_id"
         assert f.metadata["lowering_reason"] == "numeric pattern in business column 'order_id'"
+
+
+# ---------------------------------------------------------------------------
+# The boost cap never lowers a confidence
+# ---------------------------------------------------------------------------
+
+
+class TestBoostCapNeverLowers:
+    """SPEC pipeline-context-adjustment/configuration: the cap limits how far a
+    boost raises a confidence and never lowers one."""
+
+    @staticmethod
+    def _same_line_pair(confidence: float) -> list[Finding]:
+        return [
+            _make_finding(
+                rule_id="aws-access-key-id", category=Category.SECRET, confidence=confidence
+            ),
+            _make_finding(rule_id="email", confidence=0.95),
+        ]
+
+    @pytest.mark.parametrize("cap", [0.0, 0.3, 0.9, 0.95])
+    def test_cooccurrence_keeps_a_confidence_above_the_cap(self, tmp_path: Path, cap):
+        secret, _ = findings = self._same_line_pair(0.92)
+        adjust_confidence(findings, _default_config(boost_cap=cap), tmp_path)
+        assert secret.confidence == (0.92 if cap < 0.92 else cap)
+
+    @pytest.mark.parametrize("cap", [0.0, 0.3, 0.6])
+    def test_file_type_boost_keeps_a_confidence_above_the_cap(self, tmp_path: Path, cap):
+        (tmp_path / ".env").write_text("DATABASE_URL=postgres://user:pass@host/db\n")
+        f = _make_finding(
+            rule_id="hardcoded-secret",
+            category=Category.SECRET,
+            confidence=0.85,
+            file_path=".env",
+            line_number=1,
+        )
+        adjust_confidence([f], _default_config(boost_cap=cap), tmp_path)
+        assert f.confidence == 0.85
+
+    def test_boost_below_the_cap_is_still_capped(self, tmp_path: Path):
+        secret, _ = findings = self._same_line_pair(0.90)
+        adjust_confidence(findings, _default_config(boost_cap=0.95), tmp_path)
+        assert secret.confidence == 0.95
+
+    def test_float_noise_above_the_cap_is_trimmed_not_reported(self, tmp_path: Path):
+        """0.90 + 0.05 is 0.9500000000000001; the cap must not let the noise
+        through now that it no longer lowers the value to 0.95."""
+        secret, _ = findings = self._same_line_pair(0.90 + 0.05)
+        adjust_confidence(findings, _default_config(), tmp_path)
+        assert repr(secret.confidence) == "0.95"
+
+    def test_a_confidence_with_more_digits_is_kept_exactly(self, tmp_path: Path):
+        secret, _ = findings = self._same_line_pair(0.97777)
+        adjust_confidence(findings, _default_config(), tmp_path)
+        assert secret.confidence == 0.97777
+
+
+class TestBoostCapCannotDeclassify:
+    """End to end: no boost_cap moves an active finding to LOW or suppressed."""
+
+    @staticmethod
+    def _scan(tmp_path: Path, cap: float):
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.plugins.base import discover_plugins
+        from zeppelin.scanner import Scanner
+
+        discover_plugins()
+        config = ZeppelinConfig(plugins_enabled=["secrets_regex", "regex_pii"])
+        config.context_adjustment.boost_cap = cap
+        return Scanner(config, cache_mode="off").scan(tmp_path)
+
+    @pytest.mark.parametrize("cap", [0.0, 0.3, 1.0])
+    def test_trust_levels_match_the_default_cap(self, tmp_path: Path, cap):
+        (tmp_path / "settings.py").write_text(
+            "aws_key=AKIAQWERTY1234567890 contact=jan.devries@example.nl\n"
+        )
+        (tmp_path / ".env").write_text("DATABASE_URL=aws_key=AKIAQWERTY1234567890\n")
+
+        def trust(result):
+            return sorted((f.file_path, f.rule_id, f.trust_level) for f in result.findings)
+
+        default = self._scan(tmp_path, 0.95)
+        capped = self._scan(tmp_path, cap)
+
+        assert default.findings
+        assert capped.tlp_level == default.tlp_level
+        assert trust(capped) == trust(default)
+        assert not capped.suppressed

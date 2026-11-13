@@ -492,26 +492,7 @@ def load_config(
         _apply_toml_file(config, raw, layer="repo", source_path=config_path)
 
     config.thresholds.validate()
-    _validate_boost_cap(config)
     return config
-
-
-def _validate_boost_cap(config: ZeppelinConfig) -> None:
-    """Reject a boost cap that could drop a finding out of classification.
-
-    A boost sets confidence to ``min(old + boost, boost_cap)``, so a finding
-    already above the cap is lowered to it. At or above the medium threshold
-    such a finding still counts toward the TLP level; below it, a boost could
-    turn a RED repository GREEN.
-    """
-    cap = config.context_adjustment.boost_cap
-    medium = config.thresholds.medium
-    if cap < medium:
-        raise ZeppelinConfigError(
-            f"[context_adjustment] boost_cap ({cap}) must be at least "
-            f"[thresholds] medium ({medium}): a boost lowers a finding above the "
-            f"cap to the cap, which must not drop it below the review threshold"
-        )
 
 
 def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:

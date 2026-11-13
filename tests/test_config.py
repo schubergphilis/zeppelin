@@ -26,7 +26,6 @@ from zeppelin.config import (
     ZeppelinConfigError,
     _apply_toml,
     _merge_plugin_configs,
-    _validate_boost_cap,
     find_project_root,
     load_config,
     org_narrowed_plugin_configs,
@@ -2770,7 +2769,6 @@ class TestPluginOptionValidation:
                 cfg = ZeppelinConfig()
                 _apply_toml(cfg, tomllib.loads(text), source_path=Path(label))
                 cfg.thresholds.validate()
-                _validate_boost_cap(cfg)
             except ZeppelinConfigError as e:
                 pytest.fail(f"{label}: {e}")
 
@@ -2857,15 +2855,11 @@ class TestNumericRanges:
             tmp_path, layer, f"[context_adjustment]\n{field_name} = {bad}\n", field_name
         )
 
-    @pytest.mark.parametrize("field_name", [f for f in _CA_NUMBER_FIELDS if f != "boost_cap"])
+    @pytest.mark.parametrize("field_name", _CA_NUMBER_FIELDS)
     @pytest.mark.parametrize("good", [0, 0.0, 0.5, 1, 1.0])
     def test_context_adjustment_bounds_are_inclusive(self, tmp_path, field_name, good):
         cfg = _load_layer(tmp_path, "repo", f"[context_adjustment]\n{field_name} = {good}\n")
         assert getattr(cfg.context_adjustment, field_name) == float(good)
-
-    def test_boost_cap_of_one_is_accepted(self, tmp_path):
-        cfg = _load_layer(tmp_path, "repo", "[context_adjustment]\nboost_cap = 1.0\n")
-        assert cfg.context_adjustment.boost_cap == 1.0
 
     @_LAYERS
     @pytest.mark.parametrize("key", ["high", "medium", "low"])
@@ -2881,38 +2875,3 @@ class TestNumericRanges:
             tmp_path, "repo", f"[plugins.gitleaks]\nmin_confidence = {bad}\n", "a finite number"
         )
 
-    @pytest.mark.parametrize(
-        ("cap", "medium", "ok"),
-        [
-            (0.95, 0.6, True),
-            (0.6, 0.6, True),
-            (0.59, 0.6, False),
-            (0.3, 0.6, False),
-            (0.7, 0.75, False),
-            (0.8, 0.75, True),
-        ],
-    )
-    def test_boost_cap_must_not_fall_below_medium(self, tmp_path, cap, medium, ok):
-        """A boost lowers a finding above the cap to the cap; below medium it
-        stops counting toward the TLP level, and boost_cap = 0.3 turned a RED
-        repository GREEN."""
-        toml = (
-            f"[context_adjustment]\nboost_cap = {cap}\n"
-            f"[thresholds]\nlow = 0.1\nmedium = {medium}\nhigh = 0.9\n"
-        )
-        if ok:
-            assert _load_layer(tmp_path, "repo", toml).context_adjustment.boost_cap == cap
-        else:
-            with pytest.raises(ZeppelinConfigError, match="boost_cap"):
-                _load_layer(tmp_path, "repo", toml)
-
-    def test_boost_cap_checked_across_layers(self, tmp_path):
-        """The org cap and the repo medium threshold are checked together."""
-        org = tmp_path / "org"
-        org.mkdir()
-        (org / ".zeppelin.toml").write_text("[context_adjustment]\nboost_cap = 0.7\n")
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        (repo / ".zeppelin.toml").write_text("[thresholds]\nmedium = 0.75\nhigh = 0.9\n")
-        with pytest.raises(ZeppelinConfigError, match="boost_cap"):
-            load_config(repo, org_config_dir=org)

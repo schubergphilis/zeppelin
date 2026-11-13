@@ -395,7 +395,7 @@ The system SHALL type-check each recognised key of every `.zeppelin.toml` layer 
 
 ### Requirement: config-number-ranges
 
-The system SHALL reject a `nan` or infinite value for every numeric key, and a numeric `[context_adjustment]` key (boost, lowering factor, `boost_cap`) outside [0.0, 1.0], with a configuration error naming the key and the file. After all layers are merged, it SHALL reject a `boost_cap` below `[thresholds] medium`, since a boost lowers a finding above the cap to the cap.
+The system SHALL reject a `nan` or infinite value for every numeric key, and a numeric `[context_adjustment]` key (boost, lowering factor, `boost_cap`) outside [0.0, 1.0], with a configuration error naming the key and the file.
 
 #### Scenario: negative boost cap is rejected
 
@@ -408,13 +408,6 @@ The system SHALL reject a `nan` or infinite value for every numeric key, and a n
 - GIVEN a `.zeppelin.toml` with `[thresholds] high = inf` or `[context_adjustment] boost_same_line = nan`
 - WHEN configuration is loaded
 - THEN a configuration error is raised whose message contains the file path and the key
-
-#### Scenario: boost cap below the medium threshold is rejected across layers
-
-- GIVEN an org `.zeppelin.toml` with `[context_adjustment] boost_cap = 0.7`
-- AND a repo `.zeppelin.toml` with `[thresholds] medium = 0.75`
-- WHEN configuration is loaded with `--org-config`
-- THEN a configuration error is raised naming `boost_cap` and `medium`
 
 ### Requirement: plugin-option-validation
 
