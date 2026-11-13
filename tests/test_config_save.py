@@ -233,3 +233,61 @@ def test_saving_does_not_import_textual(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert _read(repo) == {"scan_history": True}
+
+
+class TestRepoTechnicalTerms:
+    """The repository's own technical terms are tracked apart from the effective list."""
+
+    _REPO = '[plugins.presidio_pii]\ntechnical_terms = ["orgterm", "repoterm"]\n'
+
+    def test_load_records_repo_entries_including_org_duplicates(self, tmp_path):
+        repo, org = _layers(tmp_path, self._REPO)
+
+        config = load_config(repo, org_config_dir=org)
+
+        assert config.repo_list_entries == {
+            ("presidio_pii", "technical_terms"): ["orgterm", "repoterm"]
+        }
+        terms = config.plugin_configs["presidio_pii"]["technical_terms"]
+        assert terms[-2:] == ["orgterm", "repoterm"]
+        assert len(terms) > 2
+
+    def test_no_repo_file_records_no_entries(self, tmp_path):
+        config = load_config(tmp_path)
+        assert config.repo_list_entries == {("presidio_pii", "technical_terms"): []}
+
+    def test_save_writes_the_tracked_entries_not_the_merged_list(self, tmp_path):
+        repo, org = _layers(tmp_path, self._REPO)
+        config = load_config(repo, org_config_dir=org)
+        config.repo_list_entries[("presidio_pii", "technical_terms")] = [
+            "repoterm",
+            "orgterm",
+            "new",
+        ]
+        config.plugin_configs["presidio_pii"]["technical_terms"].append("new")
+
+        saved = save_repo_config(
+            repo,
+            config,
+            _schemas(),
+            org_config_dir=org,
+            original=load_config(repo, org_config_dir=org),
+        )
+
+        assert _read(repo) == {
+            "plugins": {"presidio_pii": {"technical_terms": ["repoterm", "orgterm", "new"]}}
+        }
+        assert saved.added_inherited == []
+        assert load_config(repo, org_config_dir=org).plugin_configs == config.plugin_configs
+
+    def test_inherited_term_added_to_repo_entries_is_reported_not_written(self, tmp_path):
+        repo, org = _layers(tmp_path, "")
+        original = load_config(repo, org_config_dir=org)
+        config = load_config(repo, org_config_dir=org)
+        config.repo_list_entries[("presidio_pii", "technical_terms")] = ["orgterm", "new"]
+        config.plugin_configs["presidio_pii"]["technical_terms"].append("new")
+
+        saved = save_repo_config(repo, config, _schemas(), org_config_dir=org, original=original)
+
+        assert _read(repo) == {"plugins": {"presidio_pii": {"technical_terms": ["new"]}}}
+        assert saved.added_inherited == ["presidio_pii.technical_terms: orgterm"]

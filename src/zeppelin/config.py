@@ -39,6 +39,13 @@ _ADDITIVE_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# Additive fields whose repository entries are edited apart from the merged
+# list (the settings screen's technical-terms editor), so ``load_config``
+# records them in ``ZeppelinConfig.repo_list_entries``.
+_REPO_TRACKED_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
+    {("presidio_pii", "technical_terms")}
+)
+
 
 class ZeppelinConfigError(Exception):
     """Raised for configuration errors (parse failures, invalid values)."""
@@ -181,6 +188,13 @@ class ZeppelinConfig:
     # the TUI to render shipped/org/repo sections for technical_terms. Never
     # written to disk — recomputed on every load.
     list_field_provenance: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+
+    # The repository file's own entries of the fields in _REPO_TRACKED_LIST_FIELDS,
+    # keyed like list_field_provenance. The merged list in plugin_configs stays
+    # the effective one; this says which entries the repository itself lists,
+    # including ones an inherited layer also lists. Filled by load_config and
+    # kept current by the TUI settings screen; never written to disk directly.
+    repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
     def plugin_config(self, plugin_name: str) -> dict[str, Any]:
         """Get the config dict for a specific plugin (empty dict if none)."""
@@ -527,6 +541,7 @@ def load_config(
     config = load_inherited_config(org_config_dir)
 
     config_path = project_root / ".zeppelin.toml"
+    raw: dict[str, Any] = {}
     if config_path.is_file():
         try:
             with open(config_path, "rb") as f:
@@ -534,6 +549,11 @@ def load_config(
         except tomllib.TOMLDecodeError as e:
             raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
         _apply_toml(config, raw, layer="repo", source_path=config_path)
+
+    repo_plugins = _table(raw.get("plugins"))
+    for plugin_name, key in _REPO_TRACKED_LIST_FIELDS:
+        entries = _string_list(_table(repo_plugins.get(plugin_name)).get(key))
+        config.repo_list_entries[(plugin_name, key)] = list(dict.fromkeys(entries))
 
     config.thresholds.validate()
     return config
@@ -1281,8 +1301,11 @@ def _config_to_toml_dict(
             file_value = rconf.get(key, _MISSING)
             if (plugin_name, key) in _ADDITIVE_LIST_FIELDS and isinstance(current, list):
                 covered = covered_hints if (plugin_name, key) in _HINT_SHORTHAND_TARGETS else set()
+                # A tracked field's repository entries are known; the merged
+                # list cannot tell a repo entry from an inherited one.
+                own = config.repo_list_entries.get((plugin_name, key))
                 entries = _repo_list_entries(
-                    current,
+                    current if own is None else own,
                     _string_list(inherited_value),
                     _string_list(file_value),
                     covered,
@@ -1414,8 +1437,8 @@ def _uncleared_inherited_entries(
 
     Each entry is ``"<field>: <entry>"`` (shorthand entries name the plugin
     field the user edited). ``presidio_pii.technical_terms`` is skipped: its
-    editor shows inherited entries read-only and keeps only the repository's
-    own entries in memory.
+    editor shows inherited entries read-only and edits only the repository's
+    own entries, so no inherited entry can be removed there.
     """
     lost: list[str] = []
     lost_shorthand: list[str] = []
@@ -1507,11 +1530,16 @@ def _inherited_additions(
     Such an entry is not written (it would only duplicate the inherited one)
     and still applies. *original* is the screen's config at load or last
     save; an entry counts as added when the list now holds it more often than
-    then. ``presidio_pii.technical_terms`` is edited as the repository's own
-    entries only, so there any inherited entry in an edited list was added.
-    Each entry is ``"<field>: <entry>"``.
+    then. For a field in ``repo_list_entries`` the repository's own entries
+    are compared, not the merged list. Each entry is ``"<field>: <entry>"``.
     """
     file_plugins = _table(existing.get("plugins"))
+
+    def _own(cfg: ZeppelinConfig, plugin_name: str, key: str) -> Any:
+        if (plugin_name, key) in config.repo_list_entries:
+            return cfg.repo_list_entries.get((plugin_name, key), [])
+        return cfg.plugin_configs.get(plugin_name, {}).get(key, [])
+
     fields: list[tuple[str, Any, Any, Any, Any]] = [
         (
             "exclude_paths",
@@ -1525,8 +1553,8 @@ def _inherited_additions(
         fields.append(
             (
                 f"{plugin_name}.{key}",
-                config.plugin_configs.get(plugin_name, {}).get(key, []),
-                original.plugin_configs.get(plugin_name, {}).get(key, []),
+                _own(config, plugin_name, key),
+                _own(original, plugin_name, key),
                 inherited.plugin_configs.get(plugin_name, {}).get(key),
                 _table(file_plugins.get(plugin_name)).get(key),
             )
@@ -1536,15 +1564,12 @@ def _inherited_additions(
         if not isinstance(current, list):
             continue
         before = _string_list(before)
-        repo_only = label == "presidio_pii.technical_terms"
-        if repo_only and current == before:
-            continue
         sources = set(_string_list(from_inherited))
         explicit_set = set(_string_list(explicit))
         for entry in dict.fromkeys(current):
             if entry not in sources or entry in explicit_set:
                 continue
-            if repo_only or current.count(entry) > before.count(entry):
+            if current.count(entry) > before.count(entry):
                 found.append(f"{label}: {entry}")
     return found
 

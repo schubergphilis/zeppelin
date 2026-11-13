@@ -5132,8 +5132,9 @@ class TestProvenanceMapAfterEdit:
         # Shipped stamps are untouched.
         assert prov["api"] == "shipped"
         assert prov["token"] == "shipped"
-        # pconf holds ONLY the repo list.
-        assert cfg.plugin_configs["presidio_pii"]["technical_terms"] == ["myterm"]
+        # The effective list keeps the shipped terms; the repo entries are tracked apart.
+        assert cfg.plugin_configs["presidio_pii"]["technical_terms"] == ["api", "token", "myterm"]
+        assert cfg.repo_list_entries[("presidio_pii", "technical_terms")] == ["myterm"]
 
     def test_deleting_repo_term_removes_from_provenance(self):
         """After removing a repo term, its provenance stamp is dropped."""
@@ -5167,8 +5168,9 @@ class TestProvenanceMapAfterEdit:
         prov = cfg.list_field_provenance[("presidio_pii", "technical_terms")]
         assert "old_repo_term" not in prov
         assert prov["api"] == "shipped"
-        # pconf no longer has technical_terms (empty -> key dropped).
-        assert "technical_terms" not in cfg.plugin_configs["presidio_pii"]
+        # The effective list keeps only the shipped term; no repo entries remain.
+        assert cfg.plugin_configs["presidio_pii"]["technical_terms"] == ["api"]
+        assert cfg.repo_list_entries[("presidio_pii", "technical_terms")] == []
 
     def test_shipped_stamp_preserved_when_user_re_adds_shipped_term(self):
         """If a user adds an entry that matches a shipped default, the stamp stays ``shipped``."""
@@ -11451,7 +11453,7 @@ test_context_enabled = false
 
 
 # ---------------------------------------------------------------------------
-# Empty inline inputs reset to the default
+# Technical terms: editing keeps the effective list; empty inputs reset
 # ---------------------------------------------------------------------------
 
 
@@ -11473,6 +11475,134 @@ def _panel_row(app, item_name: str) -> str:
         if item.name == item_name:
             return str(item.query_one(Label).render())
     raise AssertionError(f"{item_name} not in the settings panel")
+
+
+def _technical_terms(config) -> list[str]:
+    return config.plugin_configs.get("presidio_pii", {}).get("technical_terms", [])
+
+
+def _effective_hints(config) -> frozenset:
+    """The hint set a presidio_pii plugin configured from *config* applies."""
+    from zeppelin.plugins.presidio_pii import PresidioPiiPlugin
+
+    plugin = PresidioPiiPlugin()
+    plugin.configure(config.plugin_config("presidio_pii"))
+    return frozenset(plugin._effective_hints)
+
+
+class TestTechnicalTermsEditKeepsEffectiveList:
+    """The technical-terms editor changes the repository's entries, never the effective list.
+
+    Before the fix the editor's result (the repository's own entries) replaced
+    the whole in-memory list, so in-session rescans lost the shipped and org
+    terms until restart, and a repository term that the org also lists was
+    dropped from the file on save.
+    """
+
+    _ORG = '[plugins.presidio_pii]\ntechnical_terms = ["orgterm"]\n'
+
+    @staticmethod
+    async def _open_editor(pilot, app) -> None:
+        await _open_plugin_panel(pilot, app, "presidio_pii")
+        await _focus_panel_item(pilot, app, "pp::presidio_pii::technical_terms")
+        await pilot.press("enter")
+        await pilot.pause()
+
+    def _session(self, repo, org, edit):
+        state: dict = {}
+
+        async def _steps(pilot, app):
+            await self._open_editor(pilot, app)
+            state["yours"] = list(app.screen._items)
+            await edit(pilot)
+            await pilot.press("enter")  # confirm the editor
+            await pilot.pause()
+            state["row"] = _panel_row(app, "pp::presidio_pii::technical_terms")
+            await pilot.press("s")
+            await pilot.pause()
+            state["file_config"] = app.file_config
+            state["effective"] = app.config
+
+        state["notes"] = _cli_session(repo, org, _steps)
+        return state
+
+    @staticmethod
+    async def _add_newterm(pilot):
+        await pilot.press("a", *"newterm", "enter")
+        await pilot.pause()
+
+    def test_adding_a_term_keeps_shipped_and_org_terms_in_the_session(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo, org = _layers(tmp_path, self._ORG, "")
+        before = _technical_terms(load_config(repo, org_config_dir=org))
+
+        state = self._session(repo, org, self._add_newterm)
+
+        assert _read_repo_toml(repo) == {
+            "plugins": {"presidio_pii": {"technical_terms": ["newterm"]}}
+        }
+        restart = load_config(repo, org_config_dir=org)
+        assert _technical_terms(restart) == [*before, "newterm"]
+        assert _technical_terms(state["file_config"]) == _technical_terms(restart)
+        assert _technical_terms(state["effective"]) == _technical_terms(restart)
+        assert _effective_hints(state["effective"]) == _effective_hints(restart)
+        assert ("orgterm",) in _effective_hints(state["effective"])
+
+    def test_repo_term_also_listed_by_org_survives_an_edit(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo, org = _layers(
+            tmp_path,
+            self._ORG,
+            '[plugins.presidio_pii]\ntechnical_terms = ["orgterm", "repoterm"]\n',
+        )
+
+        state = self._session(repo, org, self._add_newterm)
+
+        assert state["yours"] == ["orgterm", "repoterm"]
+        assert _read_repo_toml(repo)["plugins"]["presidio_pii"]["technical_terms"] == [
+            "orgterm",
+            "repoterm",
+            "newterm",
+        ]
+        assert "3 yours" in state["row"]
+        restart = load_config(repo, org_config_dir=org)
+        assert _technical_terms(state["effective"]) == _technical_terms(restart)
+        assert state["effective"].repo_list_entries == restart.repo_list_entries
+
+    def test_removing_a_repo_term_the_org_also_lists_keeps_it_effective(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo, org = _layers(
+            tmp_path,
+            self._ORG,
+            '[plugins.presidio_pii]\ntechnical_terms = ["orgterm", "repoterm"]\n',
+        )
+
+        async def _delete_first(pilot):
+            await pilot.press("d")
+            await pilot.pause()
+
+        state = self._session(repo, org, _delete_first)
+
+        assert _read_repo_toml(repo)["plugins"]["presidio_pii"]["technical_terms"] == ["repoterm"]
+        restart = load_config(repo, org_config_dir=org)
+        assert "orgterm" in _technical_terms(state["effective"])
+        assert _technical_terms(state["effective"]) == _technical_terms(restart)
+
+    def test_session_without_org_keeps_shipped_terms(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text("", encoding="utf-8")
+
+        state = self._session(repo, None, self._add_newterm)
+
+        restart = load_config(repo)
+        assert len(_technical_terms(restart)) > 1
+        assert _technical_terms(state["effective"]) == _technical_terms(restart)
 
 
 class TestEmptyInputResetsToDefault:

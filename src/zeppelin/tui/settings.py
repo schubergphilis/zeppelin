@@ -1129,12 +1129,13 @@ class SettingsScreen(ZeppelinScreen):
                         shipped_count = sum(
                             1 for layer in provenance.values() if layer == "shipped"
                         )
-                        repo_count = sum(1 for layer in provenance.values() if layer == "repo")
-                        total_terms = (
-                            shipped_count
-                            + sum(1 for layer in provenance.values() if layer == "org")
-                            + repo_count
+                        own = self.config.repo_list_entries.get((plugin_name, opt.key))
+                        repo_count = (
+                            len(own)
+                            if own is not None
+                            else sum(1 for layer in provenance.values() if layer == "repo")
                         )
+                        total_terms = len(set(current_val)) if isinstance(current_val, list) else 0
                         display_val = (
                             f"{total_terms} terms ({shipped_count} default + {repo_count} yours)"
                         )
@@ -1481,36 +1482,18 @@ class SettingsScreen(ZeppelinScreen):
     ) -> None:
         """Open the three-section provenance editor.
 
-        Splits the flat merged list into shipped / org / repo buckets using
-        ``ZeppelinConfig.list_field_provenance``, then opens
-        ``ProvenanceListEditorModal``. On confirm, the modal returns the
+        Shipped and org entries come from ``ZeppelinConfig.list_field_provenance``,
+        the repository's own entries from ``repo_list_entries`` (a term the org
+        also lists shows in both sections). On confirm, the modal returns the
         edited repo layer only — shipped and org entries never round-trip
         through this editor.
         """
         provenance = self.config.list_field_provenance.get((plugin_name, opt.key), {})
-
-        shipped: list[str] = []
-        org: list[str] = []
-        repo: list[str] = []
-        for term in current:
-            layer = provenance.get(term, "repo")
-            if layer == "shipped":
-                shipped.append(term)
-            elif layer == "org":
-                org.append(term)
-            else:
-                repo.append(term)
-
-        # Also surface shipped defaults that are not in the current merged
-        # list (e.g. removed via ``technical_terms_exclude``) so the user
-        # can still see what the shipped defaults are. Same for org.
-        for term, layer in provenance.items():
-            if term in current:
-                continue
-            if layer == "shipped" and term not in shipped:
-                shipped.append(term)
-            elif layer == "org" and term not in org:
-                org.append(term)
+        shipped = [term for term, layer in provenance.items() if layer == "shipped"]
+        org = [term for term, layer in provenance.items() if layer == "org"]
+        repo = self.config.repo_list_entries.get((plugin_name, opt.key))
+        if repo is None:
+            repo = [term for term in current if provenance.get(term, "repo") == "repo"]
 
         def _on_result(result: list[str] | None) -> None:
             if result is not None:
@@ -1730,12 +1713,12 @@ class SettingsScreen(ZeppelinScreen):
         pconf = self.config.plugin_configs.setdefault(plugin_name, {})
 
         # Special case: the provenance editor returns only the repo layer
-        # for ``presidio_pii.technical_terms``. Write it back verbatim (not
-        # compared to ``opt.default`` — the default is the shipped list and
-        # the repo layer is expected to be different) and update the
-        # provenance stamps in-place.
+        # for ``presidio_pii.technical_terms``. It replaces the repository's
+        # own entries; the effective list stays the shipped and org entries
+        # plus those, as ``load_config`` would build it.
         if (plugin_name, opt.key) == ("presidio_pii", "technical_terms"):
-            provenance = self.config.list_field_provenance.setdefault((plugin_name, opt.key), {})
+            field_key = (plugin_name, opt.key)
+            provenance = self.config.list_field_provenance.setdefault(field_key, {})
             # 1. Drop stale repo stamps for terms the user removed.
             for term in list(provenance):
                 if provenance[term] == "repo" and term not in value:
@@ -1745,11 +1728,12 @@ class SettingsScreen(ZeppelinScreen):
                 if term not in provenance:
                     provenance[term] = "repo"
 
-            # Repo-only list is written as the TOML value. If empty, drop
-            # the key entirely (diffing against the shipped default is not
-            # meaningful here because we store repo-only, not merged).
-            if value:
-                pconf[opt.key] = list(value)
+            own = list(dict.fromkeys(value))
+            self.config.repo_list_entries[field_key] = own
+            inherited = [t for t, layer in provenance.items() if layer in ("shipped", "org")]
+            merged = list(dict.fromkeys([*inherited, *own]))
+            if merged:
+                pconf[opt.key] = merged
             else:
                 pconf.pop(opt.key, None)
 
