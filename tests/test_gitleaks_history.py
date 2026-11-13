@@ -37,6 +37,16 @@ _GIT_ENV = {
 }
 
 
+# Git sees the repository as owned by another user. Global and system config
+# are ignored so a runner-wide safe.directory cannot accept it.
+_OWNER_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _assume_different_owner(monkeypatch) -> None:
+    for name, value in {**_OWNER_ENV, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}.items():
+        monkeypatch.setenv(name, value)
+
+
 def _token(label: str) -> str:
     """A synthetic GitHub-PAT-shaped value, built at run time."""
     return "ghp_" + hashlib.sha256(label.encode()).hexdigest()[:36]
@@ -408,7 +418,7 @@ class TestGitFailuresFailLoud:
 
     def test_dubious_ownership_fails_loud(self, tmp_path, monkeypatch):
         repo = self._repo_with_history_secret(tmp_path)
-        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        _assume_different_owner(monkeypatch)
         with pytest.raises(PluginExecutionError) as exc_info:
             _scan(repo)
         message = str(exc_info.value)
@@ -563,7 +573,7 @@ def test_cli_dubious_ownership_exits_255(tmp_path):
     (repo / ".zeppelin.toml").write_text(
         'scan_history = true\n[plugins]\nenabled = ["gitleaks"]\n'
     )
-    proc = _run_cli(repo, extra_env={"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
+    proc = _run_cli(repo, extra_env={**_OWNER_ENV, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
     assert proc.returncode == 255, proc.stderr + proc.stdout
     assert "safe.directory" in proc.stderr
     assert "GREEN" not in proc.stdout
