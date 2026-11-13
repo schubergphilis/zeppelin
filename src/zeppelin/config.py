@@ -898,7 +898,7 @@ def _apply_toml(
             if name == "enabled":
                 continue
             _require_table(options, f"[plugins.{name}]", source_path)
-            _validate_plugin_options(name, options, source_path)
+            _validate_plugin_options(name, options, source_path, layer=layer)
 
         _merge_plugin_configs(
             config.plugin_configs,
@@ -1032,12 +1032,20 @@ def _require_str_list(value: Any, label: str, source_path: Path | None) -> list[
 
 
 def _validate_plugin_options(
-    plugin_name: str, options: dict[str, Any], source_path: Path | None
+    plugin_name: str,
+    options: dict[str, Any],
+    source_path: Path | None,
+    *,
+    layer: Literal["shipped", "org", "repo"] = "repo",
 ) -> None:
     """Check ``[plugins.<plugin_name>]`` against the plugin's ``config_schema()``.
 
-    Unknown keys and values that do not match the declared type, range, or
-    choices raise ``ZeppelinConfigError``. A plugin that is not registered
+    Values that do not match the declared type, range, or choices raise
+    ``ZeppelinConfigError``. An unknown key raises too, except in the org
+    layer: one org file is shared by repositories pinned to different
+    Zeppelin versions, so an option added for a newer version is logged and
+    removed from *options* instead of failing every older pipeline. A plugin
+    that is not registered
     (an optional dependency is missing, or the name is wrong) or that declares
     no schema cannot be checked, and its options are left as they are.
     """
@@ -1053,7 +1061,17 @@ def _validate_plugin_options(
         for key in options
         if key not in by_key and (plugin_name, key) not in _PLUGIN_OPTION_ALIASES
     )
-    if unknown:
+    if unknown and layer == "org":
+        logger.warning(
+            "Ignoring unknown key(s) in [plugins.%s] section of %s: %s "
+            "(not options of this Zeppelin version)",
+            plugin_name,
+            source_path,
+            ", ".join(unknown),
+        )
+        for key in unknown:
+            del options[key]
+    elif unknown:
         raise ZeppelinConfigError(
             f"Unknown key(s) in [plugins.{plugin_name}] section of {source_path}: "
             f"{', '.join(unknown)}"
