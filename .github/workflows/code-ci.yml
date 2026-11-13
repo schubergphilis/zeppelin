@@ -85,34 +85,55 @@ jobs:
           pip install --no-deps -e .
           pip check
 
+      - name: Read pinned tool versions
+        # The scan action's input defaults are the single source of truth.
+        id: pins
+        run: |
+          python - >> "$GITHUB_OUTPUT" <<'EOF'
+          import yaml
+          inputs = yaml.safe_load(open(".github/actions/scan/action.yml"))["inputs"]
+          for name in ("gitleaks-version", "gitleaks-sha256", "spacy-model-version", "spacy-model-sha256"):
+              print(f"{name}={inputs[name]['default']}")
+          EOF
+
       - name: Cache spaCy model
         id: cache-spacy
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ runner.temp }}/spacy-wheels
-          key: spacy-en_core_web_lg-3.8.0
+          key: spacy-en_core_web_lg-${{ steps.pins.outputs.spacy-model-version }}-${{ steps.pins.outputs.spacy-model-sha256 }}
 
       - name: Download spaCy model
         if: steps.cache-spacy.outputs.cache-hit != 'true'
+        env:
+          MODEL_VERSION: ${{ steps.pins.outputs.spacy-model-version }}
+          MODEL_SHA256: ${{ steps.pins.outputs.spacy-model-sha256 }}
         run: |
-          mkdir -p "${{ runner.temp }}/spacy-wheels"
+          mkdir -p "${RUNNER_TEMP}/spacy-wheels"
           pip download \
-            "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" \
-            --no-deps -d "${{ runner.temp }}/spacy-wheels"
+            "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${MODEL_VERSION}/en_core_web_lg-${MODEL_VERSION}-py3-none-any.whl#sha256=${MODEL_SHA256}" \
+            --no-deps -d "${RUNNER_TEMP}/spacy-wheels"
 
       - name: Install spaCy model
-        run: pip install --no-deps --find-links "${{ runner.temp }}/spacy-wheels" en_core_web_lg==3.8.0
+        env:
+          MODEL_VERSION: ${{ steps.pins.outputs.spacy-model-version }}
+          MODEL_SHA256: ${{ steps.pins.outputs.spacy-model-sha256 }}
+        run: |
+          wheel="${RUNNER_TEMP}/spacy-wheels/en_core_web_lg-${MODEL_VERSION}-py3-none-any.whl"
+          echo "${MODEL_SHA256}  ${wheel}" | sha256sum -c -
+          pip install --no-deps "$wheel"
 
       - name: Install gitleaks
-        # gitleaks is a default-enabled detector and now fails the scan loudly
-        # when absent, so the test suite needs the real binary. Version is read
-        # from the composite scan action to stay in sync (single source of truth).
+        # gitleaks is a default-enabled detector and fails the scan loudly
+        # when absent, so the test suite needs the real binary.
+        env:
+          GITLEAKS_VERSION: ${{ steps.pins.outputs.gitleaks-version }}
+          GITLEAKS_SHA256: ${{ steps.pins.outputs.gitleaks-sha256 }}
         run: |
-          GITLEAKS_VERSION=$(grep -A2 'gitleaks-version:' .github/actions/scan/action.yml | grep 'default:' | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-          if [ -z "$GITLEAKS_VERSION" ]; then echo "could not determine gitleaks version" >&2; exit 1; fi
-          echo "Installing gitleaks ${GITLEAKS_VERSION}"
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-            | tar xz -C /usr/local/bin gitleaks
+          tarball="${RUNNER_TEMP}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum -c -
+          tar xzf "$tarball" -C /usr/local/bin gitleaks
           gitleaks version
 
       - name: Run tests

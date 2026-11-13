@@ -117,6 +117,11 @@ def test_cache_key_includes_every_input_the_venv_build_reads():
             {"presidio": "true", "spacy-model-version": "3.9.1"},
             id="model-version-bump-misses",
         ),
+        pytest.param(
+            {"presidio": "true", "spacy-model-version": "3.8.0", "spacy-model-sha256": "a" * 64},
+            {"presidio": "true", "spacy-model-version": "3.8.0", "spacy-model-sha256": "b" * 64},
+            id="model-digest-change-misses",
+        ),
     ],
 )
 def test_cache_key_differs_when_installed_content_differs(first, second):
@@ -127,7 +132,8 @@ def test_cache_key_differs_when_installed_content_differs(first, second):
         def value(match: re.Match[str]) -> str:
             expr = match.group(1).strip()
             if expr.startswith("inputs."):
-                return inputs[expr.removeprefix("inputs.")]
+                name = expr.removeprefix("inputs.")
+                return inputs.get(name, f"<default {name}>")
             # Runner, Python and pyproject components are equal across both runs.
             return f"<{expr}>"
 
@@ -209,6 +215,7 @@ def _model_check_step() -> dict[str, Any]:
         for s in steps[:scan_index]
         if "en_core_web_lg" in str(s.get("run", ""))
         and not _skipped_on_hit(s, _restore_step()["id"])
+        and s.get("id") != "validate-inputs"
     ]
     assert len(candidates) == 1, "expected one model check before the scan that also runs on a hit"
     return candidates[0]
