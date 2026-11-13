@@ -14,7 +14,7 @@ from pathlib import Path
 
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.cache import CACHE_FILENAME, ScanCache, compute_config_hash, compute_file_hash
-from zeppelin.config import ZeppelinConfig, symlink_on_named_file_path
+from zeppelin.config import ZeppelinConfig, symlink_on_named_path
 from zeppelin.fileutil import is_regular_file
 from zeppelin.models import (
     Category,
@@ -167,10 +167,13 @@ class Scanner:
                 read, no cache write, no plugin load — so a caller can report
                 it as a usage error with nothing left on disk.
         """
-        # A named file that is a symlink, or is reached through one inside a
-        # project, is not followed; it is framed by its own location.
-        named_root = root
-        root_is_file_link = _refused_named_file(root)
+        if _refused_named(root):
+            logger.warning(
+                "Not scanning %s: it is or is reached through a symbolic link, "
+                "and symbolic links are not followed",
+                printable_path(root),
+            )
+            return ScanResult(tlp_level=TLPLevel.GREEN, scanned_file_count=0)
         root = root.resolve()
 
         scan_start = time.perf_counter()
@@ -214,16 +217,7 @@ class Scanner:
         # eviction would wipe entries a later full scan still needs — even when
         # the target list happens to name the scan root itself).
         explicit_file_set = single_file_mode or changed_files is not None or targets is not None
-        if single_file_mode and root_is_file_link:
-            logger.warning(
-                "Not scanning %s: it is or is reached through a symbolic link, "
-                "and symbolic links are not followed",
-                printable_path(named_root),
-            )
-            link_parent = named_root.absolute().parent.resolve()
-            root = project_root.resolve() if project_root is not None else link_parent
-            files = []
-        elif single_file_mode:
+        if single_file_mode:
             single_file = root
             root = project_root.resolve() if project_root is not None else single_file.parent
             files = [single_file.relative_to(root)]
@@ -359,14 +353,14 @@ class Scanner:
         raises rather than being silently dropped, which would shrink the scan
         set without telling anyone. The scan root itself is a legal target.
 
-        A target that is a symlink to anything but a directory, or a file
-        reached through a symlink inside a project, is not followed: it is left
-        out with a warning, wherever it points.
+        A target that is a symlink to a file, or is reached through a symlink
+        inside a project, is not followed: it is left out with a warning,
+        wherever it points.
         """
         resolved: list[Path] = []
         for target in targets:
             named = target if target.is_absolute() else root / target
-            if _refused_named_file(named):
+            if _refused_named(named):
                 logger.warning(
                     "Not scanning %s: it is or is reached through a symbolic link, "
                     "and symbolic links are not followed",
@@ -928,9 +922,9 @@ def _worst_tlp(a: TLPLevel, b: TLPLevel) -> TLPLevel:
     return a if order[a] >= order[b] else b
 
 
-def _refused_named_file(path: Path) -> bool:
-    """Whether *path* names a non-directory that must not be read through a symlink."""
-    return not path.is_dir() and symlink_on_named_file_path(path) is not None
+def _refused_named(path: Path) -> bool:
+    """Whether a named scan root or target must not be followed (see ``symlink_on_named_path``)."""
+    return symlink_on_named_path(path) is not None
 
 
 def _regular_file_in_tree(root: Path, rel: Path) -> bool:

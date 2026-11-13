@@ -158,11 +158,13 @@ Skipped links are listed with `--verbose`:
 zeppelin.scanner: Skipping symbolic link: notes.txt
 ```
 
-A PATH you name on the command line (for `scan`, `interactive` and `ui`) is treated like this:
+A PATH you name on the command line (for `scan`, `baseline`, `clean`, `interactive` and `ui`) is treated like this:
 
-- A PATH that is a directory is used whatever links lead to it, so `zeppelin scan ~/checkout-link` keeps working.
 - A PATH that is a link to a file is not scanned.
-- A file whose path goes through a link that sits inside a project (a directory that holds, or lies below one that holds, `.zeppelin.toml`, `.zeppelin-allow`, `.zeppelin-cache.json` or `.git`) is not scanned either. So with `linked` a link in your repository, `zeppelin scan linked/notes.txt` is refused, while `zeppelin scan ~/checkout-link/src/app.py` works because `~/checkout-link` is your own link outside any project. `..` and chains of links are judged by where they actually lead.
+- A link that sits inside a project (a directory that holds, or lies below one that holds, `.git`, `.zeppelin.toml` or `.zeppelin-allow`) is not followed, whether it points to a file or a directory and whether it is the PATH itself or a directory on the way to it. So with `linked` a link in your repository, `zeppelin scan linked` and `zeppelin scan linked/notes.txt` are both refused, and so is a committed link to `.git` that shows up in `git diff --name-only`.
+- A link outside every project is your own and is followed: `zeppelin scan ~/checkout-link` and `zeppelin scan ~/checkout-link/src/app.py` work, and so does `zeppelin scan .` in a directory you reached through such a link. `..` and chains of links are judged by where they actually lead.
+
+`.zeppelin-cache.json` does not mark a project for this rule, because Zeppelin writes it itself. In a tree with no `.git` and no Zeppelin file at or above a link (an exported or unpacked copy), a link on the way to a named path is not recognised as repository content; discovery and diff mode are not affected.
 
 A refused PATH gets a warning on stderr. If no PATH is left, the command exits **255** instead of reporting GREEN for nothing (exit 2 would read as RED). Name the file the link points to instead.
 

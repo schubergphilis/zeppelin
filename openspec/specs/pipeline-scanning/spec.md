@@ -536,9 +536,9 @@ its targets.
 
 A supplied target that is neither a regular file nor a directory (a FIFO,
 socket, device file, or dangling symlink) SHALL NOT be scanned. A supplied
-target that is itself a symlink SHALL be followed only when it points to a
-directory; a symlink to anything else SHALL NOT be scanned and SHALL be
-reported as a warning.
+target that is a symlink to a file, or is a symlink inside a project or reached
+through one (the rule of `symlink-path-arguments` in `cli-interface`), SHALL
+NOT be scanned and SHALL be reported as a warning.
 
 **No exclude filtering for named files.** A file the caller named explicitly
 SHALL be scanned even when it matches a configured or default exclude pattern.
@@ -671,7 +671,7 @@ Each skipped link SHALL be logged at debug level (shown with `--verbose`) as `Sk
 
 #### Rule: single-file scan root
 
-A scan root that is a symlink to a directory SHALL be resolved and scanned as that directory. A scan root that is not a directory and is itself a symlink, or is reached through a symlink inside a project (the rule of `symlink-path-arguments` in `cli-interface`), SHALL NOT be scanned: the scan covers no files, a warning names it, and the scan is framed by the named path's own directory, not its target's. The same applies to a named file in `explicit-target-set-mode`.
+A scan root reached only through symlinks outside every project SHALL be resolved and scanned as its real path. A scan root that is a symlink to a file, or is a symlink inside a project or reached through one (the rule of `symlink-path-arguments` in `cli-interface`), SHALL NOT be scanned: a warning names it, the result covers no files, and no cache file is read or written.
 
 #### Known tradeoff: links created during the scan
 

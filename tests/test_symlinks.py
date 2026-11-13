@@ -22,7 +22,7 @@ from click.testing import CliRunner
 from zeppelin.allowlist import _check_inline_comment
 from zeppelin.cache import CACHE_FILENAME, compute_file_hash
 from zeppelin.cli import main
-from zeppelin.config import ZeppelinConfig, symlink_on_named_file_path
+from zeppelin.config import ZeppelinConfig, symlink_on_named_path
 from zeppelin.models import Category, Finding, Severity, TLPLevel
 from zeppelin.scanner import Scanner
 
@@ -395,30 +395,30 @@ def marked(layout: tuple[Path, Path]) -> tuple[Path, Path]:
 class TestNamedFileBehindALink:
     def test_file_behind_a_linked_directory_in_a_project_is_refused(self, marked):
         repo, _ = marked
-        assert symlink_on_named_file_path(repo / "linked" / "more.txt") == repo / "linked"
+        assert symlink_on_named_path(repo / "linked" / "more.txt") == repo / "linked"
 
     def test_dotdot_through_a_link_is_judged_where_it_leads(self, marked):
         repo, _ = marked
-        assert symlink_on_named_file_path(repo / "linked" / ".." / "creds.txt") == repo / "linked"
+        assert symlink_on_named_path(repo / "linked" / ".." / "creds.txt") == repo / "linked"
 
     def test_regular_file_in_a_project_is_accepted(self, marked):
         repo, _ = marked
-        assert symlink_on_named_file_path(repo / "src" / "app.py") is None
+        assert symlink_on_named_path(repo / "src" / "app.py") is None
 
     def test_operator_link_to_the_project_outside_any_project_is_followed(self, marked, tmp_path):
         repo, _ = marked
         (tmp_path / "checkout").symlink_to(repo, target_is_directory=True)
-        assert symlink_on_named_file_path(tmp_path / "checkout" / "src" / "app.py") is None
+        assert symlink_on_named_path(tmp_path / "checkout" / "src" / "app.py") is None
 
     def test_operator_link_chained_into_a_repository_link_is_refused(self, marked, tmp_path):
         repo, _ = marked
         (tmp_path / "shortcut").symlink_to(repo / "linked", target_is_directory=True)
-        assert symlink_on_named_file_path(tmp_path / "shortcut" / "more.txt") == repo / "linked"
+        assert symlink_on_named_path(tmp_path / "shortcut" / "more.txt") == repo / "linked"
 
     def test_link_loop_on_the_way_is_refused(self, tmp_path):
         (tmp_path / "a").symlink_to("b")
         (tmp_path / "b").symlink_to("a")
-        assert symlink_on_named_file_path(tmp_path / "a" / "x.txt") is not None
+        assert symlink_on_named_path(tmp_path / "a" / "x.txt") is not None
 
     def test_scanner_does_not_read_a_file_behind_a_linked_directory(self, marked, caplog):
         repo, _ = marked
@@ -486,3 +486,130 @@ class TestCacheHash:
         text = (repo / CACHE_FILENAME).read_text()
         assert outside_hash not in text
         assert "notes.txt" not in json.loads(text).get("entries", {})
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+class TestNamedDirectoryLink:
+    def test_directory_link_inside_a_project_is_refused(self, marked):
+        repo, _ = marked
+        assert symlink_on_named_path(repo / "linked") == repo / "linked"
+
+    def test_directory_reached_through_a_project_link_is_refused(self, marked):
+        repo, outside = marked
+        (outside / "dir" / "sub").mkdir()
+        assert symlink_on_named_path(repo / "linked" / "sub") == repo / "linked"
+
+    def test_operator_link_to_a_repository_directory_is_followed(self, marked, tmp_path):
+        repo, _ = marked
+        (tmp_path / "checkout").symlink_to(repo, target_is_directory=True)
+        assert symlink_on_named_path(tmp_path / "checkout") is None
+        assert symlink_on_named_path(tmp_path / "checkout" / "src") is None
+
+    def test_scanner_does_not_walk_a_project_directory_link(self, marked, caplog):
+        repo, _ = marked
+        with caplog.at_level(logging.WARNING, logger="zeppelin.scanner"):
+            result = _secrets().scan(repo / "linked")
+        assert result.findings == []
+        assert result.scanned_file_count == 0
+        assert not (repo / "linked" / CACHE_FILENAME).exists()
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["scan", "{p}", "--no-cache", "--non-interactive"],
+            ["baseline", "{p}", "--reason", "example", "--dry-run"],
+            ["clean", "{p}", "--dry-run"],
+        ],
+        ids=["scan", "baseline", "clean"],
+    )
+    def test_commands_refuse_a_project_directory_link(self, marked, args):
+        repo, _ = marked
+        argv = [a.format(p=repo / "linked") for a in args]
+        result = CliRunner().invoke(main, argv)
+        assert result.exit_code == 255, result.output
+        assert "not scanning" in result.stderr
+        assert "TLP" not in result.stdout
+
+    @pytest.mark.parametrize("command", ["interactive", "ui"])
+    def test_tui_refuses_a_project_directory_link(self, marked, command):
+        pytest.importorskip("textual")
+        repo, _ = marked
+        with patch("zeppelin.tui.app.ZeppelinApp") as app:
+            result = CliRunner().invoke(main, [command, str(repo / "linked")])
+        assert result.exit_code == 255, result.output
+        app.assert_not_called()
+
+    def test_scan_dot_from_a_checkout_reached_through_an_operator_link(
+        self, tmp_path, monkeypatch
+    ):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text("")
+        (repo / "plain.txt").write_text(_SECRET_LINE)
+        (tmp_path / "checkout").symlink_to(repo, target_is_directory=True)
+        monkeypatch.chdir(tmp_path / "checkout")
+
+        result = CliRunner().invoke(
+            main,
+            ["scan", ".", "--no-cache", "--non-interactive", "--disable-plugin", "gitleaks"],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "plain.txt" in result.stdout
+
+    @pytest.mark.skipif(
+        subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
+        reason="git is not installed",
+    )
+    def test_committed_link_to_git_named_from_a_diff_list_is_refused(self, layout, monkeypatch):
+        repo, _ = layout
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.email", "t@e.test")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "commit.gpgsign", "false")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "init")
+        (repo / "g2").symlink_to(".git", target_is_directory=True)
+        _git(repo, "add", "g2")
+        _git(repo, "commit", "-q", "-m", "link")
+        monkeypatch.chdir(repo)
+        changed = subprocess.run(
+            ["git", "diff", "--name-only", "HEAD~1"], capture_output=True, text=True, check=True
+        ).stdout.split()
+        assert changed == ["g2"]
+
+        result = CliRunner().invoke(main, ["scan", *changed, "--no-cache", "--format", "json"])
+
+        assert result.exit_code == 255, result.output
+        assert "not scanning g2" in result.stderr
+
+
+class TestCacheFileIsNotAProjectMarker:
+    def test_a_scan_does_not_change_how_the_next_is_judged(self, layout, tmp_path, monkeypatch):
+        repo, _ = layout
+        ops = tmp_path / "ops"
+        ops.mkdir()
+        (ops / "checkout").symlink_to(repo, target_is_directory=True)
+        (ops / "note.txt").write_text("hello\n")
+        monkeypatch.chdir(ops)
+        runner = CliRunner()
+
+        def scan(path: str):
+            return runner.invoke(main, ["scan", path, "--non-interactive"])
+
+        assert scan("checkout/src/app.py").exit_code == 0
+        assert scan("note.txt").exit_code == 0
+        assert (ops / CACHE_FILENAME).exists()
+        second = scan("checkout/src/app.py")
+        assert second.exit_code == 0, second.output
+
+    def test_declarative_markers_still_count(self, layout, tmp_path):
+        repo, _ = layout
+        ops = tmp_path / "ops"
+        ops.mkdir()
+        (ops / ".zeppelin.toml").write_text("")
+        (ops / "checkout").symlink_to(repo, target_is_directory=True)
+        assert symlink_on_named_path(ops / "checkout" / "src" / "app.py") == ops / "checkout"

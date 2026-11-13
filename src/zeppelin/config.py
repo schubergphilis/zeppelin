@@ -286,26 +286,30 @@ def _walk_up_for_marker(start: Path, markers: frozenset[str]) -> Path | None:
     return None
 
 
-_PROJECT_BOUNDARY_MARKERS = PROJECT_ROOT_MARKERS | {".git"}
+# Placed deliberately by a project owner. The cache file is not one: Zeppelin
+# writes it itself, so a scan would change how the next one is judged.
+_PROJECT_BOUNDARY_MARKERS = DECLARATIVE_PROJECT_ROOT_MARKERS | {".git"}
 
 # Same bound as the kernel's symlink-hop limit; anything beyond is a loop.
 _MAX_LINK_HOPS = 40
 
 
-def symlink_on_named_file_path(path: Path) -> Path | None:
-    """The symlink that makes a named file PATH unsafe to read, or None.
+def symlink_on_named_path(path: Path) -> Path | None:
+    """The symlink that makes a named PATH unsafe to follow, or None.
 
-    A named file is not followed when it is itself a symlink, or when the way
-    to it passes through a symlink that sits inside a project: a directory
-    holding (or below one holding) ``.zeppelin.toml``, ``.zeppelin-allow``,
-    ``.zeppelin-cache.json`` or ``.git``. Such a link is repository content, as
-    untrusted as one discovery would skip. A link outside every project, such
-    as ``~/checkout -> /data/repo``, is the operator's own and is followed.
+    A named path is not followed when the way to it passes through a symlink
+    that sits inside a project: a directory holding (or below one holding)
+    ``.git``, ``.zeppelin.toml`` or ``.zeppelin-allow``. Such a link is
+    repository content, as untrusted as one discovery would skip. A link
+    outside every project, such as ``~/checkout -> /data/repo``, is the
+    operator's own and is followed. A named file that is itself a symlink is
+    never followed, wherever the link sits.
 
     The path is walked one component and one link hop at a time, so ``..``
     and chains of links are judged where they actually lead. Returns the
     offending link (as reached), or the last link of a chain that loops.
     """
+    names_directory = path.is_dir()
     if path.is_absolute():
         current = Path(path.anchor)
         pending = list(path.parts[1:])
@@ -324,7 +328,8 @@ def symlink_on_named_file_path(path: Path) -> Path | None:
         if not candidate.is_symlink():
             current = candidate
             continue
-        if not pending or _walk_up_for_marker(current, _PROJECT_BOUNDARY_MARKERS) is not None:
+        named_file_link = not pending and not names_directory
+        if named_file_link or _walk_up_for_marker(current, _PROJECT_BOUNDARY_MARKERS):
             return candidate
         hops += 1
         if hops > _MAX_LINK_HOPS:
