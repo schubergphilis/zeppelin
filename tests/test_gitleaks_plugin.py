@@ -23,7 +23,7 @@ pytestmark = pytest.mark.real_gitleaks
 _PATCH_WHICH = "zeppelin.plugins.gitleaks.shutil.which"
 _PATCH_RUN = "subprocess.run"
 _BINARY = "/usr/local/bin/gitleaks"
-_PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.git_toplevel"
+_PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.GitleaksPlugin._git_top_level"
 
 
 def _make_run(report_data, *, returncode: int = 0):

@@ -51,6 +51,7 @@ import json
 import logging
 import mmap
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -58,7 +59,6 @@ import tempfile
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
-from zeppelin.gitutil import git_toplevel
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.pathutil import escape_undecodable, match_glob
 from zeppelin.plugins.base import (
@@ -391,6 +391,57 @@ def _as_history_finding(finding: Finding, path: str) -> Finding:
     return dataclasses.replace(finding, file_path=path, description=description)
 
 
+# A git failure inside gitleaks' history walk: gitleaks logs it at error level
+# under "[git]" and still exits 0 with an empty report.
+_GIT_ERROR_LINE = re.compile(r"\bERR\b.*\[git\]")
+_COMMITS_SCANNED = re.compile(r"\b(\d+) commits scanned")
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _in_git_repository(root: Path) -> bool:
+    """Whether *root* or a parent holds ``.git``, decided without running git."""
+    if os.environ.get("GIT_DIR"):
+        return True
+    return any(os.path.lexists(directory / ".git") for directory in (root, *root.parents))
+
+
+def _git_failure(root: Path, problem: str, *, stderr: str = "") -> PluginExecutionError:
+    """The fail-loud error for a repository whose history could not be read."""
+    shown = escape_undecodable(str(root))
+    hint = ""
+    if "dubious ownership" in stderr:
+        hint = (
+            " git refuses the repository because another user owns it; mark it safe with "
+            f"'git config --global --add safe.directory {shown}'."
+        )
+    return PluginExecutionError(
+        "gitleaks",
+        f"scan_history is set and {shown} is in a git repository, but {problem}, so its "
+        f"history was not scanned.{hint} Fix git access, set scan_history = false, or "
+        f"{_DISABLE_HINT}",
+    )
+
+
+def _run_git(root: Path, *args: str) -> str:
+    """Run git in *root* and return its output; any failure raises."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _git_failure(root, f"git could not be run ({type(exc).__name__})") from None
+    if proc.returncode != 0:
+        raise _git_failure(
+            root, f"'git {args[0]}' failed with exit code {proc.returncode}", stderr=proc.stderr
+        )
+    return proc.stdout
+
+
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
     {
@@ -668,7 +719,50 @@ class GitleaksPlugin:
                     f"extra_args by hand to see it, or {_DISABLE_HINT}",
                 )
 
+            if history:
+                self._check_history_walk(root, result.stderr)
             return self._parse_report(report_path, root, returncode=result.returncode)
+
+    def _check_history_walk(self, root: Path, stderr: str) -> None:
+        """Fail when gitleaks' git walk failed: gitleaks then reports no findings.
+
+        Only the presence of a git error line and the commit count are read
+        from gitleaks' log; none of it is shown.
+        """
+        log = _ANSI_ESCAPE.sub("", stderr or "")
+        if _GIT_ERROR_LINE.search(log):
+            raise _git_failure(
+                root, "git reported an error while gitleaks read the history", stderr=log
+            )
+        scanned = _COMMITS_SCANNED.search(log)
+        if (
+            scanned
+            and scanned.group(1) == "0"
+            and not any(arg.startswith("--log-opts") for arg in self._extra_args)
+        ):
+            raise _git_failure(root, "gitleaks scanned no commits of a repository that has some")
+
+    @staticmethod
+    def _git_top_level(root: Path) -> str | None:
+        """The top level of the repository *root* is in; None when it has no history.
+
+        Only a root with no ``.git`` in it or any parent, or a repository
+        without commits, has no history. Every git failure raises.
+        """
+        if not _in_git_repository(root):
+            logger.warning(
+                "scan_history is set but %s is not in a git repository: there is no "
+                "history to scan, gitleaks scanned the working tree only",
+                escape_undecodable(str(root)),
+            )
+            return None
+        top = _run_git(root, "rev-parse", "--show-toplevel").strip()
+        if not top:
+            raise _git_failure(root, "git named no top level for it")
+        if _run_git(root, "rev-list", "--all", "--count").strip() == "0":
+            logger.info("The git repository has no commits yet: no history to scan")
+            return None
+        return top
 
     def _history_findings(
         self, binary: str, context: ScanContext, working_tree: list[Finding]
@@ -682,13 +776,8 @@ class GitleaksPlugin:
         ``context.files``. A history finding with the same file, rule and
         secret as a working-tree finding adds nothing and is dropped.
         """
-        top = git_toplevel(context.root)
+        top = self._git_top_level(context.root)
         if top is None:
-            logger.warning(
-                "scan_history is set but %s is not in a git work tree: there is no "
-                "history to scan, gitleaks scanned the working tree only",
-                escape_undecodable(str(context.root)),
-            )
             return []
         try:
             prefix = context.root.resolve().relative_to(Path(top).resolve()).as_posix()
