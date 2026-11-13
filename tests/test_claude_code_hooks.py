@@ -17,8 +17,10 @@ returns its decision in `hookSpecificOutput`.
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -55,8 +57,14 @@ exit 0
 
 
 def _mirror_path(dest: Path, exclude_prefixes: tuple[str, ...]) -> None:
-    """Symlink every executable on PATH into `dest`, minus the excluded names."""
+    """Symlink every executable on PATH into `dest`, minus the excluded names.
+
+    `python3` is the interpreter running the tests unless excluded, so the
+    scripts run under the project's Python version, not whatever the host has.
+    """
     dest.mkdir(parents=True)
+    if not "python3".startswith(exclude_prefixes):
+        (dest / "python3").symlink_to(sys.executable)
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         if not directory or not Path(directory).is_dir():
             continue
@@ -286,6 +294,55 @@ def test_longest_existing_reference_wins(hook):
     path = hook.write("notes.txt.bak", RED_MARKER)
     assert _prompt_blocked(hook.prompt("diff @notes.txt.bak, please"))
     assert hook.scanned() == [path]
+
+
+def test_overlong_path_component_is_not_a_reference(hook):
+    css = "@media(max-width:600px){" + "a" * 300 + "}"
+    result = hook.prompt(f"why does {css} not apply?")
+    assert not _prompt_blocked(result), result.stderr
+    assert hook.scanned() == []
+
+
+def test_unknown_home_directory_is_not_a_reference(hook):
+    result = hook.prompt("see @~nosuchuser-zeppelin/notes.txt")
+    assert not _prompt_blocked(result), result.stderr
+
+
+def test_long_fragment_after_reference_is_dropped(hook):
+    path = hook.write("secret.env", RED_MARKER)
+    assert _prompt_blocked(hook.prompt("explain @secret.env#" + "x" * 10_000))
+    assert hook.scanned() == [path]
+
+
+def test_huge_tokens_do_not_stall_the_gate(hook):
+    path = hook.write("secret.env", RED_MARKER)
+    prompt = "@x/" + "a," * 250_000 + ' @"a' * 50_000 + " and @secret.env"
+    assert _prompt_blocked(hook.prompt(prompt))
+    assert hook.scanned() == [path]
+
+
+def _gate_module() -> dict:
+    """The prompt gate's Python, loaded without running its main()."""
+    source = re.search(r"<<'PY'\n(.*?)\nPY\n", PROMPT_GATE.read_text(), re.S).group(1)
+    namespace = {"__name__": "prompt_gate"}
+    exec(compile(source, str(PROMPT_GATE), "exec"), namespace)
+    return namespace
+
+
+def test_candidate_search_is_bounded():
+    gate = _gate_module()
+    token = "x/" + "a," * 250_000
+    found = list(gate["candidates"](token, False))
+    # The client's form and the raw token, then a capped number of shorter forms.
+    assert len(found) <= 2 + gate["MAX_TRIMMED"]
+    assert all(len(c) <= gate["PATH_MAX"] for c in found[2:])
+
+
+def test_candidate_search_starts_with_the_client_form():
+    gate = _gate_module()
+    assert next(gate["candidates"]("secret.env#L1-5,", False)) == "secret.env"
+    assert next(gate["candidates"]("secret.env#" + "x" * 10_000, False)) == "secret.env"
+    assert next(gate["candidates"]("my file.txt#L2", True)) == "my file.txt"
 
 
 # --- Prompt gate: failing closed ----------------------------------------------
