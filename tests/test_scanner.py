@@ -368,9 +368,8 @@ class TestDeduplication:
             match="tok",
             plugin="regex_pii",
         )
-        assert self._dedup([secret, pii]) == [secret, pii]
-        # A lower-confidence non-secret adds nothing and is still dropped.
-        pii.confidence = 0.8
+        # One finding per id, and never the non-secret.
+        assert self._dedup([secret, pii]) == [secret]
         assert self._dedup([pii, secret]) == [secret]
 
     def test_removes_duplicates_keeps_highest_confidence(self):

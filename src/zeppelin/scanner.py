@@ -103,9 +103,6 @@ class TargetOutsideRootError(ValueError):
     """
 
 
-_TLP_RANK = {TLPLevel.GREEN: 0, TLPLevel.AMBER: 1, TLPLevel.RED: 2}
-
-
 class Scanner:
     """Main scanning pipeline."""
 
@@ -126,8 +123,6 @@ class Scanner:
         self._cache_mode = cache_mode
         self._org_config_dir = org_config_dir
         self._retain_pre_dedup = retain_pre_dedup
-        # Object ids of the findings the current run replayed from the cache.
-        self._replayed: set[int] = set()
 
     def scan(
         self,
@@ -526,7 +521,6 @@ class Scanner:
         succeeded, so they are discarded along with its fresh results.
         """
         all_findings: list[Finding] = []
-        self._replayed = set()
         timings: dict[str, float] = {}
         errors: list[PluginError] = []
 
@@ -625,7 +619,6 @@ class Scanner:
                     len(fresh_findings),
                     len(missed_files),
                 )
-                self._replayed.update(id(f) for f in cached_findings)
                 all_findings.extend(cached_findings)
                 all_findings.extend(fresh_findings)
 
@@ -642,38 +635,25 @@ class Scanner:
     def _deduplicate(self, findings: list[Finding]) -> list[Finding]:
         """Remove duplicate findings (same id from overlapping plugins).
 
-        When duplicates exist, keep the one with the highest confidence; see
-        ``_keep_best`` for the one exception.
+        Exactly one finding survives per id: the highest-confidence one, except
+        that a finding of a higher natural TLP level wins regardless of
+        confidence. A shared id means a shared rule_id, which real plugins only
+        ever report under one category, so the exception only matters for a
+        forged cache entry; keeping one finding keeps ids unique in output.
         """
-        groups: dict[str, list[Finding]] = {}
+        best: dict[str, Finding] = {}
         for finding in findings:
-            groups.setdefault(finding.id, []).append(finding)
-        result: list[Finding] = []
-        for group in groups.values():
-            result.extend(self._dedup_group(group))
-        return result
+            existing = best.get(finding.id)
+            if existing is None or self._outranks(finding, existing):
+                best[finding.id] = finding
+        return list(best.values())
 
-    def _dedup_group(self, group: list[Finding]) -> list[Finding]:
-        """Return the findings to keep from a group of duplicates.
-
-        A finding replayed from the cache never absorbs one produced in this
-        run: the cache file is untrusted, and a forged entry that absorbed a
-        fresh secret under a rule_id of its choice could get it allow-listed.
-        A fresh finding absorbs a replayed one only where it would have
-        absorbed it as a fresh one.
-        """
-        replayed = [f for f in group if id(f) in self._replayed]
-        if not replayed or len(replayed) == len(group):
-            return self._keep_best(group)
-        kept = self._keep_best([f for f in group if id(f) not in self._replayed])
-        for candidate in self._keep_best(replayed):
-            level = _TLP_RANK[self._natural_tlp(candidate)]
-            if not any(
-                _TLP_RANK[self._natural_tlp(k)] >= level and k.confidence >= candidate.confidence
-                for k in kept
-            ):
-                kept.append(candidate)
-        return kept
+    def _outranks(self, finding: Finding, other: Finding) -> bool:
+        level = self._natural_tlp(finding) == TLPLevel.RED
+        other_level = self._natural_tlp(other) == TLPLevel.RED
+        if level != other_level:
+            return level
+        return finding.confidence > other.confidence
 
     def _keep_best(self, group: list[Finding]) -> list[Finding]:
         """Return the findings to keep from a group of duplicates.
@@ -766,7 +746,7 @@ class Scanner:
 
         result = list(ungrouped)
         for group in groups.values():
-            result.extend(self._dedup_group(group))
+            result.extend(self._keep_best(group))
         return result
 
     def _adjust_confidence(self, findings: list[Finding], root: Path) -> list[Finding]:

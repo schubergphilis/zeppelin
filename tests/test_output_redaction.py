@@ -1138,15 +1138,13 @@ class TestStaleCacheIsNotReplayed:
             _assert_no_needle("stdout", second.stdout, [needle])
             _assert_no_needle("stderr", second.stderr, [needle])
 
-        # The second run rescans some plugins and replays others, and a replayed
-        # finding never absorbs a fresh one, so which duplicate it reports can
-        # differ. The next run, served from the rewritten cache, must match the
-        # clean run exactly. (Order differs between runs, so compare by id.)
+        # Same findings as the clean run: the stale entries changed nothing.
+        # (Order differs between a cold and a warm cache, so compare by id.)
         def by_id(run):
             payload = json.loads(run.stdout)
             return sorted(payload["findings"] + payload["suppressed"], key=lambda f: f["id"])
 
-        assert by_id(self._scan_with_cache(repo)) == by_id(first)
+        assert by_id(second) == by_id(first)
         for f in by_id(second):
             if f["category"] == "secret":
                 assert not HOST_DERIVED_KEYS & set(f["metadata"]), f
@@ -1199,8 +1197,7 @@ class TestStaleCacheIsNotReplayed:
             payload = json.loads(run.stdout)
             return sorted(payload["findings"] + payload["suppressed"], key=lambda f: f["id"])
 
-        # See the previous test: compare the run after the partly rescanned one.
-        assert by_id(self._scan_with_cache(repo)) == by_id(first)
+        assert by_id(second) == by_id(first)
         for f in by_id(second):
             assert not POSITIONAL_KEYS & set(f["metadata"])
         assert self.STALE not in cache_path.read_text()

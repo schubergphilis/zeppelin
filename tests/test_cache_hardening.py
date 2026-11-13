@@ -327,7 +327,7 @@ class TestForgedCache:
         assert _scanner("off").scan(repo).tlp_level == TLPLevel.RED
 
     @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
-    def test_forged_cache_cannot_hide_a_gitleaks_secret(self, tmp_path):
+    def test_forged_non_secret_cannot_replace_a_gitleaks_secret(self, tmp_path):
         repo = _repo(tmp_path / "repo")
         config = ZeppelinConfig(plugins_enabled=["secrets_regex", "regex_pii", "gitleaks"])
         Scanner(config, cache_mode="auto").scan(repo)
@@ -375,11 +375,13 @@ def _forged_secret(rule_id: str) -> dict:
     }
 
 
-class TestForgedFindingNeverAbsorbsAFreshOne:
-    """SPEC pipeline-deduplication/replayed-never-absorbs-fresh
+class TestForgedSecretUnderAnAllowedRule:
+    """SPEC pipeline-cache/untrusted-cache: the documented limit.
 
-    A forged RED finding used to absorb the fresh secret in deduplication; an
-    allow entry for the forged rule_id then accepted it, and the scan was GREEN.
+    A forged cached finding that is itself a secret, under a rule_id an allow
+    entry accepts, absorbs the secret an uncached detector reports at the same
+    place, and the scan is GREEN. The cache is trusted input; a run whose
+    result is relied on uses --no-cache.
     """
 
     @pytest.fixture
@@ -388,73 +390,98 @@ class TestForgedFindingNeverAbsorbsAFreshOne:
             Scanner, "_load_plugins", lambda self: ([_UncachedSecret(), _CachedPii()], [])
         )
 
-    def _forge_and_scan(self, repo: Path, rule_id: str):
-        scanner = Scanner(ZeppelinConfig(), cache_mode="auto")
-        scanner.scan(repo)
-        path = repo / CACHE_FILENAME
-        data = json.loads(path.read_text())
-        data["entries"]["app.py"]["cached_pii"]["findings"] = [_forged_secret(rule_id)]
-        path.write_text(json.dumps(data))
-        return Scanner(ZeppelinConfig(), cache_mode="read-only").scan(repo)
-
-    def test_path_scoped_allow_entry(self, tmp_path, plugins):
+    def test_forged_cache_decides_and_no_cache_does_not(self, tmp_path, plugins):
         repo = _repo(tmp_path / "repo")
         (repo / ".zeppelin-allow").write_text(
             "[[allow]]\nrule_id = 'email'\npath = 'app.py'\nreason = 'public contact'\n"
         )
-        result = self._forge_and_scan(repo, "email")
-        assert result.tlp_level == TLPLevel.RED
-        assert [f.rule_id for f in result.findings if not f.allowed] == ["github-pat"]
-
-    def test_inline_allow_comment(self, tmp_path, plugins):
-        repo = _repo(tmp_path / "repo")
-        (repo / "app.py").write_text(
-            f'import os\nGITHUB_TOKEN = "{TOKEN}"  # zeppelin: allow(email, reason="contact")\n'
-        )
-        result = self._forge_and_scan(repo, "email")
-        assert result.tlp_level == TLPLevel.RED
-        assert [f.rule_id for f in result.findings if not f.allowed] == ["github-pat"]
-
-    def test_exact_id_pass(self, tmp_path, plugins):
-        repo = _repo(tmp_path / "repo")
-        result = self._forge_and_scan(repo, "github-pat")
-        assert result.tlp_level == TLPLevel.RED
-        assert "uncached_secret" in {f.plugin for f in result.findings}
-
-    def test_fresh_finding_still_absorbs_a_weaker_replayed_one(self, tmp_path, plugins):
-        repo = _repo(tmp_path / "repo")
-        scanner = Scanner(ZeppelinConfig(), cache_mode="auto")
-        scanner.scan(repo)
+        Scanner(ZeppelinConfig(), cache_mode="auto").scan(repo)
         path = repo / CACHE_FILENAME
         data = json.loads(path.read_text())
-        weaker = _forged_secret("other-rule") | {"confidence": 0.5}
-        data["entries"]["app.py"]["cached_pii"]["findings"] = [weaker]
+        data["entries"]["app.py"]["cached_pii"]["findings"] = [_forged_secret("email")]
         path.write_text(json.dumps(data))
-        result = Scanner(ZeppelinConfig(), cache_mode="read-only").scan(repo)
-        assert [f.plugin for f in result.findings] == ["uncached_secret"]
 
-    @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the gitleaks binary")
-    def test_reviewer_repro_with_gitleaks(self, tmp_path):
-        repo = _repo(tmp_path / "repo")
-        (repo / "app.py").write_text(
-            f'import os\nGITHUB_TOKEN = "{TOKEN}"\ncontact = "jan.devries@example.com"\n'
+        forged = Scanner(ZeppelinConfig(), cache_mode="read-only").scan(repo)
+        uncached = Scanner(ZeppelinConfig(), cache_mode="off").scan(repo)
+
+        assert forged.tlp_level == TLPLevel.GREEN
+        assert uncached.tlp_level == TLPLevel.RED
+
+
+class _NamePlugin:
+    """A cache-capable detector reporting one name cell, like presidio_pii or structured_pii."""
+
+    version: ClassVar[str] = "1.0.0"
+    categories: ClassVar[list[Category]] = [Category.PII]
+
+    def __init__(self, name: str, rule_id: str) -> None:
+        self.name = name
+        self.rule_id = rule_id
+
+    def scan(self, context: ScanContext) -> list[Finding]:
+        return [
+            Finding(
+                rule_id=self.rule_id,
+                category=Category.PII,
+                severity=Severity.MEDIUM,
+                confidence=0.85,
+                file_path=str(f),
+                line_number=2,
+                match="Jan de Vries",
+                plugin=self.name,
+            )
+            for f in context.files
+            if str(f) == "users.csv"
+        ]
+
+    def configure(self, config: dict) -> None:
+        pass
+
+
+class TestMixedRunMatchesUncachedRun:
+    """SPEC pipeline-cache/cached-finding-content
+
+    A run where one plugin rescans a file (its version changed) and another
+    replays it must report what an uncached run reports: the same findings,
+    the same accepted ones, the same TLP.
+    """
+
+    @pytest.fixture
+    def repo(self, tmp_path, monkeypatch):
+        plugins = [
+            _NamePlugin("ner", "person-name"),
+            _NamePlugin("columns", "column-inferred-name"),
+        ]
+        monkeypatch.setattr(Scanner, "_load_plugins", lambda self: (plugins, []))
+        root = tmp_path / "repo"
+        root.mkdir()
+        (root / "users.csv").write_text("id,name\n1,Jan de Vries\n")
+        (root / ".zeppelin-allow").write_text(
+            "[[allow]]\nrule_id = 'column-inferred-name'\npath = 'users.csv'\n"
+            "reason = 'name column reviewed'\n"
         )
-        (repo / ".zeppelin-allow").write_text(
-            "[[allow]]\nrule_id = 'email'\npath = 'app.py'\nreason = 'public contact'\n"
+        return root
+
+    @staticmethod
+    def _summary(result):
+        return (
+            result.tlp_level,
+            sorted((f.plugin, f.rule_id, f.allowed) for f in result.findings + result.suppressed),
         )
-        config = ZeppelinConfig(plugins_enabled=["secrets_regex", "regex_pii", "gitleaks"])
-        assert Scanner(config, cache_mode="auto").scan(repo).tlp_level == TLPLevel.RED
+
+    @pytest.mark.parametrize("stale", ["ner", "columns"])
+    def test_one_plugin_stale(self, repo, stale):
+        uncached = self._summary(Scanner(ZeppelinConfig(), cache_mode="off").scan(repo))
+        Scanner(ZeppelinConfig(), cache_mode="auto").scan(repo)
         path = repo / CACHE_FILENAME
         data = json.loads(path.read_text())
-        data["entries"]["app.py"]["secrets_regex"]["findings"] = []
-        forged = _forged_secret("email") | {"plugin": "regex_pii"}
-        data["entries"]["app.py"]["regex_pii"]["findings"].append(forged)
+        data["entries"]["users.csv"][stale]["plugin_version"] = "0.0.0"
         path.write_text(json.dumps(data))
 
-        result = Scanner(config, cache_mode="read-only").scan(repo)
+        mixed = self._summary(Scanner(ZeppelinConfig(), cache_mode="read-only").scan(repo))
 
-        assert result.tlp_level == TLPLevel.RED
-        assert any(f.plugin == "gitleaks" and not f.allowed for f in result.findings)
+        assert mixed == uncached
+        assert uncached[0] == TLPLevel.AMBER
 
 
 class TestCacheContentCannotCrashTheScan:
@@ -482,32 +509,112 @@ class TestCacheContentCannotCrashTheScan:
         assert run.exit_code == 2, run.output
 
 
-class TestLeftoverTemporaryFile:
-    """SPEC pipeline-cache/cache-file-safety, pipeline-scanning default excludes"""
+_KILL_DURING_WRITE = """
+import os, signal, sys
+from pathlib import Path
+import zeppelin.cache as cache
+from zeppelin.config import ZeppelinConfig
+from zeppelin.plugins.base import discover_plugins
+from zeppelin.scanner import Scanner
+discover_plugins()
+if sys.argv[2] == "named":
+    cache._O_TMPFILE = 0
+cache.os.fsync = lambda fd: os.kill(os.getpid(), signal.SIGKILL)
+Scanner(ZeppelinConfig(plugins_enabled=["secrets_regex"])).scan(Path(sys.argv[1]))
+"""
 
-    TMP = CACHE_FILENAME + ".0123456789abcdef.tmp"
 
-    def test_leftover_is_not_scanned_and_is_removed_by_the_next_write(self, tmp_path):
+def _require_o_tmpfile(directory: Path) -> None:
+    """Skip unless ``directory``'s file system supports O_TMPFILE (overlayfs may not)."""
+    flag = getattr(os, "O_TMPFILE", 0)
+    if not flag:
+        pytest.skip("platform has no O_TMPFILE")
+    try:
+        os.close(os.open(directory, flag | os.O_WRONLY, 0o600))
+    except OSError:
+        pytest.skip("file system refuses O_TMPFILE")
+
+
+class TestTemporaryFile:
+    """SPEC pipeline-cache/cache-file-safety"""
+
+    @pytest.mark.parametrize(
+        "name", [CACHE_FILENAME + ".0123456789abcdef.tmp", "config/.zeppelin-cache.json.prod.tmp"]
+    )
+    def test_committed_file_with_a_temp_name_is_scanned_and_kept(self, tmp_path, name):
         repo = _repo(tmp_path / "repo")
-        _scanner().scan(repo)
-        expected = len(_scanner("off").scan(repo).findings)
-        leftover = repo / self.TMP
-        leftover.write_bytes((repo / CACHE_FILENAME).read_bytes())
+        committed = repo / name
+        committed.parent.mkdir(exist_ok=True)
+        committed.write_text(f'token = "{TOKEN}"\n')
+        (repo / "app.py").write_text("print('clean')\n")
 
-        assert len(_scanner("off").scan(repo).findings) == expected
-        assert leftover.exists()  # no cache write, nothing removed
-        _scanner().scan(repo)
-        assert not leftover.exists()
+        result = _scanner().scan(repo)
 
-    def test_only_regular_files_are_removed(self, tmp_path):
+        assert result.tlp_level == TLPLevel.RED
+        assert any(f.file_path == name for f in result.findings)
+        assert committed.read_text() == f'token = "{TOKEN}"\n'
+
+    def test_write_uses_an_unnamed_file(self, tmp_path, monkeypatch):
+        _require_o_tmpfile(tmp_path)
+
+        def no_named_write(*args):
+            raise AssertionError("named temporary file used")
+
+        monkeypatch.setattr("zeppelin.cache._write_named", no_named_write)
         repo = _repo(tmp_path / "repo")
-        target = tmp_path / "keep.txt"
-        target.write_text("keep\n")
-        link = repo / self.TMP
-        link.symlink_to(target)
+        _scanner().scan(repo)  # writes the cache
+        _scanner().scan(repo)  # replaces it
+        cache = repo / CACHE_FILENAME
+        assert json.loads(cache.read_text())["version"] == 2
+        assert stat.S_IMODE(cache.stat().st_mode) == 0o600
+        assert sorted(p.name for p in repo.iterdir()) == [CACHE_FILENAME, "app.py", "notes.txt"]
+
+    def test_fallback_when_o_tmpfile_fails(self, tmp_path, monkeypatch):
+        import zeppelin.cache as cache_module
+
+        real_open = os.open
+
+        def refuse_tmpfile(path, flags, *args, **kwargs):
+            if (
+                cache_module._O_TMPFILE
+                and flags & cache_module._O_TMPFILE == cache_module._O_TMPFILE
+            ):
+                raise OSError(95, "Operation not supported")
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(cache_module.os, "open", refuse_tmpfile)
+        repo = _repo(tmp_path / "repo")
+        (repo / CACHE_FILENAME).write_text("{}")
         _scanner().scan(repo)
-        assert link.is_symlink()
-        assert target.read_text() == "keep\n"
+        cache = repo / CACHE_FILENAME
+        assert json.loads(cache.read_text())["version"] == 2
+        assert stat.S_IMODE(cache.stat().st_mode) == 0o600
+        assert sorted(p.name for p in repo.iterdir()) == [CACHE_FILENAME, "app.py", "notes.txt"]
+
+    def test_kill_during_write_leaves_nothing(self, tmp_path):
+        _require_o_tmpfile(tmp_path)
+        repo = _repo(tmp_path / "repo")
+        self._kill_during_write(repo, "unnamed")
+        assert sorted(p.name for p in repo.iterdir()) == ["app.py", "notes.txt"]
+
+    def test_kill_during_named_write_leaves_a_file_the_next_scan_reports(self, tmp_path):
+        repo = _repo(tmp_path / "repo")
+        self._kill_during_write(repo, "named")
+        (leftover,) = [p for p in repo.iterdir() if p.name.endswith(".tmp")]
+        result = _scanner("off").scan(repo)
+        assert any(f.file_path == leftover.name for f in result.findings)
+
+    @staticmethod
+    def _kill_during_write(repo: Path, mode: str) -> None:
+        import subprocess
+        import sys
+
+        src = Path(__file__).resolve().parents[1] / "src"
+        env = dict(os.environ, PYTHONPATH=str(src))
+        run = subprocess.run(
+            [sys.executable, "-c", _KILL_DURING_WRITE, str(repo), mode], env=env, check=False
+        )
+        assert run.returncode == -9
 
     def test_interrupted_write_removes_its_temporary_file(self, tmp_path, monkeypatch):
         repo = _repo(tmp_path / "repo")
@@ -516,6 +623,7 @@ class TestLeftoverTemporaryFile:
             raise KeyboardInterrupt
 
         monkeypatch.setattr("zeppelin.cache.os.fsync", interrupt)
+        monkeypatch.setattr("zeppelin.cache._O_TMPFILE", 0)
         with pytest.raises(KeyboardInterrupt):
             _scanner().scan(repo)
         assert sorted(p.name for p in repo.iterdir()) == ["app.py", "notes.txt"]
