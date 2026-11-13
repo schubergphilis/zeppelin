@@ -820,6 +820,13 @@ class GitleaksPlugin:
         if _run_git(root, "rev-list", "--all", "--count").strip() == "0":
             logger.info("The git repository has no commits yet: no history to scan")
             return None
+        if _run_git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+            logger.warning(
+                "%s is a shallow clone: the history scan covers only the commits it "
+                "holds. Fetch the full history (actions/checkout: fetch-depth: 0) to "
+                "scan all of it",
+                escape_undecodable(str(root)),
+            )
         return top
 
     def _history_findings(

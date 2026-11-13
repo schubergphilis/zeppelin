@@ -786,6 +786,26 @@ class TestDiffScanHistory:
 
 
 @needs_gitleaks
+def test_shallow_clone_warns_that_history_is_incomplete(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    origin = _history_secret_repo(tmp_path / "origin")
+    _write(origin, "app.py", "print('ok')\n")
+    _commit(origin, "app")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{origin}", str(clone))
+    with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
+        assert _scan(clone) == []
+    warnings = [r.getMessage() for r in caplog.records if "shallow clone" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "fetch-depth: 0" in warnings[0]
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
+        _scan(origin)
+    assert "shallow clone" not in caplog.text
+
+
+@needs_gitleaks
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
 def test_cli_diff_scan_reports_history_of_the_range(tmp_path):
     """End to end: `zeppelin scan --changed-since <base>` with scan_history
