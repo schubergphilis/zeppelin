@@ -33,6 +33,8 @@ With `uv`, run the commands below as `uv run --frozen <command>`, or activate `.
 
 CI installs the versions in `uv.lock`, hash-checked, and fails when `uv.lock` is out of date with `pyproject.toml`. To add or bump a dependency, change `pyproject.toml` if needed and run `uv lock` (or `uv lock --upgrade-package <name>` to move one package to its newest allowed release), then commit `uv.lock` with the change. If the package is one of the detection libraries named on the `libraries` line of `tests/corpus/expected-findings.tsv`, regenerate that expectation as well (see below).
 
+Dependabot (`.github/dependabot.yml`) proposes weekly updates for the GitHub Actions in the workflows and in the scan action, for `uv.lock`, and for the hash-pinned ruff and uv installs in `ci/`. Its pull requests wait a week after a release (security updates do not wait) and come grouped. When one bumps a detection library, regenerate the corpus expectation on that branch before merging.
+
 ## Running the checks
 
 ```bash
