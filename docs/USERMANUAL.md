@@ -2945,6 +2945,8 @@ AI coding agents like [Claude Code](https://docs.anthropic.com/en/docs/claude-co
 
 The hooks are project-scoped — they apply only to the repository where you install them, not globally.
 
+**Requirements:** Claude Code v2.1.295 or later (for `onFailure`, see below), and `python3` and `zeppelin` on the `PATH` of the shell Claude Code runs hooks in.
+
 **Step 1: Copy the hook scripts**
 
 ```bash
@@ -2964,7 +2966,11 @@ Copy the example settings into `.claude/settings.json` in your project root (cre
 cp docs/examples/claude-code/settings.json .claude/settings.json
 ```
 
-See [`docs/examples/claude-code/settings.json`](../examples/claude-code/settings.json) for the full configuration.
+See [`docs/examples/claude-code/settings.json`](../examples/claude-code/settings.json) for the full configuration. Each hook entry sets:
+
+- **`"command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/..."`** — an absolute path to the script, so the hook also starts when Claude Code runs from a subdirectory of the project. The quotes keep a project path with spaces intact.
+- **`"onFailure": "block"`** — if a hook cannot start (script missing or not executable), times out, or exits with an unexpected code, Claude Code blocks the prompt or the read instead of letting it through. This field needs Claude Code v2.1.295 or later; older versions let the action proceed when a hook fails.
+- **`"timeout": 120`** on the prompt gate — Claude Code's default for `UserPromptSubmit` hooks is 30 seconds, which a prompt with several `@file` references can exceed on the first scan of a session. With `onFailure` set, a timeout blocks the prompt.
 
 **Step 3: Commit**
 
@@ -2986,7 +2992,18 @@ When you submit a prompt:
 3. If any file is RED or AMBER, the prompt is blocked with a summary of findings
 4. If all files are GREEN (or no `@file` references are present), the prompt proceeds normally
 
-This catches the case where `@file` injects file content directly into the prompt, bypassing the Read tool entirely.
+This catches the case where `@file` injects file content directly into the prompt, bypassing the Read tool entirely (Claude Code does not run `PreToolUse` hooks for `@` mentions).
+
+References are resolved the way Claude Code resolves them, so every form that attaches a file is scanned:
+
+| Prompt text | File scanned |
+|---|---|
+| `look at @app.env, then ...`, `what is in @app.env?` | `app.env` (trailing punctuation dropped) |
+| `@"my notes.txt"` | `my notes.txt` (quoted path with spaces) |
+| `@app.env#L1-5` | `app.env` (line range dropped) |
+| `@~/project/app.env`, `@/abs/path/app.env` | home-relative and absolute paths |
+
+A reference that still does not match a file is retried with shorter forms (for example `@app.env's` scans `app.env`). Email addresses such as `jan@devries.nl` are not references. Directory references are not scanned: Claude Code attaches a file listing for them, not file content.
 
 #### Pre-read gate (PreToolUse → Read)
 
@@ -2995,13 +3012,14 @@ When Claude attempts to read a file:
 1. The hook runs `zeppelin scan <file>` in the background
 2. **GREEN (exit 0)**: read proceeds normally
 3. **RED (exit 2)**: read is blocked. Claude sees an error message and cannot access the file content. The user is told to run `zeppelin scan` or `zeppelin interactive` to review the findings
-4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read
+4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read. The hook returns `permissionDecision: "ask"` inside `hookSpecificOutput`, the shape Claude Code reads for `PreToolUse`. In non-interactive mode (`claude -p`) nobody can answer the prompt, so the read is denied
+5. **Any other exit code** (the scan failed): read is blocked
 
 This is the strongest guardrail — it prevents file content from ever being sent to the Claude API.
 
 ### Performance
 
-Both hooks scan individual files with all plugins enabled, including presidio NER for person name detection. The prompt gate may scan multiple files if the prompt contains several `@file` references. The first scan in a session may have a small delay while the spaCy model loads; subsequent scans use the cache and complete in well under a second.
+Both hooks scan individual files with all plugins enabled, including presidio NER for person name detection. The prompt gate may scan multiple files if the prompt contains several `@file` references. The first scan in a session may have a small delay while the spaCy model loads; subsequent scans use the cache and complete in well under a second. The example settings give the prompt gate 120 seconds; raise `timeout` if your prompts routinely reference many large files.
 
 ### Ensuring `zeppelin` is on the PATH
 
@@ -3018,14 +3036,19 @@ If `which zeppelin` works in your terminal but hooks silently do nothing, this i
 **Virtual environment** — if Zeppelin is installed in a project-local venv, the hooks won't find it unless the venv is activated. You can work around this by editing the hook scripts to use the full path:
 
 ```bash
-# Replace: command -v zeppelin &>/dev/null || exit 0
-# With:
-ZEPPELIN="/path/to/your/venv/bin/zeppelin"
-[ -x "$ZEPPELIN" ] || exit 0
-# Then use $ZEPPELIN instead of zeppelin in the scan command
+# Simplest: put the venv first on the PATH near the top of each hook script
+export PATH="/path/to/your/venv/bin:$PATH"
 ```
 
-**Fail-closed behavior** — if `zeppelin` is not found, both hooks block the action with an error message explaining the issue. This ensures a misconfigured PATH never silently degrades to "no scanning."
+Keep the `command -v zeppelin` check in the scripts: it is what blocks the action when the path is wrong.
+
+**Fail-closed behavior** — both hooks block the action with an error message when:
+
+- `zeppelin` or `python3` is not on the PATH (the prompt gate then blocks every prompt, not only prompts with `@file` references, so a broken setup shows up immediately);
+- the hook input cannot be parsed, or a scan exits with an unexpected code or unreadable output;
+- the hook itself crashes, cannot start, or times out (the last two through `"onFailure": "block"` in the settings).
+
+This ensures a misconfigured setup never silently degrades to "no scanning."
 
 ### Customization
 
