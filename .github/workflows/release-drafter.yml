@@ -55,13 +55,24 @@ jobs:
           # First parent: one commit per merged PR, or each rebased commit.
           COMMITS=""
           declare -A SEEN_PRS=()
+          MERGED_PR='select(.merged_at != null and .base.ref == "main") | "\(.number)\t\(.title)"'
+          MERGE_PR_SUBJECT='^Merge pull request #([0-9]+) '
           while IFS= read -r sha; do
             [ -z "$sha" ] && continue
-            PRS=$(gh api "repos/${REPO}/commits/${sha}/pulls" \
-              --jq '.[] | select(.merged_at != null and .base.ref == "main") | "\(.number)\t\(.title)"')
+            PRS=$(gh api "repos/${REPO}/commits/${sha}/pulls" --jq ".[] | $MERGED_PR")
+            SUBJECT=$(git log -1 --format=%s "$sha")
+            # The commit-to-PR lookup can lag right after a merge.
+            if [ -z "$PRS" ] && [[ "$SUBJECT" =~ $MERGE_PR_SUBJECT ]]; then
+              PRS=$(gh api "repos/${REPO}/pulls/${BASH_REMATCH[1]}" --jq "$MERGED_PR")
+            fi
             if [ -z "$PRS" ]; then
-              # Pushed to main without a PR: only the subject is available.
-              COMMITS+="$(git log -1 --format=%s "$sha")"$'\n'
+              # No PR: a merge lists what it merged, any other commit its subject.
+              if git rev-parse -q --verify "${sha}^2" >/dev/null; then
+                MERGED=$(git log --no-merges --reverse --format=%s "${sha}^1..${sha}")
+              else
+                MERGED="$SUBJECT"
+              fi
+              [ -n "$MERGED" ] && COMMITS+="${MERGED}"$'\n'
               continue
             fi
             while IFS=$'\t' read -r number title; do

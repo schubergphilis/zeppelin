@@ -38,12 +38,17 @@ case "$1 ${2:-}" in
     done
     exit 0 ;;
 esac
-if [ "$1" = "api" ]; then
-  sha=$(sed -E 's#.*/commits/([0-9a-f]+)/pulls#\1#' <<< "$2")
-  [ "$3" = "--jq" ]
-  file="$STUB_DIR/pulls/$sha.json"
-  [ -f "$file" ] || file="$STUB_DIR/empty.json"
-  exec jq -r "$4" "$file"
+if [ "$1" = "api" ] && [ "$3" = "--jq" ]; then
+  if [[ "$2" =~ /commits/([0-9a-f]+)/pulls$ ]]; then
+    file="$STUB_DIR/pulls/${BASH_REMATCH[1]}.json"
+    [ -f "$file" ] || file="$STUB_DIR/empty.json"
+    exec jq -r "$4" "$file"
+  fi
+  if [[ "$2" =~ /pulls/([0-9]+)$ ]]; then
+    file="$STUB_DIR/pr/${BASH_REMATCH[1]}.json"
+    [ -f "$file" ] || { echo "HTTP 404: Not Found" >&2; exit 1; }
+    exec jq -r "$4" "$file"
+  fi
 fi
 echo "unexpected gh call: $*" >&2
 exit 1
@@ -128,6 +133,40 @@ def history(tmp_path: Path) -> tuple[Path, Path]:
     return repo, stub
 
 
+@pytest.fixture
+def merges_without_pr(tmp_path: Path) -> tuple[Path, Path]:
+    """Two merge commits the commit-to-PR lookup knows nothing about."""
+    repo = tmp_path / "repo"
+    stub = tmp_path / "stub"
+    (stub / "pulls").mkdir(parents=True)
+    (stub / "pr").mkdir()
+    (stub / "empty.json").write_text("[]")
+
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "dev@example.com")
+    _git(repo, "config", "user.name", "Jan de Vries")
+    _commit(repo, "chore: initial")
+    _git(repo, "tag", "v1.0.0")
+
+    # A local branch merged and pushed without a PR.
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _commit(repo, "feat: add a detector")
+    _commit(repo, "fix: correct the detector")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "feature", "-m", "Merge branch 'feature'")
+
+    # A PR merge whose commit lookup lags behind: only the subject names the PR.
+    _git(repo, "checkout", "-q", "-b", "tidy")
+    _commit(repo, "Tidy up")
+    _git(repo, "checkout", "-q", "main")
+    _git(
+        repo, "merge", "-q", "--no-ff", "tidy", "-m", "Merge pull request #7 from example-org/tidy"
+    )
+    (stub / "pr" / "7.json").write_text(json.dumps(_pr(7, "refactor: tidy the scanner")))
+    return repo, stub
+
+
 def _draft(repo: Path, stub: Path) -> tuple[subprocess.CompletedProcess[str], str]:
     bin_dir = stub / "bin"
     bin_dir.mkdir()
@@ -184,3 +223,18 @@ def test_a_failing_pr_lookup_fails_the_job(history):
     result, notes = _draft(repo, stub)
     assert result.returncode != 0
     assert notes == ""
+
+
+def test_a_merge_without_a_pr_lists_the_commits_it_merged(merges_without_pr):
+    result, notes = _draft(*merges_without_pr)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Next version: 1.1.0 (minor bump)" in result.stdout
+    assert _section(notes, "Features") == ["- feat: add a detector"]
+    assert _section(notes, "Bug Fixes") == ["- fix: correct the detector"]
+
+
+def test_a_pr_merge_the_lookup_misses_is_found_by_its_number(merges_without_pr):
+    _, notes = _draft(*merges_without_pr)
+    assert _section(notes, "Refactoring") == ["- refactor: tidy the scanner (#7)"]
+    assert "Tidy up" not in notes
+    assert "Merge " not in notes
