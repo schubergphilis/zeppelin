@@ -36,8 +36,8 @@ CI installs the versions in `uv.lock`, hash-checked, and fails when `uv.lock` is
 ## Running the checks
 
 ```bash
-ruff check ./src ./tests
-ruff format --check ./src ./tests
+ruff check ./src ./tests ./scripts
+ruff format --check ./src ./tests ./scripts
 pytest tests/test_gitleaks_plugin.py       # run the tests for what you touched
 ```
 

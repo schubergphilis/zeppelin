@@ -44,10 +44,10 @@ jobs:
         run: pip install --require-hashes -r ci/requirements-ruff.txt
 
       - name: Check linting
-        run: ruff check ./src ./tests
+        run: ruff check ./src ./tests ./scripts
 
       - name: Check formatting
-        run: ruff format --check ./src ./tests
+        run: ruff format --check ./src ./tests ./scripts
 
   testing:
     runs-on: ${{ vars.ZEPPELIN_CI_RUNNER || 'ubuntu-24.04' }}
