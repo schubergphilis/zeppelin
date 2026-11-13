@@ -665,7 +665,7 @@ class TestGitleaksAttributionCheck:
     def test_secret_check_does_not_read_through_a_symlink(self, tmp_path):
         from zeppelin.plugins.gitleaks import _holds_secret
 
-        (tmp_path / "outside.env").write_text("token = example-match\n")
+        (tmp_path / "outside.env").write_text("note example-match\n")
         (tmp_path / "conf.env").symlink_to("outside.env")
 
         assert not _holds_secret(tmp_path / "conf.env", b"example-match", 1).anywhere
