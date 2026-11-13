@@ -234,6 +234,7 @@ class TestHistoryFiltering:
             patch.object(GitleaksPlugin, "_get_version", return_value="8.30.0"),
             patch.object(GitleaksPlugin, "_run_gitleaks", _fake_runs(working, history)),
             patch.object(GitleaksPlugin, "_git_top_level", return_value=str(top)),
+            patch.object(GitleaksPlugin, "_verify_history_walk"),
         ):
             return GitleaksPlugin().scan(context)
 
@@ -444,45 +445,277 @@ class TestGitFailuresFailLoud:
         with pytest.raises(PluginExecutionError, match="'git rev-parse' failed"):
             _scan(root)
 
-    def test_git_failure_inside_the_gitleaks_run_fails_loud(self, tmp_path, monkeypatch):
+    def test_git_failure_in_the_history_walk_fails_loud(self, tmp_path, monkeypatch):
         repo = self._repo_with_history_secret(tmp_path)
         _assume_different_owner(monkeypatch)
-        # Only gitleaks' own git walk fails: the preflight is bypassed.
+        # Only the history walk fails: the preflight is bypassed.
         with (
             patch.object(GitleaksPlugin, "_git_top_level", return_value=str(repo)),
             pytest.raises(PluginExecutionError) as exc_info,
         ):
             _scan(repo)
         message = str(exc_info.value)
-        assert "git reported an error while gitleaks read the history" in message
+        assert "'git log' could not read all of its history" in message
         assert "safe.directory" in message
         assert _token("a") not in message
 
 
-class TestHistoryWalkCheck:
+def _history_secret_repo(path: Path) -> Path:
+    repo = _repo(path)
+    _write(repo, "s.env", _env(path.name))
+    _commit(repo, "add")
+    _git(repo, "rm", "-q", "s.env")
+    _commit(repo, "remove")
+    return repo
+
+
+def _object_path(repo: Path, rev: str) -> Path:
+    sha = _git(repo, "rev-parse", rev)
+    return repo / ".git" / "objects" / sha[:2] / sha[2:]
+
+
+def _break_blob_gone(repo: Path) -> None:
+    _object_path(repo, "HEAD~1:s.env").unlink()
+
+
+def _break_blob_corrupt(repo: Path) -> None:
+    target = _object_path(repo, "HEAD~1:s.env")
+    target.chmod(0o644)
+    target.write_bytes(b"not a zlib stream")
+
+
+def _break_commit_gone(repo: Path) -> None:
+    _object_path(repo, "HEAD~1").unlink()
+
+
+def _packed(repo: Path) -> Path:
+    _git(repo, "gc", "-q")
+    return next((repo / ".git" / "objects" / "pack").glob("*.pack"))
+
+
+def _break_pack_gone(repo: Path) -> None:
+    _packed(repo).unlink()
+
+
+def _break_pack_corrupt(repo: Path) -> None:
+    pack = _packed(repo)
+    pack.chmod(0o644)
+    data = bytearray(pack.read_bytes())
+    for index in range(40, len(data) - 30):
+        data[index] ^= 0x55
+    pack.write_bytes(bytes(data))
+
+
+@needs_gitleaks
+class TestHistoryWalkVerified:
+    """SPEC plugins-gitleaks/history-git-failures: a history that git cannot
+    read in full fails the scan, whatever gitleaks' log level; gitleaks itself
+    exits 0 with an empty report in each of these cases."""
+
     @pytest.mark.parametrize(
-        "stderr",
+        "extra_args", [[], ["--log-level", "fatal"]], ids=["default-log", "log-level-fatal"]
+    )
+    @pytest.mark.parametrize(
+        "damage",
         [
-            "8:18AM ERR [git] fatal: detected dubious ownership in repository\n",
-            "\x1b[90m8:18AM\x1b[0m \x1b[31mERR\x1b[0m \x1b[1m[git] fatal: bad object\x1b[0m\n",
-            "8:18AM INF 0 commits scanned.\n",
+            _break_blob_gone,
+            _break_blob_corrupt,
+            _break_commit_gone,
+            _break_pack_gone,
+            _break_pack_corrupt,
         ],
-        ids=["git-error", "git-error-colored", "no-commits-scanned"],
+        ids=["blob-gone", "blob-corrupt", "commit-gone", "pack-gone", "pack-corrupt"],
     )
-    def test_failed_walk_raises(self, tmp_path, stderr):
+    def test_damaged_object_store_fails_loud(self, tmp_path, monkeypatch, damage, extra_args):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        repo = _history_secret_repo(tmp_path / "repo")
+        damage(repo)
+        plugin = GitleaksPlugin()
+        plugin.configure({"extra_args": extra_args})
+        context = ScanContext(root=repo, files=_files(repo), scan_history=True)
         with pytest.raises(PluginExecutionError, match="history was not scanned"):
-            GitleaksPlugin()._check_history_walk(tmp_path, stderr)
+            plugin.scan(context)
+
+    def test_partial_clone_without_its_remote_fails_loud(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        origin = _history_secret_repo(tmp_path / "origin")
+        _git(origin, "config", "uploadpack.allowFilter", "true")
+        clone = tmp_path / "clone"
+        _git(tmp_path, "clone", "-q", "--filter=blob:none", f"file://{origin}", str(clone))
+        shutil.rmtree(origin)
+        with pytest.raises(PluginExecutionError, match="'git log' could not read all"):
+            _scan(clone)
+
+    def test_walk_uses_the_log_opts_gitleaks_uses(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        repo = _history_secret_repo(tmp_path / "repo")
+        _write(repo, "later.txt", "x\n")
+        _commit(repo, "later")
+        _object_path(repo, "HEAD~2:s.env").unlink()
+        plugin = GitleaksPlugin()
+        plugin.configure({"extra_args": ["--log-opts=HEAD -1"]})
+        # Only HEAD is walked, by gitleaks and by the check alike.
+        assert plugin.scan(ScanContext(root=repo, files=_files(repo), scan_history=True)) == []
+        plugin.configure({"extra_args": []})
+        with pytest.raises(PluginExecutionError, match="'git log' could not read all"):
+            plugin.scan(ScanContext(root=repo, files=_files(repo), scan_history=True))
+
+
+class TestHistoryLogOpts:
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            ([], ["--full-history", "--all", "--diff-filter=tuxdb"]),
+            (["--log-opts=--all --since=2020-01-01"], ["--all", "--since=2020-01-01"]),
+            (["--log-opts", "HEAD~3..HEAD"], ["HEAD~3..HEAD"]),
+            (["--log-opts=--all", "--log-opts", "HEAD"], ["HEAD"]),
+            (["--no-banner"], ["--full-history", "--all", "--diff-filter=tuxdb"]),
+        ],
+    )
+    def test_options(self, args, expected):
+        from zeppelin.plugins.gitleaks import _history_log_opts
+
+        assert _history_log_opts(args) == expected
+
+
+def _healthy_single_commit(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _repo(tmp_path / "repo")
+    _write(repo, "app.py", "print('ok')\n")
+    _commit(repo, "initial commit")
+    return repo, []
+
+
+def _healthy_empty_commit(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _repo(tmp_path / "repo")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "e")
+    return repo, []
+
+
+def _healthy_empty_commits_and_untracked_secret(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _repo(tmp_path / "repo")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "e")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "f")
+    _write(repo, "new.env", _env("untracked"))
+    return repo, ["new.env"]
+
+
+def _healthy_binary_only(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _repo(tmp_path / "repo")
+    (repo / "b.bin").write_bytes(hashlib.sha256(b"binary").digest() * 64 + b"\0")
+    _commit(repo, "binary")
+    return repo, []
+
+
+def _healthy_empty_file(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _repo(tmp_path / "repo")
+    (repo / "e.txt").write_text("")
+    _commit(repo, "empty file")
+    return repo, []
+
+
+def _healthy_shallow_clone(tmp_path: Path) -> tuple[Path, list[str]]:
+    origin = _history_secret_repo(tmp_path / "origin")
+    _write(origin, "app.py", "print('ok')\n")
+    _commit(origin, "app")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{origin}", str(clone))
+    return clone, []
+
+
+def _healthy_orphan_branch(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _history_secret_repo(tmp_path / "repo")
+    _git(repo, "checkout", "-q", "--orphan", "fresh")
+    _git(repo, "rm", "-rq", "--cached", "--ignore-unmatch", ".")
+    _write(repo, "app.py", "print('ok')\n")
+    _commit(repo, "orphan start")
+    return repo, ["s.env@history"]
+
+
+def _healthy_detached_head(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _history_secret_repo(tmp_path / "repo")
+    _git(repo, "checkout", "-q", "--detach", "HEAD~1")
+    return repo, ["s.env"]
+
+
+def _healthy_linked_worktree(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _history_secret_repo(tmp_path / "repo")
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", str(linked), "HEAD")
+    return linked, ["s.env@history"]
+
+
+def _with_submodule(tmp_path: Path) -> tuple[Path, Path]:
+    sub_origin = _history_secret_repo(tmp_path / "sub-origin")
+    outer = _repo(tmp_path / "outer")
+    _write(outer, "app.py", "print('ok')\n")
+    _commit(outer, "outer")
+    _git(
+        outer,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        f"file://{sub_origin}",
+        "sub",
+    )
+    _commit(outer, "add submodule")
+    return outer, outer / "sub"
+
+
+def _healthy_submodule_as_root(tmp_path: Path) -> tuple[Path, list[str]]:
+    _, sub = _with_submodule(tmp_path)
+    return sub, ["s.env@history"]
+
+
+def _healthy_outer_with_submodule(tmp_path: Path) -> tuple[Path, list[str]]:
+    outer, _ = _with_submodule(tmp_path)
+    return outer, []
+
+
+def _healthy_allowlisted_path_only(tmp_path: Path) -> tuple[Path, list[str]]:
+    repo = _repo(tmp_path / "repo")
+    _write(
+        repo,
+        ".gitleaks.toml",
+        '[extend]\nuseDefault = true\n[allowlist]\npaths = ["^vendor/"]\n',
+    )
+    _commit(repo, "config")
+    _write(repo, "vendor/lib.env", _env("vendored"))
+    _commit(repo, "vendored only")
+    _git(repo, "rm", "-q", "vendor/lib.env")
+    _commit(repo, "remove vendored")
+    return repo, []
+
+
+@needs_gitleaks
+class TestHealthyRepositoriesScanNormally:
+    """Regression guards: repositories whose history is healthy, including
+    ones whose commits carry no text gitleaks reads, scan without error."""
 
     @pytest.mark.parametrize(
-        "stderr", ["8:18AM INF 3 commits scanned.\n8:18AM WRN leaks found: 1\n", ""]
+        "build",
+        [
+            _healthy_single_commit,
+            _healthy_empty_commit,
+            _healthy_empty_commits_and_untracked_secret,
+            _healthy_binary_only,
+            _healthy_empty_file,
+            _healthy_shallow_clone,
+            _healthy_orphan_branch,
+            _healthy_detached_head,
+            _healthy_linked_worktree,
+            _healthy_submodule_as_root,
+            _healthy_outer_with_submodule,
+            _healthy_allowlisted_path_only,
+        ],
+        ids=lambda build: build.__name__.removeprefix("_healthy_"),
     )
-    def test_completed_walk_passes(self, tmp_path, stderr):
-        GitleaksPlugin()._check_history_walk(tmp_path, stderr)
-
-    def test_no_commits_accepted_when_log_opts_narrow_the_walk(self, tmp_path):
-        plugin = GitleaksPlugin()
-        plugin.configure({"extra_args": ["--log-opts=--since=2001-01-01 --until=2001-01-02"]})
-        plugin._check_history_walk(tmp_path, "8:18AM INF 0 commits scanned.\n")
+    def test_scans(self, tmp_path, monkeypatch, build):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        root, expected = build(tmp_path)
+        found = sorted(f"{f.file_path}@history" if f.commit else f.file_path for f in _scan(root))
+        assert found == sorted(expected)
 
 
 class TestHistoryFindingNotJudgedByTodaysFile:
