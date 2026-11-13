@@ -31,7 +31,6 @@ import json
 import logging
 import math
 import os
-import re
 import secrets
 import stat
 from collections.abc import Iterator
@@ -47,14 +46,13 @@ logger = logging.getLogger(__name__)
 
 _CACHE_VERSION = 2
 CACHE_FILENAME = ".zeppelin-cache.json"
-# Temporary file of an atomic write; one survives only a killed process.
-CACHE_TEMP_PATTERN = f"{CACHE_FILENAME}.*.tmp"
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_BINARY = getattr(os, "O_BINARY", 0)
+_O_TMPFILE = getattr(os, "O_TMPFILE", 0)
 _DIR_FD = os.open in os.supports_dir_fd and os.rename in os.supports_dir_fd
 
 _FINDING_KEYS = frozenset(
@@ -288,11 +286,11 @@ def _read_regular_file(path: Path) -> bytes | None:
 def _write_private_file(path: Path, data: bytes) -> None:
     """Replace ``path`` atomically with a new mode-0600 file holding ``data``.
 
-    The data goes to a fresh temporary file in the same directory, which is
-    then renamed over ``path``. A rename replaces the directory entry itself,
-    so a symlink or hard link at ``path`` is never written through. An
-    existing ``path`` that is not a regular file (a symlink, say) is left
-    alone and nothing is written.
+    The data goes to a new file in the same directory, which only then gets
+    the cache file's name; a rename replaces the directory entry itself, so a
+    symlink or hard link at ``path`` is never written through. An existing
+    ``path`` that is not a regular file (a symlink, say) is left alone and
+    nothing is written.
     """
     with _directory(path.parent) as dir_fd:
         target = _name(path.parent, path.name, dir_fd)
@@ -304,39 +302,75 @@ def _write_private_file(path: Path, data: bytes) -> None:
             if not stat.S_ISREG(st.st_mode):
                 logger.warning("Not writing cache file %s: not a regular file", path)
                 return
-        tmp = _name(path.parent, f"{path.name}.{secrets.token_hex(8)}.tmp", dir_fd)
-        fd = os.open(
-            tmp,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC | _O_BINARY,
-            0o600,
-            dir_fd=dir_fd,
-        )
+        if dir_fd is not None and _O_TMPFILE and _write_unnamed(path.name, dir_fd, data):
+            return
+        _write_named(path, dir_fd, data)
+
+
+def _write_unnamed(name: str, dir_fd: int, data: bytes) -> bool:
+    """Write through an unnamed ``O_TMPFILE`` inode, named only once complete.
+
+    A process killed before that leaves nothing in the directory. Returns
+    False where the platform or file system does not support it.
+    """
+    try:
+        fd = os.open(".", _O_TMPFILE | os.O_WRONLY | _O_CLOEXEC, 0o600, dir_fd=dir_fd)
+    except OSError:
+        return False
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+        # linkat(AT_SYMLINK_FOLLOW) on the /proc link needs no privileges;
+        # AT_EMPTY_PATH would need CAP_DAC_READ_SEARCH.
+        source = f"/proc/self/fd/{f.fileno()}"
         try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.link(source, name, dst_dir_fd=dir_fd)
+            return True
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+        # linkat cannot replace an existing name: link to a unique name, then
+        # rename over the cache file (the only moment a named copy exists).
+        tmp = f"{name}.{secrets.token_hex(8)}.tmp"
+        try:
+            os.link(source, tmp, dst_dir_fd=dir_fd)
+        except OSError:
+            return False
+        try:
+            os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         except BaseException:
             with suppress(OSError):
                 os.unlink(tmp, dir_fd=dir_fd)
             raise
-        _remove_stale_temp_files(path, dir_fd)
+        return True
 
 
-def _remove_stale_temp_files(path: Path, dir_fd: int | None) -> None:
-    """Delete regular files left by an earlier write that was killed mid-way."""
-    pattern = re.compile(re.escape(path.name) + r"\.[0-9a-f]{16}\.tmp")
+def _write_named(path: Path, dir_fd: int | None, data: bytes) -> None:
+    """Write to a named temporary file and rename it over ``path``.
+
+    A hard kill can leave the temporary file behind; it is then an ordinary
+    file, which the next scan scans like any other.
+    """
+    target = _name(path.parent, path.name, dir_fd)
+    tmp = _name(path.parent, f"{path.name}.{secrets.token_hex(8)}.tmp", dir_fd)
+    fd = os.open(
+        tmp,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC | _O_BINARY,
+        0o600,
+        dir_fd=dir_fd,
+    )
     try:
-        with os.scandir(dir_fd if dir_fd is not None else path.parent) as it:
-            names = [e.name for e in it if pattern.fullmatch(e.name)]
-    except OSError:
-        return
-    for name in names:
-        target = _name(path.parent, name, dir_fd)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
         with suppress(OSError):
-            if stat.S_ISREG(os.stat(target, dir_fd=dir_fd, follow_symlinks=False).st_mode):
-                os.unlink(target, dir_fd=dir_fd)
+            os.unlink(tmp, dir_fd=dir_fd)
+        raise
 
 
 def compute_file_hash(root: Path, relative_path: Path) -> str | None:

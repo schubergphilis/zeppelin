@@ -12,13 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from zeppelin.allowlist import apply_allow_list
-from zeppelin.cache import (
-    CACHE_FILENAME,
-    CACHE_TEMP_PATTERN,
-    ScanCache,
-    compute_config_hash,
-    compute_file_hash,
-)
+from zeppelin.cache import CACHE_FILENAME, ScanCache, compute_config_hash, compute_file_hash
 from zeppelin.config import ZeppelinConfig
 from zeppelin.models import (
     Category,
@@ -70,8 +64,6 @@ DEFAULT_EXCLUDES = [
     "**/__pycache__/**",  # Python bytecode cache
     CACHE_FILENAME,  # Zeppelin scan cache (root)
     f"**/{CACHE_FILENAME}",  # Zeppelin scan cache (subdirectories)
-    CACHE_TEMP_PATTERN,  # Temporary file left by a killed cache write
-    f"**/{CACHE_TEMP_PATTERN}",
     ".zeppelin-allow",  # Allow-list files at root (contain accepted match values)
     "**/.zeppelin-allow",  # Allow-list files in subdirectories
 ]
