@@ -232,6 +232,20 @@ class TestRaisesOnExecutionFailure:
         msg = str(exc_info.value).lower()
         assert "timeout" in msg or "timed out" in msg or "300" in msg
 
+    # SPEC plugins-gitleaks/plugin-configuration: timeout out of range
+    @pytest.mark.parametrize(
+        "value", [0, -5, 604801, 99999999999999999999, "abc", True, None, 1.5e300]
+    )
+    def test_invalid_timeout_rejected_in_configure(self, value):
+        with pytest.raises(PluginInitError, match="timeout option must be a whole number"):
+            GitleaksPlugin().configure({"timeout": value})
+
+    @pytest.mark.parametrize(("value", "expected"), [(1, 1), (604800, 604800), ("30", 30)])
+    def test_valid_timeout_accepted(self, value, expected):
+        plugin = GitleaksPlugin()
+        plugin.configure({"timeout": value})
+        assert plugin._timeout == expected
+
     # SPEC plugins-gitleaks/plugin-configuration: timeout
     def test_configured_timeout_is_used_and_named(self, tmp_path):
         plugin = GitleaksPlugin()
@@ -1198,7 +1212,7 @@ class TestConfigSchema:
         assert "extra_args" in keys
         assert "suppress_placeholder_values" in keys
         timeout = next(opt for opt in schema if opt.key == "timeout")
-        assert (timeout.type, timeout.default, timeout.min) == ("int", 300, 1)
+        assert (timeout.type, timeout.default, timeout.min, timeout.max) == ("int", 300, 1, 604800)
 
     # SPEC plugins-gitleaks/plugin-configuration: non-list suppress value rejected
     def test_non_list_suppress_value_logs_warning_and_keeps_defaults(self):

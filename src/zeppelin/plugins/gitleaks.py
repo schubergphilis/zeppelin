@@ -51,7 +51,6 @@ import json
 import logging
 import mmap
 import os
-import re
 import shlex
 import shutil
 import stat
@@ -475,11 +474,41 @@ def _refuse_working_tree_ignores(root: Path) -> None:
         )
 
 
-# A git failure inside gitleaks' history walk: gitleaks logs it at error level
-# under "[git]" and still exits 0 with an empty report.
-_GIT_ERROR_LINE = re.compile(r"\bERR\b.*\[git\]")
-_COMMITS_SCANNED = re.compile(r"\b(\d+) commits scanned")
-_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+# gitleaks 8 reads history with `git log -p -U0` and these options, or with the
+# value of --log-opts split on spaces in their place. When git fails there,
+# gitleaks still exits 0 with an empty report.
+_DEFAULT_LOG_OPTS = ("--full-history", "--all", "--diff-filter=tuxdb")
+
+# Upper bound for the timeout option; subprocess cannot wait much longer.
+_MAX_TIMEOUT = 7 * 24 * 3600
+
+
+def _history_log_opts(args: list[str]) -> list[str]:
+    """The `git log` options gitleaks' history walk uses, given its arguments."""
+    opts: str | None = None
+    for index, arg in enumerate(args):
+        if arg.startswith("--log-opts="):
+            opts = arg.split("=", 1)[1]
+        elif arg == "--log-opts" and index + 1 < len(args):
+            opts = args[index + 1]
+    return list(_DEFAULT_LOG_OPTS) if opts is None else opts.split()
+
+
+def _parse_timeout(raw: Any) -> int:
+    """The timeout option as whole seconds; anything else raises ``PluginInitError``."""
+    try:
+        if isinstance(raw, bool):
+            raise TypeError
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        value = None
+    if value is None or not 1 <= value <= _MAX_TIMEOUT:
+        raise PluginInitError(
+            "gitleaks",
+            f"the gitleaks timeout option must be a whole number of seconds from 1 to "
+            f"{_MAX_TIMEOUT}, got {_log_safe(raw)}",
+        )
+    return value
 
 
 def _in_git_repository(root: Path) -> bool:
@@ -669,6 +698,7 @@ class GitleaksPlugin:
                 default=_DEFAULT_TIMEOUT,
                 description="Seconds each gitleaks run may take before the scan fails",
                 min=1,
+                max=_MAX_TIMEOUT,
             ),
             ConfigOption(
                 key="extra_args",
@@ -704,7 +734,7 @@ class GitleaksPlugin:
             self._min_confidence = float(config["min_confidence"])
         elif "confidence" in config:
             self._min_confidence = float(config["confidence"])
-        self._timeout = int(config.get("timeout", _DEFAULT_TIMEOUT))
+        self._timeout = _parse_timeout(config.get("timeout", _DEFAULT_TIMEOUT))
         extra = config.get("extra_args", [])
         self._extra_args = list(extra) if isinstance(extra, (list, tuple)) else []
         self._run_args = self._extra_args
@@ -854,28 +884,43 @@ class GitleaksPlugin:
                     f"extra_args by hand to see it, or {_DISABLE_HINT}",
                 )
 
-            if history:
-                self._check_history_walk(root, result.stderr)
             return self._parse_report(report_path, root, returncode=result.returncode)
 
-    def _check_history_walk(self, root: Path, stderr: str) -> None:
-        """Fail when gitleaks' git walk failed: gitleaks then reports no findings.
+    def _verify_history_walk(self, root: Path) -> None:
+        """Run gitleaks' own git history walk and require it to succeed.
 
-        Only the presence of a git error line and the commit count are read
-        from gitleaks' log; none of it is shown.
+        gitleaks turns a git failure during its walk (a missing or corrupt
+        object, a packfile gone, a partial clone whose remote is gone) into an
+        empty report and exit 0, whatever its log level. Running the same walk
+        with the output discarded costs about half of gitleaks' own history
+        run and catches exactly those failures.
         """
-        log = _ANSI_ESCAPE.sub("", stderr or "")
-        if _GIT_ERROR_LINE.search(log):
-            raise _git_failure(
-                root, "git reported an error while gitleaks read the history", stderr=log
+        cmd = ["git", "-C", str(root), "log", "-p", "-U0", *_history_log_opts(self._run_args)]
+        env = {**os.environ, "GIT_DIR": self._git_dir(root)}
+        env.pop("GIT_WORK_TREE", None)
+        try:
+            proc = subprocess.run(
+                cmd,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=self._timeout,
+                check=False,
             )
-        scanned = _COMMITS_SCANNED.search(log)
-        if (
-            scanned
-            and scanned.group(1) == "0"
-            and not any(arg.startswith("--log-opts") for arg in self._run_args)
-        ):
-            raise _git_failure(root, "gitleaks scanned no commits of a repository that has some")
+        except subprocess.TimeoutExpired:
+            raise _git_failure(
+                root, f"reading it with git took longer than the {self._timeout}s timeout"
+            ) from None
+        except OSError as exc:
+            raise _git_failure(root, f"git could not be run ({type(exc).__name__})") from None
+        if proc.returncode != 0:
+            raise _git_failure(
+                root,
+                f"'git log' could not read all of its history (exit code {proc.returncode})",
+                stderr=proc.stderr,
+            )
 
     @staticmethod
     def _git_dir(root: Path) -> str:
@@ -940,6 +985,7 @@ class GitleaksPlugin:
         }
         kept: list[Finding] = []
         outside = excluded = duplicate = 0
+        self._verify_history_walk(context.root)
         for finding in self._run_gitleaks(binary, context.root, history=True):
             path = finding.file_path
             if prefix:

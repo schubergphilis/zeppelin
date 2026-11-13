@@ -470,7 +470,7 @@ The system SHALL prefer "min_confidence" over "confidence" when both are present
 
 The system SHALL accept an "extra_args" option (list[str], default []) for additional CLI arguments. It is a trusted-layer-only option like "binary"; `ZEPPELIN_GITLEAKS_EXTRA_ARGS` overrides it.
 
-The system SHALL accept a "timeout" option (int, default 300, minimum 1): the seconds each gitleaks run may take.
+The system SHALL accept a "timeout" option (int, default 300, from 1 to 604800): the seconds each gitleaks run may take. Any other value SHALL raise `PluginInitError` from configure().
 
 The system SHALL accept a "suppress_placeholder_values" option (list[str]) that replaces the default blocklist when set.
 
@@ -812,7 +812,7 @@ gitleaks always applies `<source>/.gitleaksignore`. The system SHALL raise `Plug
 
 ### Requirement: history-git-failures
 
-Only a root with no `.git` in it or any parent (decided without running git), or a repository without commits, SHALL have no history: a warning or info line and the working-tree findings. Any git failure (git missing, git refusing the repository, a broken gitdir) and a gitleaks history walk that logs a git error or scans no commits SHALL raise `PluginExecutionError` naming what failed, never echoing gitleaks' log.
+Only a root with no `.git` in it or any parent (decided without running git), or a repository without commits, SHALL have no history: a warning or info line and the working-tree findings. Any git failure (git missing or refusing the repository, a broken gitdir) SHALL raise `PluginExecutionError` naming what failed. Before the history run the system SHALL run gitleaks' own walk (`git log -p -U0` with its log options) and raise if it fails. gitleaks' log SHALL NOT be read.
 
 #### Scenario: scan root outside a git repository
 
@@ -832,11 +832,23 @@ Only a root with no `.git` in it or any parent (decided without running git), or
 - WHEN scan() is called
 - THEN `PluginExecutionError` is raised
 
-#### Scenario: gitleaks' own git walk fails
+#### Scenario: damaged object store
 
-- GIVEN the preflight succeeds but gitleaks logs an error under `[git]` and exits 0 with an empty report
-- WHEN scan() is called
+- GIVEN a commit or blob object of the history is missing or corrupt, the packfile is missing or corrupt, or a partial clone's remote is gone, so gitleaks exits 0 with an empty report
+- WHEN scan() is called, with or without `--log-level fatal` in `extra_args`
 - THEN `PluginExecutionError` is raised, not an empty result
+
+#### Scenario: history without text changes
+
+- GIVEN a repository whose commits are empty, add only a binary file or an empty file, or touch only a path gitleaks' configuration allow-lists (gitleaks logs "0 commits scanned")
+- WHEN scan() is called
+- THEN it completes and returns the working-tree findings
+
+#### Scenario: log options narrow the walk
+
+- GIVEN `extra_args` sets `--log-opts`
+- WHEN the walk is checked
+- THEN it uses those options in place of the defaults, as gitleaks does
 
 ### Requirement: history-not-judged-by-working-tree
 

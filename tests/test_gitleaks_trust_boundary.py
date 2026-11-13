@@ -275,6 +275,35 @@ class TestExtraArgsFromTheEnvironment:
         assert len(configs) == 2
         assert configs[-1] == "/etc/acme/gitleaks.toml"
 
+    def test_history_walk_check_walks_what_gitleaks_walks(self, monkeypatch, tmp_path):
+        """The git walk verified before the history run uses the environment's
+        --log-opts and the same GIT_DIR as gitleaks."""
+        monkeypatch.setenv("ZEPPELIN_GITLEAKS_EXTRA_ARGS", "--log-opts='--all --since=2001-01-01'")
+        calls: list[tuple[list[str], dict | None]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((list(cmd), kwargs.get("env")))
+            result = MagicMock(returncode=0, stdout="", stderr="")
+            if "detect" in cmd:
+                Path(cmd[cmd.index("--report-path") + 1]).write_text("[]")
+            return result
+
+        git_dir = str(tmp_path / ".git")
+        plugin = GitleaksPlugin()
+        plugin.configure({"extra_args": ["--log-opts=--first-parent"]})
+        with (
+            patch("zeppelin.plugins.gitleaks.shutil.which", return_value="/usr/bin/gitleaks"),
+            patch("subprocess.run", side_effect=fake_run),
+            patch.object(GitleaksPlugin, "_git_top_level", return_value=str(tmp_path)),
+            patch.object(GitleaksPlugin, "_git_dir", return_value=git_dir),
+        ):
+            plugin.scan(ScanContext(root=tmp_path, scan_history=True))
+        walk = [(cmd, env) for cmd, env in calls if cmd[0] == "git" and "log" in cmd]
+        history = [(cmd, env) for cmd, env in calls if "detect" in cmd and "--no-git" not in cmd]
+        assert len(walk) == 1 and len(history) == 1
+        assert walk[0][0][-2:] == ["--all", "--since=2001-01-01"]
+        assert walk[0][1]["GIT_DIR"] == history[0][1]["GIT_DIR"] == git_dir
+
     def test_unsplittable_value_fails_loud(self, monkeypatch, tmp_path):
         monkeypatch.setenv("ZEPPELIN_GITLEAKS_EXTRA_ARGS", "--config 'unterminated")
         with (
