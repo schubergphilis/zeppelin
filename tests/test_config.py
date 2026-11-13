@@ -3,8 +3,11 @@
 Spec: openspec/specs/shared-config/spec.md
 """
 
+import dataclasses
+import re
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -20,6 +23,7 @@ from zeppelin.config import (
     TuiConfig,
     ZeppelinConfig,
     ZeppelinConfigError,
+    _apply_toml,
     _merge_plugin_configs,
     find_project_root,
     load_config,
@@ -27,6 +31,7 @@ from zeppelin.config import (
     org_scan_scope_risk,
     resolve_scan_root,
 )
+from zeppelin.plugins.base import discover_plugins, registry
 
 # ---------------------------------------------------------------------------
 # Requirement: built-in-defaults
@@ -233,10 +238,10 @@ class TestPluginConfigDispatch:
     def test_plugin_specific_subtable_dispatched(self, tmp_path):
         """Scenario: plugin-specific subtable is dispatched."""
         (tmp_path / ".zeppelin.toml").write_text(
-            '[plugins.gitleaks]\nextra_rules = "custom.toml"\n'
+            '[plugins.gitleaks]\nbinary = "/opt/acme/bin/gitleaks"\n'
         )
         cfg = load_config(tmp_path)
-        assert cfg.plugin_config("gitleaks") == {"extra_rules": "custom.toml"}
+        assert cfg.plugin_config("gitleaks") == {"binary": "/opt/acme/bin/gitleaks"}
 
     def test_enabled_list_and_plugin_config_coexist(self, tmp_path):
         """Scenario: enabled list and plugin config coexist."""
@@ -245,12 +250,12 @@ class TestPluginConfigDispatch:
 enabled = ["regex_pii"]
 
 [plugins.regex_pii]
-extra_patterns = ["custom.toml"]
+enabled_detectors = ["bsn", "iban"]
 """
         (tmp_path / ".zeppelin.toml").write_text(toml)
         cfg = load_config(tmp_path)
         assert cfg.plugins_enabled == ["regex_pii"]
-        assert cfg.plugin_config("regex_pii") == {"extra_patterns": ["custom.toml"]}
+        assert cfg.plugin_config("regex_pii") == {"enabled_detectors": ["bsn", "iban"]}
 
     def test_multiple_plugin_configs(self, tmp_path):
         """Multiple plugin subtables all dispatched correctly."""
@@ -633,7 +638,7 @@ cache = "read-only"
 enabled = ["regex_pii"]
 
 [plugins.regex_pii]
-extra_patterns = ["custom.toml"]
+enabled_detectors = ["bsn", "iban"]
 
 [thresholds]
 high = 0.85
@@ -652,7 +657,7 @@ ini_boost_secret = 0.20
         assert cfg.use_default_excludes is False
         assert cfg.cache == "read-only"
         assert cfg.plugins_enabled == ["regex_pii"]
-        assert cfg.plugin_config("regex_pii") == {"extra_patterns": ["custom.toml"]}
+        assert cfg.plugin_config("regex_pii") == {"enabled_detectors": ["bsn", "iban"]}
         assert cfg.thresholds.high == 0.85
         assert cfg.thresholds.medium == 0.65
         assert cfg.thresholds.low == 0.4
@@ -773,26 +778,32 @@ class TestOrgConfigMerge:
         repo_dir = tmp_path / "repo"
         repo_dir.mkdir()
         (org_dir / ".zeppelin.toml").write_text(
-            '[plugins.gitleaks]\nextra_rules = "org.toml"\nseverity = "high"\n'
+            '[plugins.gitleaks]\nbinary = "/opt/acme/bin/gitleaks"\nmin_confidence = 0.2\n'
         )
-        (repo_dir / ".zeppelin.toml").write_text('[plugins.gitleaks]\nextra_rules = "repo.toml"\n')
+        (repo_dir / ".zeppelin.toml").write_text('[plugins.gitleaks]\nbinary = "gitleaks"\n')
         cfg = load_config(repo_dir, org_config_dir=org_dir)
         assert cfg.plugin_config("gitleaks") == {
-            "extra_rules": "repo.toml",
-            "severity": "high",
+            "binary": "gitleaks",
+            "min_confidence": 0.2,
         }
 
     def test_plugin_config_nested_dict_replaced(self, tmp_path):
-        """Nested dicts within a plugin config are replaced, not merged."""
+        """Nested dicts within a plugin config are replaced, not merged.
+
+        No shipped plugin declares a table-valued option, so this uses an
+        unregistered plugin name, whose options are not schema-checked.
+        """
         org_dir = tmp_path / "org"
         org_dir.mkdir()
         repo_dir = tmp_path / "repo"
         repo_dir.mkdir()
-        (org_dir / ".zeppelin.toml").write_text("[plugins.regex_pii.options]\nfoo = 1\nbar = 2\n")
-        (repo_dir / ".zeppelin.toml").write_text("[plugins.regex_pii.options]\nfoo = 9\n")
+        (org_dir / ".zeppelin.toml").write_text(
+            "[plugins.acme_plugin.options]\nfoo = 1\nbar = 2\n"
+        )
+        (repo_dir / ".zeppelin.toml").write_text("[plugins.acme_plugin.options]\nfoo = 9\n")
         cfg = load_config(repo_dir, org_config_dir=org_dir)
         # Nested 'options' dict is replaced entirely (not recursively merged)
-        assert cfg.plugin_config("regex_pii") == {"options": {"foo": 9}}
+        assert cfg.plugin_config("acme_plugin") == {"options": {"foo": 9}}
 
     def test_plugin_config_org_only(self, tmp_path):
         """Org plugin config applies when repo has none."""
@@ -800,9 +811,9 @@ class TestOrgConfigMerge:
         org_dir.mkdir()
         repo_dir = tmp_path / "repo"
         repo_dir.mkdir()
-        (org_dir / ".zeppelin.toml").write_text('[plugins.gitleaks]\nseverity = "high"\n')
+        (org_dir / ".zeppelin.toml").write_text("[plugins.gitleaks]\nmin_confidence = 0.2\n")
         cfg = load_config(repo_dir, org_config_dir=org_dir)
-        assert cfg.plugin_config("gitleaks") == {"severity": "high"}
+        assert cfg.plugin_config("gitleaks") == {"min_confidence": 0.2}
 
     def test_no_org_config_dir_is_no_op(self, tmp_path):
         """Scenario: no --org-config flag is identical to two-layer merge."""
@@ -1705,7 +1716,7 @@ class TestOrgScanScopeRisk:
 
     def test_no_org_config_dir_carries_no_risk(self, tmp_path):
         (tmp_path / ".zeppelin.toml").write_text(
-            '[plugins]\nenabled = ["regex_pii"]\nexclude_paths = ["vendor/"]\n'
+            'exclude_paths = ["vendor/"]\n[plugins]\nenabled = ["regex_pii"]\n'
         )
         assert org_scan_scope_risk(tmp_path, None, load_config(tmp_path), ()) == OrgScanScopeRisk()
 
@@ -2530,3 +2541,230 @@ class TestResolveScanRootArguments:
         a = _touch(root / "src" / "a.py")
 
         assert resolve_scan_root([a, a]) == root
+
+
+# ---------------------------------------------------------------------------
+# Requirements: config-value-types, plugin-option-validation
+# ---------------------------------------------------------------------------
+
+
+def _load_layer(tmp_path: Path, layer: str, toml: str) -> ZeppelinConfig:
+    """Load *toml* as the repo layer, or as the org layer under an empty repo."""
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    if layer == "repo":
+        (repo / ".zeppelin.toml").write_text(toml)
+        return load_config(repo)
+    org = tmp_path / "org"
+    org.mkdir(exist_ok=True)
+    (org / ".zeppelin.toml").write_text(toml)
+    return load_config(repo, org_config_dir=org)
+
+
+def _assert_rejected(tmp_path: Path, layer: str, toml: str, *fragments: str) -> str:
+    with pytest.raises(ZeppelinConfigError) as exc_info:
+        _load_layer(tmp_path, layer, toml)
+    message = str(exc_info.value)
+    assert str(tmp_path / layer / ".zeppelin.toml") in message
+    for fragment in fragments:
+        assert fragment in message
+    return message
+
+
+_LAYERS = pytest.mark.parametrize("layer", ["repo", "org"])
+
+
+class TestConfigValueTypes:
+    """Spec: config-value-types"""
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        ("toml", "key"),
+        [
+            # A string is iterated one character at a time: "*" alone excludes
+            # every top-level file, which turned a RED repository GREEN.
+            ('exclude_paths = "vendor/**"\n', "exclude_paths"),
+            ('exclude_paths = ["vendor/**", 1]\n', "exclude_paths"),
+            # Iterated per character, every plugin name is unknown: GREEN.
+            ('[plugins]\nenabled = "secrets_regex"\n', "enabled"),
+            ("[plugins]\nenabled = [true]\n", "enabled"),
+            ('scan_history = "false"\n', "scan_history"),
+            ("scan_history = 0\n", "scan_history"),
+            ('use_default_excludes = "false"\n', "use_default_excludes"),
+            ("use_default_excludes = 1\n", "use_default_excludes"),
+            ('cache = ["auto"]\n', "cache"),
+            ('false_positive_hints = ["acme", 1]\n', "false_positive_hints"),
+            ('plugins = ["secrets_regex"]\n', "[plugins]"),
+            ('[plugins]\nsecrets_regex = "off"\n', "[plugins.secrets_regex]"),
+            ("thresholds = 0.9\n", "[thresholds]"),
+            ('[thresholds]\nhigh = "0.9"\n', "high"),
+            ("[thresholds]\nlow = true\n", "low"),
+            ('context_adjustment = "off"\n', "[context_adjustment]"),
+            ('[tui]\nhide_low_trust = "yes"\n', "hide_low_trust"),
+            ("tui = true\n", "[tui]"),
+        ],
+    )
+    def test_wrong_type_raises_with_key_and_file(self, tmp_path, layer, toml, key):
+        _assert_rejected(tmp_path, layer, toml, key)
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        "field_name", [f.name for f in dataclasses.fields(ContextAdjustmentConfig)]
+    )
+    def test_every_context_adjustment_key_is_type_checked(self, tmp_path, layer, field_name):
+        default = getattr(ContextAdjustmentConfig(), field_name)
+        # The string spelling of the default: what a hand-edited file gets wrong.
+        wrong = '"false"' if isinstance(default, bool) else f'"{default}"'
+        _assert_rejected(
+            tmp_path, layer, f"[context_adjustment]\n{field_name} = {wrong}\n", field_name
+        )
+
+    def test_context_adjustment_bool_is_not_a_number(self, tmp_path):
+        _assert_rejected(tmp_path, "repo", "[context_adjustment]\nboost_cap = true\n", "boost_cap")
+
+    def test_integer_accepted_where_a_number_is_required(self, tmp_path):
+        cfg = _load_layer(
+            tmp_path,
+            "repo",
+            "[context_adjustment]\nboost_cap = 1\n[thresholds]\nhigh = 1\n",
+        )
+        assert cfg.context_adjustment.boost_cap == 1.0
+        assert cfg.thresholds.high == 1.0
+
+    def test_valid_values_still_load(self, tmp_path):
+        cfg = _load_layer(
+            tmp_path,
+            "org",
+            'exclude_paths = ["vendor/**"]\nscan_history = false\nuse_default_excludes = false\n'
+            '[plugins]\nenabled = ["secrets_regex"]\n'
+            "[context_adjustment]\ntest_context_enabled = false\n",
+        )
+        assert cfg.exclude_paths == ["vendor/**"]
+        assert cfg.scan_history is False
+        assert cfg.use_default_excludes is False
+        assert cfg.plugins_enabled == ["secrets_regex"]
+        assert cfg.context_adjustment.test_context_enabled is False
+
+    def test_unknown_keys_outside_strict_tables_are_ignored(self, tmp_path):
+        cfg = _load_layer(
+            tmp_path,
+            "repo",
+            "future_option = 1\n[thresholds]\nunused = 1\n[context_adjustment]\nunused = 1\n",
+        )
+        assert cfg.thresholds == ThresholdConfig()
+        assert cfg.context_adjustment == ContextAdjustmentConfig()
+
+    def test_org_error_names_the_org_file_not_the_repo_file(self, tmp_path):
+        message = _assert_rejected(tmp_path, "org", 'scan_history = "false"\n', "scan_history")
+        assert str(tmp_path / "repo" / ".zeppelin.toml") not in message
+
+
+class TestPluginOptionValidation:
+    """Spec: plugin-option-validation"""
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        ("toml", "fragments"),
+        [
+            # bool
+            (
+                '[plugins.infrastructure]\nflag_common_defaults = "false"\n',
+                ["flag_common_defaults"],
+            ),
+            ("[plugins.infrastructure]\nflag_well_known_dns = 0\n", ["flag_well_known_dns"]),
+            # int: no float, no bool, no string, declared minimum
+            ("[plugins.credential_files]\nmax_file_size = 1.5\n", ["max_file_size"]),
+            ("[plugins.regex_pii]\nmax_file_size = true\n", ["max_file_size"]),
+            ('[plugins.secrets_regex]\nmax_file_size = "1000"\n', ["max_file_size"]),
+            ("[plugins.infrastructure]\nmax_file_size = -1\n", ["max_file_size", ">= 0"]),
+            ("[plugins.structured_pii]\npii_dataset_threshold = 0\n", ["pii_dataset_threshold"]),
+            # float: declared range, NaN, no bool, no string
+            ("[plugins.presidio_pii]\nmin_score = 1.5\n", ["min_score", "<= 1.0"]),
+            ("[plugins.structured_pii]\nname_confidence = -0.1\n", ["name_confidence"]),
+            ("[plugins.gitleaks]\nmin_confidence = nan\n", ["min_confidence"]),
+            ("[plugins.presidio_pii]\nmin_score = true\n", ["min_score"]),
+            ('[plugins.presidio_pii]\nmin_score = "0.3"\n', ["min_score"]),
+            # str
+            ("[plugins.gitleaks]\nbinary = 1\n", ["binary"]),
+            # list[str]
+            (
+                '[plugins.infrastructure]\ninternal_domains = "corp.example.com"\n',
+                ["internal_domains"],
+            ),
+            ("[plugins.gitleaks]\nextra_args = [1]\n", ["extra_args"]),
+            ('[plugins.presidio_pii]\ntechnical_terms = "cloud"\n', ["technical_terms"]),
+            # detectors: a list of declared detector names
+            ('[plugins.regex_pii]\nenabled_detectors = "bsn"\n', ["enabled_detectors"]),
+            ('[plugins.regex_pii]\nenabled_detectors = ["bsn", "ssnn"]\n', ["ssnn"]),
+            ('[plugins.secrets_regex]\nenabled_detectors = ["jwt", "JWT"]\n', ["JWT"]),
+            # unknown key, legacy alias type-checked as its target
+            ("[plugins.gitleaks]\nconfidance = 0.5\n", ["confidance", "[plugins.gitleaks]"]),
+            ('[plugins.gitleaks]\nconfidence = "high"\n', ["confidence"]),
+        ],
+    )
+    def test_invalid_option_raises_with_key_and_file(self, tmp_path, layer, toml, fragments):
+        _assert_rejected(tmp_path, layer, toml, *fragments)
+
+    def test_string_false_does_not_reach_the_plugin(self, tmp_path):
+        """ "false" is truthy: before validation it switched the option on."""
+        _assert_rejected(
+            tmp_path,
+            "repo",
+            '[plugins.infrastructure]\nflag_common_defaults = "false"\n',
+            "expected bool, got str",
+        )
+
+    @_LAYERS
+    def test_valid_options_load_unchanged(self, tmp_path, layer):
+        cfg = _load_layer(
+            tmp_path,
+            layer,
+            "[plugins.infrastructure]\nflag_common_defaults = true\nmax_file_size = 0\n"
+            'internal_domains = ["corp.example.com"]\n'
+            'enabled_detectors = ["private-ip"]\n'
+            "[plugins.presidio_pii]\nmin_score = 1\n"
+            "[plugins.gitleaks]\nconfidence = 0.5\n",
+        )
+        assert cfg.plugin_config("infrastructure") == {
+            "flag_common_defaults": True,
+            "max_file_size": 0,
+            "internal_domains": ["corp.example.com"],
+            "enabled_detectors": ["private-ip"],
+        }
+        # Not coerced: the cache key hashes the options as written.
+        assert type(cfg.plugin_config("presidio_pii")["min_score"]) is int
+        assert cfg.plugin_config("gitleaks") == {"confidence": 0.5}
+
+    def test_unregistered_plugin_options_are_kept_as_written(self, tmp_path):
+        cfg = _load_layer(tmp_path, "repo", '[plugins.acme_plugin]\nkey = "value"\n')
+        assert cfg.plugin_config("acme_plugin") == {"key": "value"}
+
+    def test_every_shipped_default_passes_its_own_schema(self, tmp_path):
+        """Each declared default, written back as configuration, must load."""
+        discover_plugins()
+        checked = 0
+        for name in registry.available:
+            options = {
+                o.key: o.default for o in registry.get_schema(name) if o.default is not None
+            }
+            _apply_toml(ZeppelinConfig(), {"plugins": {name: options}}, source_path=tmp_path)
+            checked += len(options)
+        assert checked > 0
+
+    def test_documented_configs_load(self):
+        """Shipped example configs and every TOML block in the docs stay valid."""
+        root = Path(__file__).resolve().parent.parent
+        sources = [
+            root / ".zeppelin.toml",
+            root / "docs" / "examples" / "central-config" / "org.zeppelin.toml",
+        ]
+        texts = [(str(path), path.read_text(encoding="utf-8")) for path in sources]
+        for md in [root / "README.md", *sorted((root / "docs").rglob("*.md"))]:
+            blocks = re.findall(r"```toml\n(.*?)```", md.read_text(encoding="utf-8"), re.S)
+            texts.extend((f"{md.name} block {i}", block) for i, block in enumerate(blocks))
+        assert len(texts) > 10
+        for label, text in texts:
+            try:
+                _apply_toml(ZeppelinConfig(), tomllib.loads(text), source_path=Path(label))
+            except ZeppelinConfigError as e:
+                pytest.fail(f"{label}: {e}")
