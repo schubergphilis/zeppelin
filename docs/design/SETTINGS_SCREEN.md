@@ -1,6 +1,6 @@
 # Settings Screen Design
 
-**Status: Implemented** — All phases (A, B, C) are complete. See `src/zeppelin/tui/settings.py` for the implementation.
+**Status: Implemented** — All phases (A, B, C) are complete. See `src/zeppelin/tui/settings.py` for the screen and `save_repo_config` in `src/zeppelin/config.py` for writing `.zeppelin.toml`.
 
 ## Problem
 
@@ -302,15 +302,18 @@ When a user changes a value back to its default, it reverts to the dimmed style 
 ### 3.2 String fields
 
 **Widget**: inline text, press Enter to edit.
-**Interaction**: pressing Enter on a string field opens an inline input (replaces the static display with an `Input` widget, pre-populated with the current value). Press Enter to confirm, Escape to cancel. Validation: for `choices`-constrained fields, reject values not in the choices list and show an error.
+**Interaction**: pressing Enter on a string field opens an inline input (replaces the static display with an `Input` widget, pre-populated with the current value). Press Enter to confirm, Escape to cancel. Confirming an empty input resets the field to its default (the placeholder says `empty = default (...)`); an empty string is never stored. Validation: for `choices`-constrained fields, reject values not in the choices list and show an error.
 
 ### 3.3 Integer and float fields
 
 **Widget**: same as string -- inline text input.
 **Interaction**: press Enter to edit. Input is validated on confirm:
-- Must parse as int (for `"int"`) or float (for `"float"`).
+- Empty: resets the field to its default, which then shows dimmed with "(default)". The input's placeholder says `empty = default (...)` once it is cleared. This applies to the thresholds too. An empty input never stores `None`, which TOML cannot represent and the loader would reject.
+- Otherwise it must parse as int (for `"int"`) or float (for `"float"`).
 - Must be within `[min, max]` if bounds are set.
 - On invalid input, show a red error message below the field and keep the input open.
+
+"Default" is the built-in default, as everywhere in this screen. Under an org layer that sets the option, the save therefore writes the built-in default explicitly (section 4.5); to return to the org value, type it.
 
 ### 3.4 `list[str]` fields
 
@@ -323,6 +326,8 @@ When a user changes a value back to its default, it reverts to the dimmed style 
 - Enter to confirm the list, Escape to cancel.
 
 This keeps simple cases simple (a short list of placeholder values) while handling long lists (internal domains for a large org).
+
+`presidio_pii.technical_terms` uses a three-section editor: shipped defaults and org additions (read-only, collapsed) and "Your additions", the repository's own entries. "Your additions" shows `ZeppelinConfig.repo_list_entries`, which `load_config` fills from the repository file, so a term the repository lists that the org also lists appears there (and under the org section). The editor changes only those entries: the in-memory list that scans use stays the shipped and org terms plus the repository's, exactly as a restart would load it, and the save writes the repository's entries.
 
 ### 3.5 `detectors` fields
 
@@ -360,6 +365,8 @@ Do NOT attempt to preserve comments or formatting from the existing file. Ration
 
 Use `tomli-w` for writing. It produces clean, readable TOML. Add it as a dependency in the `[tui]` extras group (alongside Textual).
 
+The save is `save_repo_config(project_root, config, plugin_schemas, *, org_config_dir, original)` in `src/zeppelin/config.py`. It does not depend on Textual. The screen checks the thresholds, calls it, and shows the notification from the `RepoConfigSave` it returns; `ZeppelinConfigError` (file unreadable, org file invalid) is shown as "Not saved: ...", any other error as "Failed to save: ...".
+
 Writing strategy:
 
 1. Read the current `.zeppelin.toml` (if it exists) with `tomllib`. If it cannot be read or parsed (for example it was hand-edited into invalid TOML or non-UTF-8 content while the screen was open), show an error and write nothing — never treat it as empty and overwrite it.
@@ -368,7 +375,7 @@ Writing strategy:
 
 The document follows the order of the existing file at every table level: top-level keys, tables, plugin tables and the keys inside them keep their place, and new ones follow. An unchanged `plugins.enabled` list is written as the file has it. A file already in the `tomli-w` layout therefore survives a save with no changes byte for byte, whatever its order.
 
-This means a round-trip through the TOML parser. Comments, blank lines and inline layout in the original file are lost. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
+This means a round-trip through the TOML parser. Comments, blank lines and inline layout in the original file are lost. What is kept: every key the save does not manage, the order of existing keys and tables, and every untouched repository value. TOML puts top-level keys before tables, so a new top-level key lands before the first table. This is acceptable: Zeppelin already stores allow-list config in a separate file (`.zeppelin-allow`), so `.zeppelin.toml` is typically short and machine-managed.
 
 ### 4.4 File creation
 
@@ -399,7 +406,7 @@ Saving is idempotent: reloading with the same org layer gives the same effective
 "Inherited" is what this session loaded. Without `--org-config` that is only the built-in defaults, so a value set back to the default removes the key even if the org configuration used in CI sets something else. The rule stays (it keeps later org changes flowing), and the save says what it did. The "Saved to .zeppelin.toml" notification gets one extra line per kind:
 
 - **Removed keys**: `Removed from .zeppelin.toml: thresholds.low. They now use the inherited value.` Without an org layer it adds: `This session loaded no org configuration, so here that is the built-in default; an org configuration used elsewhere (for example in CI) may set a different value.` With one: `..., from the org configuration loaded in this session or the built-in defaults.` This covers every overriding key the screen manages: global scalars, thresholds, context-adjustment fields, `plugins.enabled`, plugin options. The screen never states an org value it did not load.
-- **Entries not written**: `Not added to .zeppelin.toml, already inherited and still applied: exclude_paths: org-vendor/**`, for an entry the user added to an additive list that an inherited layer already provides (it counts as added when the list holds it more often than at load or last save; for the technical-terms editor, which returns the repository's entries only, any inherited entry in an edited list).
+- **Entries not written**: `Not added to .zeppelin.toml, already inherited and still applied: exclude_paths: org-vendor/**`, for an entry the user added to an additive list that an inherited layer already provides (it counts as added when the list holds it more often than at load or last save; for `presidio_pii.technical_terms` the repository's own entries are compared).
 - **Inherited entries the user deleted** and **shorthand hints**: the warnings from section 4.5.
 
 All lines share one notification because Textual stacks toasts and scrolls to the newest: on an 80x24 terminal, separate toasts pushed the first ones out of view. The notification is a warning when it reports a removed key or a deleted entry that still applies, stays 15 seconds instead of 5 when it has details, and is shown without markup so entries such as `[a]` appear literally. A save that removes and drops nothing shows only "Saved to .zeppelin.toml".
