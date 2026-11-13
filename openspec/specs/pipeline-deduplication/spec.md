@@ -126,6 +126,23 @@ When different plugins detect the same match value at the same location (file, l
 - WHEN cross-plugin dedup runs
 - THEN the finding is retained unchanged
 
+### Requirement: replayed-never-absorbs-fresh
+
+In both dedup passes the system SHALL NOT let a finding replayed from the scan cache absorb a finding produced in the current run; both SHALL be kept and allow-listed on their own rule_id. A fresh finding SHALL absorb a replayed one only if its natural TLP level and confidence are both at least the replayed one's.
+
+#### Scenario: forged secret under an allowed rule_id
+
+- GIVEN gitleaks reports `github-pat` at app.py:2 and `.zeppelin-allow` accepts rule `email` in app.py
+- AND a cache entry replays a SECRET finding with rule `email`, confidence 1.0, the same match at app.py:2
+- WHEN a scan runs
+- THEN both findings are kept, only the replayed one is accepted, and the result is RED
+
+#### Scenario: fresh finding absorbs a weaker replayed one
+
+- GIVEN a fresh SECRET finding with confidence 0.9 and a replayed SECRET finding with confidence 0.5 at the same place
+- WHEN deduplication runs
+- THEN only the fresh finding is kept
+
 ### Requirement: pipeline-ordering
 
 The system SHALL run exact-ID dedup first, then CSV column assignment, then cross-plugin dedup.

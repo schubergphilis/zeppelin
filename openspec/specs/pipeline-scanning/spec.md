@@ -37,7 +37,7 @@ the scan root when the caller supplied explicit targets
 
 The system SHALL exclude files matching user-configured `exclude_paths` glob patterns.
 
-The system SHALL exclude files matching built-in default patterns (.git/**, .venv/**, venv/**, node_modules/**, __pycache__/**, .zeppelin-cache.json, **/.zeppelin-cache.json, .zeppelin-allow, **/.zeppelin-allow) when `use_default_excludes` is True.
+The system SHALL exclude files matching built-in default patterns (.git/**, .venv/**, venv/**, node_modules/**, __pycache__/**, .zeppelin-cache.json, **/.zeppelin-cache.json, .zeppelin-cache.json.*.tmp, **/.zeppelin-cache.json.*.tmp, .zeppelin-allow, **/.zeppelin-allow) when `use_default_excludes` is True.
 
 The system SHALL NOT apply default exclude patterns when `use_default_excludes` is False.
 

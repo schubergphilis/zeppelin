@@ -296,6 +296,8 @@ The system SHALL skip individual invalid entries (see `cache-entry-validation`) 
 
 The system SHALL not raise exceptions on save failure (log a warning instead).
 
+No content of the cache file SHALL crash a scan: a file that cannot be parsed (including nesting that exhausts the recursion limit, or one too large for memory) is discarded whole, and an entry whose validation fails for any reason is discarded alone.
+
 The cache is persisted as a JSON file with a version field for forward compatibility. The file is written to the repository root, as described in `cache-file-safety`.
 
 #### Scenario: roundtrip persistence
@@ -321,6 +323,12 @@ The cache is persisted as a JSON file with a version field for forward compatibi
 - GIVEN a cache file with `"version": 99`, or a version 1 cache file
 - WHEN load is called
 - THEN an empty cache is returned, and the next `auto` scan writes a version 2 file
+
+#### Scenario: deeply nested cache does not crash the scan
+
+- GIVEN a cache file holding `[` repeated 200000 times, or a finding whose metadata is nested that deep
+- WHEN a scan runs
+- THEN the cache is discarded, every file is rescanned, and the scan exits with its TLP code
 
 #### Scenario: one corrupt entry does not discard others
 
@@ -389,7 +397,7 @@ The cache file SHALL always be valid UTF-8 and SHALL key a file whose name is no
 
 ### Requirement: cache-file-safety
 
-The system SHALL read and write the cache file only relative to a descriptor of its directory opened without following a symlink, and SHALL neither read nor write a cache path that is not a regular file. A write SHALL create a new mode-0600 temporary file in the same directory and rename it over the cache path, so a link at that path is replaced and never written through.
+The system SHALL read and write the cache file only relative to a descriptor of its directory opened without following a symlink, and SHALL neither read nor write a cache path that is not a regular file. A write SHALL create a new mode-0600 temporary file in the same directory and rename it over the cache path, so a link at that path is replaced and never written through. Each write SHALL remove leftover regular files matching `.zeppelin-cache.json.<16 hex>.tmp` in that directory.
 
 #### Scenario: symlinked cache is not written through
 
@@ -414,6 +422,12 @@ The system SHALL read and write the cache file only relative to a descriptor of 
 - GIVEN a cache path whose directory is a symlink
 - WHEN the cache is saved
 - THEN nothing is written to the symlink's target directory
+
+#### Scenario: leftover temporary file is removed
+
+- GIVEN a regular file `.zeppelin-cache.json.<16 hex>.tmp` left by a killed scan, and a symlink with the same pattern
+- WHEN a scan writes the cache
+- THEN the regular file is removed, the symlink and its target are untouched, and neither was scanned
 
 #### Scenario: cache file is private
 
