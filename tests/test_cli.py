@@ -146,6 +146,93 @@ class TestExitCodes:
         assert fatal_result.exit_code != amber_result.exit_code
 
 
+class TestConfigErrorExitCode:
+    """SPEC cli-interface/scan-exit-codes: configuration error exits 255.
+
+    Exit 1 would read as AMBER to a CI gate that tolerates AMBER, although
+    nothing was scanned. The scanner is mocked to GREEN, so a configuration
+    that wrongly loaded would exit 0.
+    """
+
+    _BAD_CONFIGS = pytest.mark.parametrize(
+        "toml",
+        [
+            '[tui]\nhide_low_trust = "yes"\n',
+            'exclude_paths = "vendor/**"\n',
+            '[plugins.infrastructure]\nflag_common_defaults = "false"\n',
+            "this is not toml\n",
+        ],
+        ids=["tui-type", "top-level-type", "plugin-option", "invalid-toml"],
+    )
+
+    @staticmethod
+    def _invoke(runner, tmp_path, command: str, layer: str, toml: str):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        args = [command, str(repo)]
+        if layer == "repo":
+            (repo / ".zeppelin.toml").write_text(toml)
+        else:
+            org = tmp_path / "org"
+            org.mkdir()
+            (org / ".zeppelin.toml").write_text(toml)
+            args += ["--org-config", str(org)]
+        if command == "baseline":
+            args += ["--reason", "Initial baseline"]
+
+        fake_app_module = MagicMock()
+        with (
+            patch("zeppelin.cli.Scanner", _mock_scanner(_result(TLPLevel.GREEN))),
+            patch.dict(
+                "sys.modules",
+                {
+                    "zeppelin.tui": MagicMock(app=fake_app_module),
+                    "zeppelin.tui.app": fake_app_module,
+                },
+            ),
+        ):
+            result = runner.invoke(main, args)
+        return result, fake_app_module
+
+    @_BAD_CONFIGS
+    @pytest.mark.parametrize("layer", ["repo", "org"])
+    @pytest.mark.parametrize("command", ["scan", "baseline", "clean", "interactive", "ui"])
+    def test_config_error_exits_255(self, runner, tmp_path, command, layer, toml):
+        result, fake_app_module = self._invoke(runner, tmp_path, command, layer, toml)
+
+        assert result.exit_code == 255, result.output
+        assert "Configuration error:" in result.output
+        assert ".zeppelin.toml" in result.output
+        assert "Traceback" not in result.output
+        fake_app_module.ZeppelinApp.assert_not_called()
+
+    def test_valid_config_is_not_an_error(self, runner, tmp_path):
+        result, _ = self._invoke(runner, tmp_path, "scan", "org", "scan_history = false\n")
+        assert result.exit_code == 0, result.output
+
+    def test_string_exclude_paths_is_not_a_false_green(self, runner, tmp_path):
+        """Real scan: `exclude_paths = "vendor/**"` used to exclude every top-level file."""
+        (tmp_path / "settings.py").write_text("aws_key=AKIAQWERTY1234567890\n")
+        args = ["scan", str(tmp_path), "--non-interactive", "--no-cache"]
+        args += ["--format", "json"]
+        enabled = '[plugins]\nenabled = ["secrets_regex"]\n'
+        (tmp_path / ".zeppelin.toml").write_text(enabled)
+        assert runner.invoke(main, args).exit_code == 2
+
+        (tmp_path / ".zeppelin.toml").write_text('exclude_paths = "vendor/**"\n' + enabled)
+        result = runner.invoke(main, args)
+        assert result.exit_code == 255, result.output
+        assert "exclude_paths" in result.output
+
+    def test_string_plugin_list_is_not_a_false_green(self, runner, tmp_path):
+        """Real scan: `enabled = "secrets_regex"` used to enable no plugin at all."""
+        (tmp_path / "settings.py").write_text("aws_key=AKIAQWERTY1234567890\n")
+        (tmp_path / ".zeppelin.toml").write_text('[plugins]\nenabled = "secrets_regex"\n')
+        result = runner.invoke(main, ["scan", str(tmp_path), "--non-interactive", "--no-cache"])
+        assert result.exit_code == 255, result.output
+        assert "enabled" in result.output
+
+
 class TestJsonOutput:
     """SPEC cli-interface/output-formats (JSON)"""
 

@@ -1039,10 +1039,10 @@ final: exclude_paths = ["**/pnpm-lock.yaml", "test/fixtures/**"]  (org + repo co
 final: plugins_enabled = ["regex_pii", "gitleaks"]  (repo replaces entirely)
 ```
 
-**Example** — plugin config one-level merge — org sets `[plugins.gitleaks] extra_rules = "org.toml"` and `severity = "high"`, repo sets `[plugins.gitleaks] extra_rules = "repo.toml"`:
+**Example** — plugin config one-level merge — org sets `[plugins.gitleaks] binary = "/opt/acme/bin/gitleaks"` and `min_confidence = 0.2`, repo sets `[plugins.gitleaks] binary = "gitleaks"`:
 
 ```
-final: gitleaks config = {extra_rules: "repo.toml", severity: "high"}
+final: gitleaks config = {binary: "gitleaks", min_confidence: 0.2}
 ```
 
 **Example** — additive merge for presidio_pii — shipped defaults include `"cloud"`, org adds `["customercodename"]`, repo adds `["mytool"]`, repo excludes `["cloud"]`:
@@ -1055,6 +1055,10 @@ final technical_terms = (shipped ∪ {"customercodename"} ∪ {"mytool"}) − {"
 
 - If `--org-config` points to a directory that does not contain `.zeppelin.toml`, the org layer is silently skipped.
 - If the org `.zeppelin.toml` contains invalid TOML, a configuration error is raised with the file path.
+- Every layer (org and repo) is validated as it is loaded, before it is merged. Each recognised key must have its documented type: `exclude_paths`, `[plugins] enabled` and `false_positive_hints` are lists of strings, `scan_history`, `use_default_excludes` and the `[context_adjustment]` `*_enabled` keys are booleans, the `[thresholds]` and the other `[context_adjustment]` keys are numbers, `cache` is one of its three strings, and `[plugins]`, `[plugins.<name>]`, `[thresholds]`, `[context_adjustment]` and `[tui]` are tables. Values are never coerced: `"false"` is not a boolean and `"vendor/**"` is not a list (iterating it would yield one pattern per character).
+- `[plugins.<name>]` options are checked against the plugin's `config_schema()`: the declared type (`int` rejects floats and booleans, `float` accepts integers), `min` / `max`, `choices` for `str`, and for `detectors` that every name is one of the plugin's detectors. A key the schema does not declare is an error, like an unknown `[tui]` key. A plugin that is not registered (unknown name, or its module failed to import) or declares no schema is not checked. The gitleaks plugin's legacy `confidence` key is accepted as an alias of `min_confidence`.
+- Unknown top-level keys and unknown keys in `[thresholds]` and `[context_adjustment]` are ignored.
+- Each error is a `ZeppelinConfigError` naming the key and the file. The CLI reports it as `Configuration error: ...` on stderr and exits **255** — like a fatal plugin error, nothing was scanned, so no TLP exit code is emitted.
 
 #### Saving from the TUI settings screen
 
@@ -1074,8 +1078,8 @@ Command-line flags are never saved. The interactive commands pass `--enable-plug
 | Setting | Scope | Example |
 |---------|-------|---------|
 | **Confidence thresholds** | Global | `[thresholds] high = 0.9` |
-| **Enabled plugins** | Per project | `plugins = ["regex_pii", "gitleaks", "infrastructure"]` |
-| **Plugin-specific settings** | Per plugin | `[plugins.gitleaks] extra_rules = "custom.toml"` |
+| **Enabled plugins** | Per project | `[plugins] enabled = ["regex_pii", "gitleaks", "infrastructure"]` |
+| **Plugin-specific settings** | Per plugin | `[plugins.gitleaks] min_confidence = 0.2` |
 | **TLP classification rules** | Per project | Override which categories trigger RED vs AMBER |
 | **Excluded paths** | Per project / per run | `exclude_paths = ["test/fixtures/**"]` in `.zeppelin.toml`; `--exclude "build/**"` on the CLI (repeatable, additive) |
 | **Custom rules** | Per project | Custom regex patterns with category/severity mappings |
@@ -1098,7 +1102,7 @@ medium = 0.65
 
 # Plugin-specific configuration
 [plugins.gitleaks]
-extra_rules = ".zeppelin-gitleaks.toml"
+min_confidence = 0.2
 # Suppress findings whose matched value is a known placeholder (case-insensitive,
 # surrounding quotes/whitespace stripped). Replaces the built-in defaults.
 # Set to [] to disable placeholder suppression entirely.

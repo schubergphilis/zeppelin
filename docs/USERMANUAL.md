@@ -231,7 +231,7 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data. Human review required. |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected. Do not expose to AI tooling until resolved. |
 
-The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result.
+The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned.
 
 ### Confidence and trust levels
 
@@ -1540,9 +1540,9 @@ This matters because allow-entry `path` values are relative to the scan root. In
 | Code | Meaning |
 |------|---------|
 | 0 | Completed — including when nothing was removed, `--dry-run`, and when stale removal was skipped. |
-| 1 | A configuration error, or a `.zeppelin-allow` file could not be rewritten. |
+| 1 | A `.zeppelin-allow` file could not be rewritten. |
 | 2 | A usage error — conflicting cache flags, or `PATH` does not exist or is not a directory. |
-| 255 | A configured plugin aborted the scan (`FatalPluginError`) — the same signal `scan` and `baseline` use for "a detector never ran." |
+| 255 | A configuration error (the org or repo `.zeppelin.toml` is invalid), or a configured plugin aborted the scan (`FatalPluginError`) — the same signal `scan` and `baseline` use for "no scan result was produced." |
 
 `clean` does not use the TLP-based exit codes (0/1/2 for GREEN/AMBER/RED) that `scan` uses — it reports allow-file maintenance, not repository classification. A repository with active RED findings and a freshly tidied allow file still exits 0.
 
@@ -1672,6 +1672,28 @@ hide_low_trust = true              # focus on TLP-driving findings only
 
 The `[tui]` section participates in the standard layered merge: an org-level `.zeppelin.toml` can set a default, and individual repos can override it field-by-field. Unknown keys or incorrect types raise a configuration error identifying the file and the offending key.
 
+### Validation
+
+Every `.zeppelin.toml` — the repository's and the one in an `--org-config` directory — is checked when it is loaded. A value of the wrong type is an error, never converted: `scan_history = "false"` is a string, not a boolean, and `exclude_paths = "vendor/**"` is a string, not a list (read as a list it would become one exclude pattern per character). The error names the file and the key, and every command exits **255** without scanning:
+
+```
+Configuration error: Invalid value for exclude_paths in /repo/.zeppelin.toml: expected a list of strings, got str
+```
+
+| Key | Must be |
+|-----|---------|
+| `exclude_paths`, `false_positive_hints`, `[plugins] enabled` | a list of strings |
+| `scan_history`, `use_default_excludes` | `true` or `false` |
+| `cache` | `"auto"`, `"read-only"` or `"off"` |
+| `[thresholds]` keys, `[context_adjustment]` keys other than `*_enabled` | a number |
+| `[context_adjustment]` `structured_lowering_enabled`, `test_context_enabled`, `file_type_adjustment_enabled` | `true` or `false` |
+| `[plugins]`, `[plugins.<name>]`, `[thresholds]`, `[context_adjustment]`, `[tui]` | a table |
+| `[tui]` keys | see above; unknown keys are an error |
+
+Plugin options under `[plugins.<name>]` are checked against the options the plugin declares (the ones listed in [§7](#7-plugins) and on the TUI settings screen): the type, the allowed range (for example `min_score` between 0.0 and 1.0, `max_file_size` not negative) and, for `enabled_detectors`, that every name is one of the plugin's detectors. An option the plugin does not declare is an error, so a misspelt key such as `flag_common_default` is reported instead of silently doing nothing. Integers are accepted where a number is expected; `max_file_size` and the other integer options do not accept `1.5` or `true`. The gitleaks plugin still accepts its old `confidence` key as another name for `min_confidence`. Options for a plugin name Zeppelin does not know (or whose module could not be loaded) are not checked.
+
+Unknown top-level keys and unknown keys under `[thresholds]` and `[context_adjustment]` are ignored.
+
 ### Configuration hierarchy
 
 ```
@@ -1701,9 +1723,11 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | Scan aborted: a configured plugin could not start or complete (fatal plugin error). No TLP classification was produced |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
+
+> **Migration note:** a configuration error (invalid TOML, or a value rejected by [validation](#validation)) exits 255 in every command — `scan`, `baseline`, `clean`, `interactive` and `ui`. It used to exit 1, which `scan` also uses for AMBER. Scripts that treated exit 1 as "findings to review" no longer pass a run that scanned nothing.
 
 > **Migration note:** the `baseline` command shares the 255 behaviour — a fatal plugin error during baseline generation also exits 255 (previously 1). `baseline` does not emit TLP codes, so 255 is its only non-zero scan-failure exit. Scripts that matched `baseline` exiting 1 on a plugin failure should now match 255.
 
@@ -1820,12 +1844,13 @@ Upload findings to GitHub's Security tab:
 ```bash
 zeppelin scan . --non-interactive
 EXIT=$?
-if [ $EXIT -eq 2 ]; then
-  echo "Scan returned RED — aborting pipeline"
-  exit 1
+if [ $EXIT -eq 0 ] || [ $EXIT -eq 1 ]; then
+  # GREEN (0) or AMBER (1) — continue
+  exit 0
 fi
-# AMBER (1) or GREEN (0) — continue
-exit 0
+# RED (2), or no result at all (255: invalid configuration, aborted scan)
+echo "Scan returned exit $EXIT — aborting pipeline"
+exit 1
 ```
 
 ### GitLab CI
