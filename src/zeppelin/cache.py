@@ -12,21 +12,64 @@ Cache modes:
     off        Ignore cache entirely — full scan every time.
     refresh    Load cache but serve no hits — rescan everything and write the
                rebuilt cache back. Recovery path for poisoned/stale entries.
+
+The cache file is untrusted input: whoever can write it (anyone who can commit
+it) can make a cached plugin report any file as clean. Loading therefore only
+guarantees that a cache cannot crash the scan, attribute findings to another
+file or plugin, or carry values the scanner itself would never produce; it
+cannot prove that an entry's findings are what the plugin would find.
+
+What is stored is reduced to what replay needs: the raw match (finding ids,
+allow-list matching and TUI unmasking depend on it), the printed projection of
+the description and metadata, and no ``context``. The file is still as
+sensitive as the secrets it lists, so it is written with mode 0600, atomically,
+and never through a symlink.
 """
 
 import hashlib
 import json
 import logging
+import math
+import os
+import secrets
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from zeppelin.models import Category, Finding, Severity
+from zeppelin.redaction import public_description, public_metadata
 
 logger = logging.getLogger(__name__)
 
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 CACHE_FILENAME = ".zeppelin-cache.json"
+
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+_DIR_FD = os.open in os.supports_dir_fd and os.rename in os.supports_dir_fd
+
+_FINDING_KEYS = frozenset(
+    {
+        "rule_id",
+        "category",
+        "severity",
+        "confidence",
+        "file_path",
+        "line_number",
+        "commit",
+        "match",
+        "description",
+        "plugin",
+        "metadata",
+    }
+)
+_ENTRY_KEYS = frozenset({"file_hash", "plugin_version", "config_hash", "findings"})
 
 
 @dataclass(slots=True)
@@ -113,13 +156,23 @@ class ScanCache:
 
     @staticmethod
     def load(cache_path: Path) -> "ScanCache":
-        """Load a cache from JSON. Returns an empty cache on any error."""
+        """Load a cache from JSON. Returns an empty cache on any error.
+
+        An entry is loaded only if it passes ``_entry_from_dict``; a rejected
+        entry is dropped whole, so its file is rescanned rather than replayed
+        with some of its findings missing.
+        """
         cache = ScanCache()
-        if not cache_path.is_file():
+        try:
+            data = _read_regular_file(cache_path)
+        except OSError:
+            logger.warning("Could not read cache file %s — starting fresh", cache_path)
+            return cache
+        if data is None:
             return cache
         try:
-            raw = json.loads(cache_path.read_text(encoding="utf-8"))
-        except Exception:
+            raw = json.loads(data.decode("utf-8"))
+        except ValueError:
             logger.warning("Could not read cache file %s — starting fresh", cache_path)
             return cache
 
@@ -131,30 +184,23 @@ class ScanCache:
         if not isinstance(entries, dict):
             return cache
 
+        rejected = 0
         for file_path, plugins in entries.items():
             if not isinstance(plugins, dict):
+                rejected += 1
                 continue
             for plugin_name, entry_data in plugins.items():
-                if not isinstance(entry_data, dict):
+                entry = _entry_from_dict(file_path, plugin_name, entry_data)
+                if entry is None:
+                    rejected += 1
                     continue
-                try:
-                    findings = [_finding_from_dict(fd) for fd in entry_data.get("findings", [])]
-                    cache.store(
-                        file_path,
-                        plugin_name,
-                        entry_data["file_hash"],
-                        entry_data["plugin_version"],
-                        # Empty string for entries written before config_hash was introduced.
-                        # These will always be cache misses, forcing a rescan with proper hashing.
-                        entry_data.get("config_hash", ""),
-                        findings,
-                    )
-                except Exception:
-                    logger.debug(
-                        "Skipping corrupt cache entry %s/%s",
-                        file_path,
-                        plugin_name,
-                    )
+                cache._entries.setdefault(file_path, {})[plugin_name] = entry
+        if rejected:
+            logger.warning(
+                "Ignored %d invalid cache entries in %s; those files are rescanned",
+                rejected,
+                cache_path,
+            )
         return cache
 
     def save(self, cache_path: Path) -> None:
@@ -176,14 +222,100 @@ class ScanCache:
         # again. Inside a JSON string, json.dumps has already escaped every
         # backslash, so "backslashreplace" turns each surrogate into exactly
         # the JSON escape "\udcNN": the file stays valid UTF-8 and json.loads
-        # restores the original name. Every other character is written as
-        # before, so the cache of an ordinary repository is byte-identical.
+        # restores the original name.
         try:
-            cache_path.write_bytes(
-                json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace")
+            _write_private_file(
+                cache_path,
+                json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace"),
             )
         except Exception:
             logger.warning("Failed to write cache file %s", cache_path, exc_info=True)
+
+
+@contextmanager
+def _directory(path: Path) -> Iterator[int | None]:
+    """Yield a descriptor for ``path`` (None where ``dir_fd`` is unsupported).
+
+    Every later step names the cache file relative to this descriptor, so the
+    directory cannot be swapped for another one between the checks and the
+    write.
+    """
+    if not _DIR_FD:
+        yield None
+        return
+    fd = os.open(path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _name(directory: Path, name: str, dir_fd: int | None) -> str:
+    return name if dir_fd is not None else str(directory / name)
+
+
+def _read_regular_file(path: Path) -> bytes | None:
+    """Return the file's bytes, or None if it is absent or not a regular file."""
+    try:
+        with _directory(path.parent) as dir_fd:
+            name = _name(path.parent, path.name, dir_fd)
+            try:
+                st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            if not stat.S_ISREG(st.st_mode):
+                logger.warning("Ignoring cache file %s: not a regular file", path)
+                return None
+            fd = os.open(
+                name,
+                os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_CLOEXEC | _O_BINARY,
+                dir_fd=dir_fd,
+            )
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    logger.warning("Ignoring cache file %s: not a regular file", path)
+                    return None
+                return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def _write_private_file(path: Path, data: bytes) -> None:
+    """Replace ``path`` atomically with a new mode-0600 file holding ``data``.
+
+    The data goes to a fresh temporary file in the same directory, which is
+    then renamed over ``path``. A rename replaces the directory entry itself,
+    so a symlink or hard link at ``path`` is never written through. An
+    existing ``path`` that is not a regular file (a symlink, say) is left
+    alone and nothing is written.
+    """
+    with _directory(path.parent) as dir_fd:
+        target = _name(path.parent, path.name, dir_fd)
+        try:
+            st = os.stat(target, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(st.st_mode):
+                logger.warning("Not writing cache file %s: not a regular file", path)
+                return
+        tmp = _name(path.parent, f"{path.name}.{secrets.token_hex(8)}.tmp", dir_fd)
+        fd = os.open(
+            tmp,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC | _O_BINARY,
+            0o600,
+            dir_fd=dir_fd,
+        )
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp, dir_fd=dir_fd)
+            raise
 
 
 def compute_file_hash(root: Path, relative_path: Path) -> str | None:
@@ -205,6 +337,11 @@ def _finding_to_dict(finding: Finding) -> dict[str, Any]:
     Only serializes plugin-set fields. Fields populated by the core engine
     (allowed, allow_reason, trust_level) are NOT cached — they are
     recomputed on every scan run.
+
+    The raw match is kept: finding ids, allow-list matching and TUI unmasking
+    need it. The description and metadata are stored as every report prints
+    them (see ``zeppelin.redaction``), which is what replay needs, and
+    ``context`` is not stored: nothing reads it after the plugin returns.
     """
     return {
         "rule_id": finding.rule_id,
@@ -215,26 +352,89 @@ def _finding_to_dict(finding: Finding) -> dict[str, Any]:
         "line_number": finding.line_number,
         "commit": finding.commit,
         "match": finding.match,
-        "context": finding.context,
-        "description": finding.description,
+        "description": public_description(finding),
         "plugin": finding.plugin,
-        "metadata": finding.metadata,
+        "metadata": public_metadata(finding),
     }
 
 
-def _finding_from_dict(data: dict[str, Any]) -> Finding:
-    """Deserialize a Finding from a cached dict."""
-    return Finding(
+def _entry_from_dict(file_path: Any, plugin_name: Any, data: Any) -> CacheEntry | None:
+    """Return the entry if every field has a value the scanner could have written."""
+    if not isinstance(file_path, str) or not isinstance(plugin_name, str):
+        return None
+    if not isinstance(data, dict) or data.keys() != _ENTRY_KEYS:
+        return None
+    file_hash = data["file_hash"]
+    plugin_version = data["plugin_version"]
+    config_hash = data["config_hash"]
+    raw_findings = data["findings"]
+    if not (
+        isinstance(file_hash, str)
+        and isinstance(plugin_version, str)
+        and isinstance(config_hash, str)
+        and isinstance(raw_findings, list)
+    ):
+        return None
+    findings: list[Finding] = []
+    for raw in raw_findings:
+        finding = _finding_from_dict(raw, file_path, plugin_name)
+        if finding is None:
+            return None
+        findings.append(finding)
+    return CacheEntry(file_hash, plugin_version, config_hash, findings)
+
+
+def _finding_from_dict(data: Any, file_path: str, plugin_name: str) -> Finding | None:
+    """Deserialize a cached finding, or None if it is not one this entry can hold.
+
+    A finding must belong to the file and plugin its entry is keyed under, so a
+    cache cannot place findings on another file or claim another plugin's
+    published metadata keys. Its description and metadata must be exactly what
+    a report prints for it, so they cannot carry a value a plugin never
+    declared public, or a pipeline flag that is not a boolean.
+    """
+    if not isinstance(data, dict) or data.keys() != _FINDING_KEYS:
+        return None
+    confidence = data["confidence"]
+    line_number = data["line_number"]
+    try:
+        category = Category(data["category"])
+        severity = Severity(data["severity"])
+    except ValueError:
+        return None
+    if not (
+        isinstance(data["rule_id"], str)
+        and data["rule_id"]
+        and data["file_path"] == file_path
+        and data["plugin"] == plugin_name
+        and type(confidence) in (int, float)
+        and math.isfinite(confidence)
+        and 0.0 <= confidence <= 1.0
+        and (line_number is None or (type(line_number) is int and line_number >= 1))
+        and (data["commit"] is None or isinstance(data["commit"], str))
+        and isinstance(data["match"], str)
+        and isinstance(data["description"], str)
+        and isinstance(data["metadata"], dict)
+    ):
+        return None
+    finding = Finding(
         rule_id=data["rule_id"],
-        category=Category(data["category"]),
-        severity=Severity(data["severity"]),
-        confidence=data["confidence"],
-        file_path=data["file_path"],
-        line_number=data.get("line_number"),
-        commit=data.get("commit"),
-        match=data.get("match", ""),
-        context=data.get("context", ""),
-        description=data.get("description", ""),
-        plugin=data.get("plugin", ""),
-        metadata=data.get("metadata", {}),
+        category=category,
+        severity=severity,
+        confidence=float(confidence),
+        file_path=file_path,
+        line_number=line_number,
+        commit=data["commit"],
+        match=data["match"],
+        description=data["description"],
+        plugin=plugin_name,
+        metadata=data["metadata"],
     )
+    # The scanner only ever stores the printed projection, which is a fixed
+    # point of the projection; anything else was not written by the scanner.
+    if (
+        public_metadata(finding) != finding.metadata
+        or public_description(finding) != finding.description
+    ):
+        return None
+    return finding
