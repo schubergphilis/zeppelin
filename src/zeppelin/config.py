@@ -4,6 +4,7 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 .zeppelin.toml -> CLI overrides. Zero configuration is needed to get started.
 """
 
+import contextlib
 import copy
 import errno
 import logging
@@ -1437,6 +1438,16 @@ def _merge_into_existing(
     return doc
 
 
+def _overwrite(path: Path, data: bytes) -> None:
+    """Write *data* over the file at *path* in place, then cut it to that length."""
+    with open(path, "r+b", buffering=0) as f:
+        view = memoryview(data)
+        while view:
+            view = view[f.write(view) :]
+        f.truncate()
+        os.fsync(f.fileno())
+
+
 def _write_settings_file(path: Path, data: bytes) -> None:
     """Write the already-serialised *data* to the settings file at *path*.
 
@@ -1446,7 +1457,10 @@ def _write_settings_file(path: Path, data: bytes) -> None:
       ``PermissionError``, as an in-place write would be.
     - A file with more than one hard link is written in place, so every
       name sees the new content (replacing it would silently detach this
-      name from the others).
+      name from the others). The old bytes are kept in memory and written
+      back if the write fails part-way. That restore is best effort: it can
+      itself fail (for example on a full disk), and a reader can see the
+      partial content while it runs.
     - Otherwise the content goes to a temporary file next to the real file,
       which then replaces it atomically: readers see the old file or the
       complete new one, and a failure leaves the old file untouched. The
@@ -1458,9 +1472,13 @@ def _write_settings_file(path: Path, data: bytes) -> None:
         if not os.access(target, os.W_OK):
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
         if target.is_file() and os.stat(target).st_nlink > 1:
-            with open(target, "r+b") as f:
-                f.write(data)
-                f.truncate()
+            old = target.read_bytes()
+            try:
+                _overwrite(target, data)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    _overwrite(target, old)
+                raise
             return
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
@@ -1668,7 +1686,8 @@ def save_repo_config(
     Keys the save does not manage are carried over from the existing file.
     The whole document is serialised before the file is touched and then
     replaces it atomically (see ``_write_settings_file``), so a failure at any
-    point leaves the existing file as it was.
+    point leaves the existing file as it was; a hard-linked file is written in
+    place and restored best effort.
 
     Raises:
         ZeppelinConfigError: the existing repository file cannot be read or

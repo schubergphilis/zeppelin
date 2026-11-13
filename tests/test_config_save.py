@@ -303,3 +303,48 @@ class TestRepoTechnicalTerms:
 
         assert _read(repo) == {"plugins": {"presidio_pii": {"technical_terms": ["new"]}}}
         assert saved.added_inherited == ["presidio_pii.technical_terms: orgterm"]
+
+
+_RLIMIT_SAVE = """
+import os, resource, signal, sys
+from pathlib import Path
+from zeppelin.config import load_config, save_repo_config
+repo = Path(sys.argv[1])
+config = load_config(repo)
+config.thresholds.low = 0.25
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (20, 20))
+try:
+    save_repo_config(repo, config, {})
+except OSError as exc:
+    print(exc.errno)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_FSIZE behaviour is Linux-specific")
+def test_failed_in_place_write_of_a_hard_linked_file_restores_it(tmp_path):
+    """A hard-linked file is written in place; a write failing part-way restores the old bytes."""
+    import errno
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    old = (
+        b"# hand written\n[thresholds]\nlow = 0.3\n[tui]\nhide_low_trust = true\n"
+        + b"# pad\n" * 300
+    )
+    (repo / ".zeppelin.toml").write_bytes(old)
+    os.link(repo / ".zeppelin.toml", tmp_path / "other-name.toml")
+    src = Path(__file__).resolve().parent.parent / "src"
+
+    result = subprocess.run(
+        [sys.executable, "-c", _RLIMIT_SAVE, str(repo)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(src)},
+        check=False,
+    )
+
+    assert result.stdout.strip() == str(errno.EFBIG), result.stderr
+    assert (repo / ".zeppelin.toml").read_bytes() == old
+    assert (tmp_path / "other-name.toml").read_bytes() == old
+    assert [p.name for p in repo.iterdir()] == [".zeppelin.toml"]
