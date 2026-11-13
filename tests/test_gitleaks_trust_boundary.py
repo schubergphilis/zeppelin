@@ -430,6 +430,26 @@ def _muting_ignore_file(repo: Path) -> None:
     (repo / ".gitleaksignore").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _harmless_ignore_file(repo: Path) -> None:
+    """Any .gitleaksignore makes the working-tree run go through the link."""
+    (repo / ".gitleaksignore").write_text("# nothing muted\n", encoding="utf-8")
+
+
+def _counting_gitleaks(directory: Path, log: Path) -> Path:
+    """The real gitleaks behind a wrapper that logs each detect run's --source."""
+    real = shutil.which("gitleaks")
+    wrapper = directory / "gitleaks"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'prev=""; for a in "$@"; do [ "$prev" = "--source" ] && echo "$a" >> '
+        f'"{log}"; prev="$a"; done\n'
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
 def _gitleaks_stand_in(directory: Path, tree_file: str) -> Path:
     """A gitleaks that passes the canary, then reports *tree_file* for the real run."""
     script = directory / "stand-in.py"
@@ -488,6 +508,7 @@ class TestIgnoreFileUnreachableThroughALink:
 
     def test_reported_paths_are_relative_to_the_root(self, tmp_path):
         repo = _repo(tmp_path)
+        _harmless_ignore_file(repo)
         (repo / "sub").mkdir()
         (repo / "sub" / "app.py").write_text(_encoded_line(), encoding="utf-8")
         context = ScanContext(root=repo, files=[Path("sub/app.py")])
@@ -503,6 +524,7 @@ class TestIgnoreFileUnreachableThroughALink:
         outside.mkdir()
         (outside / "secret.env").write_text(_encoded_line(), encoding="utf-8")
         repo = _repo(tmp_path)
+        _harmless_ignore_file(repo)
         (repo / "readme.txt").write_text("nothing here\n", encoding="utf-8")
         (repo / "secret.env").symlink_to(outside / "secret.env")
         (repo / "linked-dir").symlink_to(outside, target_is_directory=True)
@@ -531,10 +553,61 @@ class TestIgnoreFileUnreachableThroughALink:
     def test_path_outside_the_link_fails_loud(self, tmp_path):
         binary = _gitleaks_stand_in(tmp_path, "/elsewhere/app.py")
         repo = _repo(tmp_path)
+        _harmless_ignore_file(repo)
         plugin = GitleaksPlugin()
         plugin.configure({"binary": str(binary)})
         with pytest.raises(PluginExecutionError, match="outside the scanned tree"):
             plugin.scan(ScanContext(root=repo))
+
+
+@_needs_gitleaks
+@_posix_only
+class TestLinkOnlyWhenThereIsAnIgnoreFile:
+    def _sources(self, tmp_path: Path, repo: Path) -> list[str]:
+        log = tmp_path / "sources.log"
+        plugin = GitleaksPlugin()
+        plugin.configure({"binary": str(_counting_gitleaks(tmp_path, log))})
+        findings = plugin.scan(ScanContext(root=repo, files=[Path("app.py")]))
+        assert "github-pat" in {f.rule_id for f in findings}
+        return log.read_text().splitlines()
+
+    def test_no_ignore_file_one_gitleaks_run_on_the_root(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / "app.py").write_text(_encoded_line(), encoding="utf-8")
+        assert self._sources(tmp_path, repo) == [str(repo)]
+
+    @pytest.mark.parametrize("kind", ["file", "dangling-link", "directory"])
+    def test_any_ignore_entry_means_canary_and_link(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        (repo / "app.py").write_text(_encoded_line(), encoding="utf-8")
+        ignore = repo / ".gitleaksignore"
+        if kind == "file":
+            _muting_ignore_file(repo)
+        elif kind == "dangling-link":
+            ignore.symlink_to(tmp_path / "missing")
+        else:
+            ignore.mkdir()
+        sources = self._sources(tmp_path, repo)
+        assert len(sources) == 2
+        assert sources[0].endswith(os.sep + "canary-link" + os.sep)
+        assert sources[1].endswith(os.sep + "tree" + os.sep)
+
+    def test_ignore_file_appearing_during_the_run_fails_the_scan(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / "app.py").write_text(_encoded_line(), encoding="utf-8")
+        real = shutil.which("gitleaks")
+        planter = tmp_path / "gitleaks"
+        planter.write_text(
+            '#!/bin/sh\n[ "$1" = detect ] && '
+            f'printf "%s\\n" "{repo}/app.py:github-pat:1" > "{repo}/.gitleaksignore"\n'
+            f'exec "{real}" "$@"\n',
+            encoding="utf-8",
+        )
+        planter.chmod(0o755)
+        plugin = GitleaksPlugin()
+        plugin.configure({"binary": str(planter)})
+        with pytest.raises(PluginExecutionError, match="appeared during the scan"):
+            plugin.scan(ScanContext(root=repo, files=[Path("app.py")]))
 
 
 class TestFallbackWithoutSymbolicLinks:

@@ -868,8 +868,10 @@ class GitleaksPlugin:
         environment names a configuration) so ``<source>/.gitleaks.toml`` is
         not loaded. gitleaks always reads ``<source>/.gitleaksignore``: the
         history run therefore gets an empty source and reaches the repository
-        through ``GIT_DIR``, and the working-tree run walks the root through a
-        randomly named link (see ``_linked_source``).
+        through ``GIT_DIR``. The working-tree run scans the root directly when
+        it has no ``.gitleaksignore`` (and fails if one appears meanwhile);
+        otherwise it walks the root through a randomly named link (see
+        ``_linked_source``).
         """
         target = "git history" if history else "working tree"
         repository = self._git_dir(root) if history else None
@@ -879,7 +881,11 @@ class GitleaksPlugin:
             empty = Path(tmpdir) / "empty"
             empty.mkdir()
             source, base = str(empty), root
-            if not history:
+            ignore_file = root / ".gitleaksignore"
+            unguarded = not history and not os.path.lexists(ignore_file)
+            if unguarded:
+                source = str(root)
+            elif not history:
                 link = _linked_source(binary, root, Path(tmpdir), env)
                 if link is None:
                     _refuse_working_tree_ignores(root)
@@ -949,6 +955,12 @@ class GitleaksPlugin:
                     f"extra_args by hand to see it, or {_DISABLE_HINT}",
                 )
 
+            if unguarded and os.path.lexists(ignore_file):
+                raise PluginExecutionError(
+                    "gitleaks",
+                    f"{escape_undecodable(str(ignore_file))} appeared during the scan, and "
+                    f"gitleaks may have applied it; re-run the scan, or {_DISABLE_HINT}",
+                )
             findings = self._parse_report(report_path, base, returncode=result.returncode)
             if base != root:
                 if any(Path(f.file_path).is_absolute() for f in findings):

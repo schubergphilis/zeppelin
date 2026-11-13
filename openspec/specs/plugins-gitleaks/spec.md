@@ -748,8 +748,6 @@ A history finding SHALL keep gitleaks' commit SHA in `Finding.commit`, and its d
 
 The system SHALL accept as the gitleaks binary an absolute path, or a bare command name that it looks up only in the absolute entries of `PATH`, in order. It SHALL NOT search the current directory or relative or empty `PATH` entries, since they resolve against the working directory, usually the scanned repository. A relative path with a directory part SHALL raise `PluginInitError`.
 
-The same lookup SHALL find `git` for every git command Zeppelin runs (`gitutil`, the gitleaks plugin's preflight and history walk, diff mode), and gitleaks SHALL run with a `PATH` holding only the absolute entries, so the `git` it starts is not taken from the scanned repository either.
-
 #### Scenario: relative PATH entry is not searched
 
 - GIVEN the scanned repository commits an executable `tools/gitleaks`, `PATH` starts with `tools`, and Zeppelin runs in the repository
@@ -761,6 +759,10 @@ The same lookup SHALL find `git` for every git command Zeppelin runs (`gitutil`,
 - GIVEN `ZEPPELIN_GITLEAKS_BINARY` is `./tools/gitleaks`
 - WHEN scan() is called
 - THEN `PluginInitError` is raised and nothing is executed
+
+### Requirement: git-lookup
+
+The system SHALL find `git` as `binary-lookup` finds gitleaks, in the absolute `PATH` entries only, for every git command it runs (`gitutil`, so also diff mode, and the gitleaks plugin's preflight and history walk). It SHALL run gitleaks with a `PATH` holding only those entries, so the `git` gitleaks starts is not taken from the scanned repository either.
 
 #### Scenario: planted git
 
@@ -804,17 +806,25 @@ The system SHALL run gitleaks so that no suppression from the scanned repository
 
 ### Requirement: working-tree-ignore-file-unreachable
 
-gitleaks always applies `<source>/.gitleaksignore`, matching each line against the path it walked. The working-tree run SHALL pass as `--source` a symbolic link to the scan root, with a trailing separator, created in a private temporary directory, and SHALL rebase the reported paths from the link onto the root. A reported path not under the link SHALL fail the scan. No line in the repository can name that path, so no entry matches.
-
-Before using the link, the system SHALL run gitleaks once over a canary directory reached the same way and SHALL use the link only if gitleaks reports the canary's token under the link: a gitleaks that walked nothing through the link must not yield a clean scan.
-
-Where a link cannot be created or the canary fails, the system SHALL scan the root directly and SHALL raise `PluginInitError` before the run when the root's `.gitleaksignore` contains the scan root path (in either slash form) anywhere in its text. The message SHALL name the file and point to `.zeppelin-allow`.
+gitleaks always applies `<source>/.gitleaksignore`. When the scan root has a `.gitleaksignore` of any file type, the working-tree run SHALL use as `--source` a randomly named link to the root in a private temporary directory, with a trailing separator, and SHALL rebase reported paths and fingerprints onto the root; a path outside the link SHALL fail the scan. Otherwise it SHALL scan the root directly and SHALL fail if the file appears before the run ends.
 
 #### Scenario: entries naming the scan root
 
 - GIVEN `.gitleaksignore` holds `<root>/app.py:github-pat:1`, `app.py:github-pat:1` and `./app.py:github-pat:1`, `app.py` holds a token on line 1, and the root's name contains a form feed
 - WHEN scan() is called
-- THEN the token is reported, as `app.py`
+- THEN the token is reported, as `app.py`, with a fingerprint naming the root
+
+#### Scenario: no ignore file
+
+- GIVEN the scan root has no `.gitleaksignore`
+- WHEN scan() is called
+- THEN gitleaks runs once, on the root, with no canary run
+
+#### Scenario: ignore file appearing during the run
+
+- GIVEN the scan root has no `.gitleaksignore` when the run starts and has one when it ends
+- WHEN scan() is called
+- THEN `PluginExecutionError` says the file appeared during the scan
 
 #### Scenario: links inside the tree
 
@@ -822,11 +832,19 @@ Where a link cannot be created or the canary fails, the system SHALL scan the ro
 - WHEN scan() is called
 - THEN nothing is reported, as without the link
 
+### Requirement: working-tree-link-canary
+
+Before using the link, the system SHALL run gitleaks once over a canary directory holding a random token, reached through a link the same way, and SHALL use the link only if gitleaks reports the token under it: a gitleaks that walked nothing through a link must not yield a clean scan.
+
 #### Scenario: gitleaks that cannot walk the link
 
-- GIVEN a gitleaks that scans nothing through the link, and `.gitleaksignore` naming the root
+- GIVEN a gitleaks that scans nothing through a link, and `.gitleaksignore` naming the root
 - WHEN scan() is called
-- THEN a warning is logged and `PluginInitError` names `.gitleaksignore`
+- THEN a warning is logged and `working-tree-ignore-fallback` applies
+
+### Requirement: working-tree-ignore-fallback
+
+Where a link cannot be created or the canary fails, the system SHALL scan the root directly and SHALL raise `PluginInitError` before the run when the root's `.gitleaksignore` contains the scan root path (in either slash form) anywhere in its text. The message SHALL name the file and point to `.zeppelin-allow`.
 
 #### Scenario: fallback without links
 
