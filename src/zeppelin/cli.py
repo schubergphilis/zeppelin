@@ -61,6 +61,7 @@ from zeppelin.result_json import build_result_json, write_result_json
 from zeppelin.scanner import (
     FatalPluginError,
     Scanner,
+    SymlinkRefusedError,
     TargetOutsideRootError,
     build_exclude_patterns,
 )
@@ -182,6 +183,15 @@ def _refused_path(path: Path) -> bool:
         err=True,
     )
     return True
+
+
+def _exit_symlink_refused(e: SymlinkRefusedError) -> NoReturn:
+    """Exit 255 when the scanner refused the root or every target as a symlink.
+
+    Reached when a path became a symlink after the CLI's own check.
+    """
+    click.echo(f"Error: {e}", err=True)
+    raise SystemExit(255)
 
 
 def _exit_nothing_to_scan() -> NoReturn:
@@ -538,6 +548,8 @@ def scan(
             result = scanner.scan(scan_root, project_root=scan_root, targets=targets)
     except FatalPluginError as e:
         _exit_fatal_plugin_error(e)
+    except SymlinkRefusedError as e:
+        _exit_symlink_refused(e)
     except TargetOutsideRootError as e:
         # resolve_scan_root returns an ancestor-or-self of every target, so
         # this only fires when a path is replaced by a symlink out of the tree
@@ -1228,6 +1240,8 @@ def baseline(
         result = Scanner(config, cache_mode="off", org_config_dir=org_config).scan(path)
     except FatalPluginError as e:
         _exit_fatal_plugin_error(e)
+    except SymlinkRefusedError as e:
+        _exit_symlink_refused(e)
 
     min_conf = min_confidence if min_confidence is not None else config.thresholds.low
     candidates = [f for f in result.findings if not f.allowed and f.confidence >= min_conf]
@@ -1438,6 +1452,8 @@ def clean(
         result = scanner.scan(root)
     except FatalPluginError as e:
         _exit_fatal_plugin_error(e)
+    except SymlinkRefusedError as e:
+        _exit_symlink_refused(e)
 
     org_entries, org_parse_error = (
         load_org_entries(org_config) if org_config is not None else ((), None)

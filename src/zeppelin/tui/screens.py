@@ -27,7 +27,7 @@ from zeppelin.config import ZeppelinConfig
 from zeppelin.models import Finding, ScanResult, TLPLevel, TrustLevel, format_skipped_plugins
 from zeppelin.pathutil import escape_undecodable, printable_path
 from zeppelin.plugins.base import discover_plugins
-from zeppelin.scanner import FatalPluginError, Scanner, is_red
+from zeppelin.scanner import FatalPluginError, Scanner, SymlinkRefusedError, is_red
 from zeppelin.tui.allowlist_ops import InlineAllowEntry, OrgAllowEntry
 from zeppelin.tui.base import ZeppelinScreen
 
@@ -414,6 +414,8 @@ class ScanningScreen(ZeppelinScreen):
             # pop back to the main menu so other features (allow-list editor,
             # settings) remain reachable. Non-interactive `scan` still exits 1.
             self.app.call_from_thread(self._on_fatal_plugin_error, exc)
+        except SymlinkRefusedError as exc:
+            self.app.call_from_thread(self._on_symlink_refused, exc)
         except BaseException as exc:
             self.app._pending_crash = exc  # type: ignore[attr-defined]
             self.app.exit()
@@ -425,6 +427,10 @@ class ScanningScreen(ZeppelinScreen):
             severity="error",
             timeout=10,
         )
+        self.app.pop_screen()
+
+    def _on_symlink_refused(self, exc: SymlinkRefusedError) -> None:
+        self.app.notify(str(exc), title="Scan aborted", severity="error", timeout=10)
         self.app.pop_screen()
 
     def _on_scan_complete(self, result: ScanResult) -> None:
@@ -2810,6 +2816,8 @@ class _RescanThenManageScreen(ZeppelinScreen):
             raise
         except FatalPluginError as exc:
             self.app.call_from_thread(self._on_fatal_plugin_error, exc)
+        except SymlinkRefusedError as exc:
+            self.app.call_from_thread(self._on_symlink_refused, exc)
         except BaseException as exc:
             self.app._pending_crash = exc  # type: ignore[attr-defined]
             self.app.exit()
@@ -2821,6 +2829,10 @@ class _RescanThenManageScreen(ZeppelinScreen):
             severity="error",
             timeout=10,
         )
+        self.app.pop_screen()
+
+    def _on_symlink_refused(self, exc: SymlinkRefusedError) -> None:
+        self.app.notify(str(exc), title="Rescan aborted", severity="error", timeout=10)
         self.app.pop_screen()
 
     def _on_scan_complete(self, result: ScanResult) -> None:

@@ -105,6 +105,15 @@ class TargetOutsideRootError(ValueError):
     """
 
 
+class SymlinkRefusedError(ValueError):
+    """Raised when the scan root, or every named target, is a refused symlink.
+
+    A refused path is never scanned, so returning a result would report GREEN
+    for a scan that did not run. Raised before any side effect: no cache read
+    or write, no plugin load.
+    """
+
+
 class Scanner:
     """Main scanning pipeline."""
 
@@ -166,14 +175,15 @@ class Scanner:
                 outside ``root``. Raised before any side effect — no cache
                 read, no cache write, no plugin load — so a caller can report
                 it as a usage error with nothing left on disk.
+            SymlinkRefusedError: (a ``ValueError``) when ``root`` is a refused
+                symlink, or ``targets`` is non-empty and every entry is one.
+                Raised before any side effect, like ``TargetOutsideRootError``.
         """
         if _refused_named(root):
-            logger.warning(
-                "Not scanning %s: it is or is reached through a symbolic link, "
-                "and symbolic links are not followed",
-                printable_path(root),
+            raise SymlinkRefusedError(
+                f"not scanning {printable_path(root)}: it is or is reached through "
+                "a symbolic link, and symbolic links are not followed"
             )
-            return ScanResult(tlp_level=TLPLevel.GREEN, scanned_file_count=0)
         root = root.resolve()
 
         scan_start = time.perf_counter()
@@ -355,7 +365,8 @@ class Scanner:
 
         A target that is a symlink to a file, or is reached through a symlink
         inside a project, is not followed: it is left out with a warning,
-        wherever it points.
+        wherever it points. When every target is left out, it raises
+        :class:`SymlinkRefusedError` instead of scanning nothing.
         """
         resolved: list[Path] = []
         for target in targets:
@@ -374,6 +385,11 @@ class Scanner:
                     f"{printable_path(root)}"
                 )
             resolved.append(candidate)
+        if targets and not resolved:
+            raise SymlinkRefusedError(
+                "not scanning: every target is or is reached through a symbolic link, "
+                "and symbolic links are not followed"
+            )
         return resolved
 
     def _discover_files(self, root: Path, start: Path | None = None) -> list[Path]:

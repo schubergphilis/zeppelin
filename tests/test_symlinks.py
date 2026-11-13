@@ -24,7 +24,7 @@ from zeppelin.cache import CACHE_FILENAME, compute_file_hash
 from zeppelin.cli import main
 from zeppelin.config import ZeppelinConfig, symlink_on_named_path
 from zeppelin.models import Category, Finding, Severity, TLPLevel
-from zeppelin.scanner import Scanner
+from zeppelin.scanner import Scanner, SymlinkRefusedError
 
 # Assembled at run time so this file itself holds no scannable key.
 _KEY = "AKIA" + "Z7Q3XNPLM4KTRW2B"
@@ -219,13 +219,21 @@ class TestNamedTargets:
         link = repo / "notes.txt"
         link.symlink_to(outside / "creds.txt")
 
-        with caplog.at_level(logging.WARNING, logger="zeppelin.scanner"):
-            result = Scanner(ZeppelinConfig(plugins_enabled=["secrets_regex"])).scan(link)
+        with pytest.raises(SymlinkRefusedError, match=r"notes\.txt: it is or is reached through"):
+            Scanner(ZeppelinConfig(plugins_enabled=["secrets_regex"])).scan(link)
 
-        assert result.findings == []
-        assert result.scanned_file_count == 0
-        assert "notes.txt: it is or is reached through a symbolic link" in caplog.text
         assert not (outside / CACHE_FILENAME).exists(), "no cache written next to the target"
+        assert not (repo / CACHE_FILENAME).exists()
+
+    def test_every_target_refused_raises_instead_of_reporting_green(self, layout, scan_set):
+        repo, outside = layout
+        (repo / "notes.txt").symlink_to(outside / "creds.txt")
+        (repo / "alias.py").symlink_to("src/app.py")
+
+        with pytest.raises(SymlinkRefusedError, match="every target"):
+            _recorder().scan(repo, targets=[repo / "notes.txt", repo / "alias.py"])
+
+        assert scan_set == [], "no plugin ran"
 
     def test_symlink_in_a_target_list_is_not_followed(self, layout, scan_set, caplog):
         repo, _ = layout
@@ -420,13 +428,10 @@ class TestNamedFileBehindALink:
         (tmp_path / "b").symlink_to("a")
         assert symlink_on_named_path(tmp_path / "a" / "x.txt") is not None
 
-    def test_scanner_does_not_read_a_file_behind_a_linked_directory(self, marked, caplog):
+    def test_scanner_does_not_read_a_file_behind_a_linked_directory(self, marked):
         repo, _ = marked
-        with caplog.at_level(logging.WARNING, logger="zeppelin.scanner"):
-            result = _secrets().scan(repo / "linked" / "more.txt")
-        assert result.findings == []
-        assert result.scanned_file_count == 0
-        assert "symbolic link" in caplog.text
+        with pytest.raises(SymlinkRefusedError, match="symbolic link"):
+            _secrets().scan(repo / "linked" / "more.txt")
 
     def test_cli_refuses_a_file_behind_a_linked_directory(self, marked):
         repo, _ = marked
@@ -508,12 +513,10 @@ class TestNamedDirectoryLink:
         assert symlink_on_named_path(tmp_path / "checkout") is None
         assert symlink_on_named_path(tmp_path / "checkout" / "src") is None
 
-    def test_scanner_does_not_walk_a_project_directory_link(self, marked, caplog):
+    def test_scanner_does_not_walk_a_project_directory_link(self, marked):
         repo, _ = marked
-        with caplog.at_level(logging.WARNING, logger="zeppelin.scanner"):
-            result = _secrets().scan(repo / "linked")
-        assert result.findings == []
-        assert result.scanned_file_count == 0
+        with pytest.raises(SymlinkRefusedError):
+            Scanner(ZeppelinConfig(plugins_enabled=["secrets_regex"])).scan(repo / "linked")
         assert not (repo / "linked" / CACHE_FILENAME).exists()
 
     @pytest.mark.parametrize(
@@ -613,3 +616,47 @@ class TestCacheFileIsNotAProjectMarker:
         (ops / ".zeppelin.toml").write_text("")
         (ops / "checkout").symlink_to(repo, target_is_directory=True)
         assert symlink_on_named_path(ops / "checkout" / "src" / "app.py") == ops / "checkout"
+
+
+class TestTuiRescanOfARefusedRoot:
+    def test_root_swapped_for_a_project_link_shows_an_error_not_green(self, tmp_path):
+        pytest.importorskip("textual")
+        import asyncio
+        import shutil
+
+        from zeppelin.tui.app import ZeppelinApp
+
+        proj = tmp_path / "proj"
+        sub = proj / "sub"
+        sub.mkdir(parents=True)
+        (proj / ".zeppelin.toml").write_text("")
+        (sub / "a.txt").write_text("hello\n")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "k.txt").write_text(_SECRET_LINE)
+        app = ZeppelinApp(scan_path=sub, config=ZeppelinConfig(plugins_enabled=["secrets_regex"]))
+        seen: list[tuple[str | None, str]] = []
+        real_notify = app.notify
+
+        def notify(message, **kwargs):
+            seen.append((kwargs.get("severity"), message))
+            return real_notify(message, **kwargs)
+
+        app.notify = notify
+
+        async def run() -> None:
+            async with app.run_test() as pilot:
+                shutil.rmtree(sub)
+                sub.symlink_to(elsewhere, target_is_directory=True)
+                await pilot.press("1")
+                for _ in range(100):
+                    await pilot.pause(0.05)
+                    if seen or app.last_scan_result is not None:
+                        break
+
+        asyncio.run(run())
+
+        assert app.last_scan_result is None
+        assert seen and seen[0][0] == "error"
+        assert "symbolic link" in seen[0][1]
+

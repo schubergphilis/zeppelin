@@ -538,7 +538,10 @@ A supplied target that is neither a regular file nor a directory (a FIFO,
 socket, device file, or dangling symlink) SHALL NOT be scanned. A supplied
 target that is a symlink to a file, or is a symlink inside a project or reached
 through one (the rule of `symlink-path-arguments` in `cli-interface`), SHALL
-NOT be scanned and SHALL be reported as a warning.
+NOT be scanned and SHALL be reported as a warning. When targets were supplied
+and every one of them is refused this way, the scan SHALL raise
+`SymlinkRefusedError` instead of scanning nothing; when only some are refused,
+the others are scanned.
 
 **No exclude filtering for named files.** A file the caller named explicitly
 SHALL be scanned even when it matches a configured or default exclude pattern.
@@ -671,7 +674,7 @@ Each skipped link SHALL be logged at debug level (shown with `--verbose`) as `Sk
 
 #### Rule: single-file scan root
 
-A scan root reached only through symlinks outside every project SHALL be resolved and scanned as its real path. A scan root that is a symlink to a file, or is a symlink inside a project or reached through one (the rule of `symlink-path-arguments` in `cli-interface`), SHALL NOT be scanned: a warning names it, the result covers no files, and no cache file is read or written.
+A scan root reached only through symlinks outside every project SHALL be resolved and scanned as its real path. A scan root that is a symlink to a file, or is a symlink inside a project or reached through one (the rule of `symlink-path-arguments` in `cli-interface`), SHALL NOT be scanned: the scan SHALL raise `SymlinkRefusedError` (a `ValueError`) naming it, before any cache read or write or plugin load, and SHALL NOT return a result, because a GREEN result would claim a scan that never ran. The CLI reports it and exits 255; the terminal UI shows an error.
 
 #### Known tradeoff: links created during the scan
 
