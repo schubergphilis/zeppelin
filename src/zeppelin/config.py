@@ -5,8 +5,11 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 """
 
 import copy
+import errno
 import logging
 import os
+import secrets
+import shutil
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
@@ -1078,3 +1081,549 @@ def _check_plugin_option(
                         f"Invalid value for {label} in {source_path}: unknown "
                         f"detector(s) {', '.join(unknown)}; valid: {', '.join(option.choices)}"
                     )
+
+
+# ---------------------------------------------------------------------------
+# Saving the repository layer (``save_repo_config``)
+# ---------------------------------------------------------------------------
+#
+# The TUI settings screen edits the *merged* configuration (built-in defaults,
+# optional org layer, repository ``.zeppelin.toml``). Saving must write back
+# only what belongs to the repository layer, otherwise org values get pinned in
+# the repository file: later org changes stop reaching it, and additive lists
+# are contributed twice. The functions below decide that per merge kind,
+# against the *inherited* configuration (``load_inherited_config``: defaults
+# plus org, no repository layer) and the repository file as it is on disk.
+
+# Top-level keys and tables of ``.zeppelin.toml`` whose content a save manages.
+# Every other key in an existing file is carried over verbatim.
+_MANAGED_TOP_LEVEL_KEYS = ("exclude_paths", "scan_history", "use_default_excludes", "cache")
+_MANAGED_TABLES = ("thresholds", "context_adjustment", "plugins")
+_THRESHOLD_FIELDS = ("high", "medium", "low")
+
+# Top-level ``false_positive_hints`` is a shorthand the loader fans out into
+# these additive plugin fields (see ``_apply_toml``).
+_HINT_SHORTHAND_TARGETS = frozenset(
+    {("presidio_pii", "false_positive_hints"), ("structured_pii", "false_positive_hints")}
+)
+
+_MISSING: Any = object()
+
+
+def _table(value: Any) -> dict[str, Any]:
+    """*value* if it is a TOML table, else an empty dict."""
+    return value if isinstance(value, dict) else {}
+
+
+def _string_list(value: Any) -> list[Any]:
+    """*value* if it is a list, else an empty list."""
+    return value if isinstance(value, list) else []
+
+
+def _override_belongs_to_repo(current: Any, inherited: Any, file_value: Any = _MISSING) -> bool:
+    """Whether an overriding (non-additive) value must be written to the repo file.
+
+    *file_value* is what the repository file on disk says for the key
+    (``_MISSING`` when it does not set it).
+
+    - The file sets the key and the screen still has that value: the user did
+      not touch it, so it is kept, whatever it equals. An explicit repo value
+      can be the only thing holding an org value out (also when it equals the
+      built-in default), and dropping it would change the effective config.
+    - Otherwise the value is written only when it differs from what the
+      repository inherits. A value the user changed to equal the inherited one
+      removes the override, so later org changes reach the repository again.
+    """
+    if file_value is not _MISSING and current == file_value:
+        return True
+    return current != inherited
+
+
+def _repo_list_entries(
+    current: list[Any],
+    inherited: list[Any],
+    explicit: list[Any],
+    covered: frozenset[Any] | set[Any] = frozenset(),
+) -> list[Any]:
+    """The repository's own entries of an additive list.
+
+    Additive lists accumulate across layers, so the repository contributes the
+    current entries the inherited layers did not, plus any entry its file
+    already lists explicitly (an explicit repo entry that the org also lists
+    survives). *covered* entries are contributed by another repo key that is
+    preserved as-is (the top-level ``false_positive_hints`` shorthand) and are
+    not repeated. Order follows *current*.
+    """
+    inherited_set = set(inherited)
+    explicit_set = set(explicit)
+    out: list[Any] = []
+    for entry in current:
+        if entry in out:
+            continue
+        if entry in explicit_set or (entry not in inherited_set and entry not in covered):
+            out.append(entry)
+    return out
+
+
+def _detectors_all_value(opt: "ConfigOption", file_value: Any) -> Any:
+    """The screen's "all detectors" (``None``) as the file would spell it.
+
+    A file list that already enables every detector (for example one an
+    earlier save wrote to override an org restriction) means the same as
+    "all". Returning it lets the untouched-value rule keep the list; turning
+    it into ``None`` would drop it, and an org restriction would come back.
+    """
+    if isinstance(file_value, list) and set(opt.choices or []) <= set(file_value):
+        return file_value
+    return None
+
+
+def _config_to_toml_dict(
+    config: ZeppelinConfig,
+    plugin_schemas: dict[str, list["ConfigOption"]],
+    *,
+    inherited: ZeppelinConfig | None = None,
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the repository-layer values of *config* as a TOML-writable dict.
+
+    *inherited* is the configuration the repository inherits (built-in
+    defaults plus the org layer, see ``load_inherited_config``); ``None``
+    means built-in defaults only. *existing* is the repository
+    ``.zeppelin.toml`` as parsed from disk, used to recognise values the
+    repository set explicitly. Rules per merge kind:
+
+    - Overriding values (global scalars, thresholds, context adjustment,
+      ``plugins.enabled``, plugin options): see ``_override_belongs_to_repo``.
+    - Additive lists (``exclude_paths`` and the plugin fields in
+      ``_ADDITIVE_LIST_FIELDS``): see ``_repo_list_entries``.
+
+    Only keys this screen manages are returned; ``_merge_into_existing``
+    carries the rest of the existing file over.
+    """
+    from zeppelin.plugins.base import registry
+
+    builtin = ZeppelinConfig()
+    base = inherited if inherited is not None else builtin
+    existing = existing or {}
+    out: dict[str, Any] = {}
+
+    # --- top level ---
+    exclude = _repo_list_entries(
+        config.exclude_paths, base.exclude_paths, _string_list(existing.get("exclude_paths"))
+    )
+    if exclude:
+        out["exclude_paths"] = exclude
+    for name in ("scan_history", "use_default_excludes", "cache"):
+        current = getattr(config, name)
+        if _override_belongs_to_repo(current, getattr(base, name), existing.get(name, _MISSING)):
+            out[name] = current
+
+    # --- thresholds ---
+    existing_thr = _table(existing.get("thresholds"))
+    thr: dict[str, Any] = {}
+    for name in _THRESHOLD_FIELDS:
+        current = getattr(config.thresholds, name)
+        if _override_belongs_to_repo(
+            current, getattr(base.thresholds, name), existing_thr.get(name, _MISSING)
+        ):
+            thr[name] = current
+    if thr:
+        out["thresholds"] = thr
+
+    # --- context_adjustment (3 toggles edited here, numeric values hand-edited) ---
+    existing_ca = _table(existing.get("context_adjustment"))
+    ca: dict[str, Any] = {}
+    for f in fields(ContextAdjustmentConfig):
+        current = getattr(config.context_adjustment, f.name)
+        if _override_belongs_to_repo(
+            current,
+            getattr(base.context_adjustment, f.name),
+            existing_ca.get(f.name, _MISSING),
+        ):
+            ca[f.name] = current
+    if ca:
+        out["context_adjustment"] = ca
+
+    # --- plugins ---
+    existing_plugins = _table(existing.get("plugins"))
+    plugins_section: dict[str, Any] = {}
+
+    # ``None`` means "the default-enabled set"; compare as sets.
+    def _enabled_set(value: list[str] | None) -> set[str]:
+        return set(registry.default_names) if value is None else set(value)
+
+    current_enabled = _enabled_set(config.plugins_enabled)
+    file_enabled = existing_plugins.get("enabled", _MISSING)
+    if _override_belongs_to_repo(
+        current_enabled,
+        _enabled_set(base.plugins_enabled),
+        set(file_enabled) if isinstance(file_enabled, list) else file_enabled,
+    ):
+        # An unchanged set keeps the file's own spelling (order) of the list.
+        unchanged = isinstance(file_enabled, list) and set(file_enabled) == current_enabled
+        plugins_section["enabled"] = file_enabled if unchanged else sorted(current_enabled)
+
+    covered_hints = frozenset(_string_list(existing.get("false_positive_hints")))
+    for plugin_name in sorted(set(plugin_schemas) | set(config.plugin_configs)):
+        schema = {opt.key: opt for opt in plugin_schemas.get(plugin_name, [])}
+        pconf = config.plugin_configs.get(plugin_name, {})
+        bconf = base.plugin_configs.get(plugin_name, {})
+        rconf = _table(existing_plugins.get(plugin_name))
+        section: dict[str, Any] = {}
+        # Schema keys first (stable order), then hand-edited keys.
+        for key in [*schema, *(k for k in pconf if k not in schema)]:
+            default = schema[key].default if key in schema else _MISSING
+            current = pconf.get(key, default)
+            if current is _MISSING:
+                continue
+            inherited_value = bconf.get(key, default)
+            file_value = rconf.get(key, _MISSING)
+            if (plugin_name, key) in _ADDITIVE_LIST_FIELDS and isinstance(current, list):
+                covered = covered_hints if (plugin_name, key) in _HINT_SHORTHAND_TARGETS else set()
+                entries = _repo_list_entries(
+                    current,
+                    _string_list(inherited_value),
+                    _string_list(file_value),
+                    covered,
+                )
+                if entries:
+                    section[key] = entries
+                continue
+            opt = schema.get(key)
+            if current is None and opt is not None and opt.type == "detectors":
+                current = _detectors_all_value(opt, file_value)
+            if _override_belongs_to_repo(current, inherited_value, file_value):
+                if current is None and opt is not None and opt.type == "detectors":
+                    # ``None`` means "all detectors" and cannot be written to
+                    # TOML; it is written here only to override an inherited
+                    # restriction, so spell "all" out as the full choice list.
+                    current = list(opt.choices or [])
+                section[key] = current
+        if section:
+            plugins_section[plugin_name] = section
+
+    if plugins_section:
+        out["plugins"] = plugins_section
+
+    return out
+
+
+def _merge_into_existing(
+    existing: dict[str, Any],
+    managed: dict[str, Any],
+    plugin_schemas: dict[str, list["ConfigOption"]],
+) -> dict[str, Any]:
+    """Combine *managed* (from ``_config_to_toml_dict``) with the existing repo file.
+
+    Keys the screen does not manage (``[tui]``, the ``false_positive_hints``
+    shorthand, unknown keys) are kept verbatim, as are unknown keys inside
+    ``[thresholds]`` and ``[context_adjustment]``, non-table entries under
+    ``[plugins]``, and tables for plugins that have no schema and that
+    *managed* does not mention. Everything the screen manages is replaced by
+    *managed*: a managed key absent from it is removed from the file.
+    """
+    doc: dict[str, Any] = {
+        key: value
+        for key, value in existing.items()
+        if key not in _MANAGED_TOP_LEVEL_KEYS and key not in _MANAGED_TABLES
+    }
+    for key in _MANAGED_TOP_LEVEL_KEYS:
+        if key in managed:
+            doc[key] = managed[key]
+
+    known_fields = {
+        "thresholds": set(_THRESHOLD_FIELDS),
+        "context_adjustment": {f.name for f in fields(ContextAdjustmentConfig)},
+    }
+    for table, known in known_fields.items():
+        merged = {k: v for k, v in _table(existing.get(table)).items() if k not in known}
+        merged.update(managed.get(table, {}))
+        if merged:
+            doc[table] = merged
+
+    managed_plugins = managed.get("plugins", {})
+    plugins: dict[str, Any] = {}
+    for name, value in _table(existing.get("plugins")).items():
+        if name == "enabled" or name in managed_plugins:
+            continue
+        if not isinstance(value, dict) or name not in plugin_schemas:
+            plugins[name] = value
+    plugins.update(managed_plugins)
+    if plugins:
+        doc["plugins"] = plugins
+
+    return doc
+
+
+def _write_settings_file(path: Path, data: bytes) -> None:
+    """Write the already-serialised *data* to the settings file at *path*.
+
+    - A symlink is followed: the real file is updated and the link is kept,
+      so a ``.zeppelin.toml`` that points at a shared file keeps doing so.
+    - An existing file that is not writable is refused with
+      ``PermissionError``, as an in-place write would be.
+    - A file with more than one hard link is written in place, so every
+      name sees the new content (replacing it would silently detach this
+      name from the others).
+    - Otherwise the content goes to a temporary file next to the real file,
+      which then replaces it atomically: readers see the old file or the
+      complete new one, and a failure leaves the old file untouched. The
+      temporary file is created with ``open(..., "xb")`` (umask-derived
+      mode); an existing file's mode is copied over.
+    """
+    target = Path(os.path.realpath(path))
+    if target.exists():
+        if not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        if target.is_file() and os.stat(target).st_nlink > 1:
+            with open(target, "r+b") as f:
+                f.write(data)
+                f.truncate()
+            return
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if target.exists():
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _uncleared_inherited_entries(
+    config: ZeppelinConfig,
+    inherited: ZeppelinConfig,
+    existing: dict[str, Any],
+) -> tuple[list[str], list[str]]:
+    """Additive-list entries the user removed that a save does not remove.
+
+    Additive lists only ever grow across layers, so a deleted entry comes back
+    on the next load when another source still contributes it. Two sources,
+    reported separately because the fix differs:
+
+    - *inherited*: contributed by the org layer or the shipped defaults. The
+      repository file cannot remove these at all.
+    - *shorthand*: contributed only by this file's own top-level
+      ``false_positive_hints``, which the screen preserves as-is. Removing
+      them from that key in this file works.
+
+    Each entry is ``"<field>: <entry>"`` (shorthand entries name the plugin
+    field the user edited). ``presidio_pii.technical_terms`` is skipped: its
+    editor shows inherited entries read-only and keeps only the repository's
+    own entries in memory.
+    """
+    lost: list[str] = []
+    lost_shorthand: list[str] = []
+    for entry in inherited.exclude_paths:
+        if entry not in config.exclude_paths:
+            lost.append(f"exclude_paths: {entry}")
+    shorthand = _string_list(existing.get("false_positive_hints"))
+    for plugin_name, key in sorted(_ADDITIVE_LIST_FIELDS):
+        if (plugin_name, key) == ("presidio_pii", "technical_terms"):
+            continue
+        # A list editor that empties a list removes the key, so a missing key
+        # means "no entries" here.
+        current = config.plugin_configs.get(plugin_name, {}).get(key, [])
+        if not isinstance(current, list):
+            continue
+        sources = _string_list(inherited.plugin_configs.get(plugin_name, {}).get(key))
+        for entry in dict.fromkeys(sources):
+            if entry not in current:
+                lost.append(f"{plugin_name}.{key}: {entry}")
+        if (plugin_name, key) in _HINT_SHORTHAND_TARGETS:
+            for entry in dict.fromkeys(shorthand):
+                if entry not in current and entry not in sources:
+                    lost_shorthand.append(f"{plugin_name}.{key}: {entry}")
+    return lost, lost_shorthand
+
+
+def _has_org_layer(org_config_dir: Path | None) -> bool:
+    """Whether this session loaded an org layer (as ``load_inherited_config`` does)."""
+    return org_config_dir is not None and (org_config_dir / ".zeppelin.toml").is_file()
+
+
+def _order_like(doc: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    """*doc* with the key order of *existing*, at every table level.
+
+    Keys the existing file already has keep their place; new keys follow in
+    *doc*'s own order. A save therefore never reorders a hand-written file.
+    """
+    ordered: dict[str, Any] = {}
+    for key in [*(k for k in existing if k in doc), *(k for k in doc if k not in existing)]:
+        value = doc[key]
+        old = existing.get(key)
+        if isinstance(value, dict) and isinstance(old, dict):
+            value = _order_like(value, old)
+        ordered[key] = value
+    return ordered
+
+
+def _removed_repo_overrides(existing: dict[str, Any], doc: dict[str, Any]) -> list[str]:
+    """Overriding keys the repository file sets that the new content *doc* drops.
+
+    Each entry is the key's dotted path (``thresholds.low``,
+    ``plugins.infrastructure.flag_common_defaults``). Additive lists are not
+    listed: their entries are reported by the list-specific notifications.
+    """
+    removed: list[str] = []
+    for key in ("scan_history", "use_default_excludes", "cache"):
+        if key in existing and key not in doc:
+            removed.append(key)
+    known_fields = {
+        "thresholds": _THRESHOLD_FIELDS,
+        "context_adjustment": tuple(f.name for f in fields(ContextAdjustmentConfig)),
+    }
+    for table, known in known_fields.items():
+        old, new = _table(existing.get(table)), _table(doc.get(table))
+        removed.extend(f"{table}.{k}" for k in old if k in known and k not in new)
+    old_plugins, new_plugins = _table(existing.get("plugins")), _table(doc.get("plugins"))
+    if "enabled" in old_plugins and "enabled" not in new_plugins:
+        removed.append("plugins.enabled")
+    for name, table_value in old_plugins.items():
+        if name == "enabled" or not isinstance(table_value, dict):
+            continue
+        new_table = _table(new_plugins.get(name))
+        removed.extend(
+            f"plugins.{name}.{k}"
+            for k in table_value
+            if (name, k) not in _ADDITIVE_LIST_FIELDS and k not in new_table
+        )
+    return removed
+
+
+def _inherited_additions(
+    config: ZeppelinConfig,
+    original: ZeppelinConfig,
+    inherited: ZeppelinConfig,
+    existing: dict[str, Any],
+) -> list[str]:
+    """Additive-list entries the user added that the inherited layers already provide.
+
+    Such an entry is not written (it would only duplicate the inherited one)
+    and still applies. *original* is the screen's config at load or last
+    save; an entry counts as added when the list now holds it more often than
+    then. ``presidio_pii.technical_terms`` is edited as the repository's own
+    entries only, so there any inherited entry in an edited list was added.
+    Each entry is ``"<field>: <entry>"``.
+    """
+    file_plugins = _table(existing.get("plugins"))
+    fields: list[tuple[str, Any, Any, Any, Any]] = [
+        (
+            "exclude_paths",
+            config.exclude_paths,
+            original.exclude_paths,
+            inherited.exclude_paths,
+            existing.get("exclude_paths"),
+        )
+    ]
+    for plugin_name, key in sorted(_ADDITIVE_LIST_FIELDS):
+        fields.append(
+            (
+                f"{plugin_name}.{key}",
+                config.plugin_configs.get(plugin_name, {}).get(key, []),
+                original.plugin_configs.get(plugin_name, {}).get(key, []),
+                inherited.plugin_configs.get(plugin_name, {}).get(key),
+                _table(file_plugins.get(plugin_name)).get(key),
+            )
+        )
+    found: list[str] = []
+    for label, current, before, from_inherited, explicit in fields:
+        if not isinstance(current, list):
+            continue
+        before = _string_list(before)
+        repo_only = label == "presidio_pii.technical_terms"
+        if repo_only and current == before:
+            continue
+        sources = set(_string_list(from_inherited))
+        explicit_set = set(_string_list(explicit))
+        for entry in dict.fromkeys(current):
+            if entry not in sources or entry in explicit_set:
+                continue
+            if repo_only or current.count(entry) > before.count(entry):
+                found.append(f"{label}: {entry}")
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class RepoConfigSave:
+    """The outcome of :func:`save_repo_config`: the file written and what to tell the user.
+
+    Every list holds ``"<field>: <entry>"`` strings or dotted key paths, ready
+    to show; see the helper each comes from.
+    """
+
+    path: Path
+    # Overriding keys the file set that the save removed (``_removed_repo_overrides``).
+    removed: list[str]
+    # Added entries not written because an inherited layer provides them.
+    added_inherited: list[str]
+    # Deleted entries that still apply (``_uncleared_inherited_entries``).
+    uncleared: list[str]
+    from_shorthand: list[str]
+    # Whether the save compared against an org layer, not only built-in defaults.
+    has_org: bool
+
+
+def save_repo_config(
+    project_root: Path,
+    config: ZeppelinConfig,
+    plugin_schemas: dict[str, list["ConfigOption"]],
+    *,
+    org_config_dir: Path | None = None,
+    original: ZeppelinConfig | None = None,
+) -> RepoConfigSave:
+    """Write the repository-layer values of *config* to ``<project_root>/.zeppelin.toml``.
+
+    *config* is the merged configuration a user edited, loaded with
+    *org_config_dir*; *original* is the same configuration before the edits
+    (used only to report added entries an inherited layer already provides).
+    Keys the save does not manage are carried over from the existing file.
+    The whole document is serialised before the file is touched and then
+    replaces it atomically (see ``_write_settings_file``), so a failure at any
+    point leaves the existing file as it was.
+
+    Raises:
+        ZeppelinConfigError: the existing repository file cannot be read or
+            parsed, or the org configuration is invalid. Nothing is written.
+        ModuleNotFoundError: ``tomli_w`` (the ``tui`` extra) is not installed.
+        Exception: serialising or writing failed (for example ``TypeError``
+            for a value TOML cannot represent, ``OSError`` from the disk).
+            The existing file is unchanged.
+    """
+    import tomli_w
+
+    path = project_root / ".zeppelin.toml"
+    # Refuse rather than treat an unparseable file as empty: that would
+    # overwrite its content.
+    existing: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            with open(path, "rb") as f:
+                existing = tomllib.load(f)
+        except (OSError, ValueError) as exc:
+            # ValueError covers TOMLDecodeError and UnicodeDecodeError.
+            raise ZeppelinConfigError(
+                f"{path.name} could not be read ({exc}). Fix the file, then save again."
+            ) from exc
+
+    inherited = load_inherited_config(org_config_dir)
+    managed = _config_to_toml_dict(config, plugin_schemas, inherited=inherited, existing=existing)
+    doc = _order_like(_merge_into_existing(existing, managed, plugin_schemas), existing)
+    _write_settings_file(path, tomli_w.dumps(doc).encode("utf-8"))
+
+    uncleared, from_shorthand = _uncleared_inherited_entries(config, inherited, existing)
+    return RepoConfigSave(
+        path=path,
+        removed=_removed_repo_overrides(existing, doc),
+        added_inherited=_inherited_additions(
+            config, original if original is not None else config, inherited, existing
+        ),
+        uncleared=uncleared,
+        from_shorthand=from_shorthand,
+        has_org=_has_org_layer(org_config_dir),
+    )

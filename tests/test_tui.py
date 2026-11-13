@@ -5263,14 +5263,14 @@ class TestConfigToTomlDict:
 
     def test_default_config_produces_empty_dict(self):
         """A freshly constructed ZeppelinConfig must round-trip to an empty dict."""
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         result = _config_to_toml_dict(cfg, {})
         assert result == {}
 
     def test_changed_cache_appears_in_output(self):
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         cfg.cache = "off"
@@ -5278,7 +5278,7 @@ class TestConfigToTomlDict:
         assert result.get("cache") == "off"
 
     def test_changed_threshold_appears_under_thresholds_key(self):
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         cfg.thresholds.high = 0.90
@@ -5287,14 +5287,14 @@ class TestConfigToTomlDict:
         assert abs(result["thresholds"]["high"] - 0.90) < 1e-9
 
     def test_unchanged_thresholds_absent(self):
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         result = _config_to_toml_dict(cfg, {})
         assert "thresholds" not in result
 
     def test_scan_history_enabled_appears(self):
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         cfg.scan_history = True
@@ -5302,21 +5302,21 @@ class TestConfigToTomlDict:
         assert result.get("scan_history") is True
 
     def test_default_scan_history_absent(self):
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         result = _config_to_toml_dict(cfg, {})
         assert "scan_history" not in result
 
     def test_exclude_paths_absent_when_default(self):
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         result = _config_to_toml_dict(cfg, {})
         assert "exclude_paths" not in result
 
     def test_exclude_paths_present_when_set(self):
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         cfg.exclude_paths = ["dist/", "build/"]
@@ -5325,8 +5325,8 @@ class TestConfigToTomlDict:
 
     def test_plugin_config_non_default_value_written(self):
         """A plugin option that differs from its default must appear in the output."""
+        from zeppelin.config import _config_to_toml_dict
         from zeppelin.plugins.base import ConfigOption
-        from zeppelin.tui.settings import _config_to_toml_dict
 
         schema = [
             ConfigOption(
@@ -5354,8 +5354,8 @@ class TestConfigToTomlDict:
 
     def test_plugin_config_default_value_not_written(self):
         """A plugin option at its default value must be omitted."""
+        from zeppelin.config import _config_to_toml_dict
         from zeppelin.plugins.base import ConfigOption
-        from zeppelin.tui.settings import _config_to_toml_dict
 
         schema = [
             ConfigOption(
@@ -5373,7 +5373,7 @@ class TestConfigToTomlDict:
 
     def test_only_changed_threshold_written(self):
         """Changing only medium threshold must write only medium, not high or low."""
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         cfg.thresholds.medium = 0.55
@@ -5385,7 +5385,7 @@ class TestConfigToTomlDict:
 
     def test_context_adjustment_toggle_written(self):
         """A changed context_adjustment bool toggle must appear in output."""
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict
 
         cfg = ZeppelinConfig()
         cfg.context_adjustment.structured_lowering_enabled = False
@@ -10500,8 +10500,7 @@ class TestRepoLayerSerialiser:
     """Textual-free tests for the repo-layer serialiser and merge helpers."""
 
     def _managed(self, repo: Path, org: Path | None) -> dict:
-        from zeppelin.config import load_config, load_inherited_config
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict, load_config, load_inherited_config
 
         schemas = _all_schemas()
         return _config_to_toml_dict(
@@ -10520,8 +10519,7 @@ class TestRepoLayerSerialiser:
 
         Pins why the save path must pass ``inherited``.
         """
-        from zeppelin.config import load_config
-        from zeppelin.tui.settings import _config_to_toml_dict
+        from zeppelin.config import _config_to_toml_dict, load_config
 
         repo, org = _write_layers(tmp_path, 'exclude_paths = ["build/**"]\n')
         leaked = _config_to_toml_dict(load_config(repo, org_config_dir=org), _all_schemas())
@@ -10529,9 +10527,8 @@ class TestRepoLayerSerialiser:
 
     def test_org_plugin_set_reset_to_defaults_is_written(self, tmp_path):
         """The org narrows the plugin set; re-enabling everything must be written."""
-        from zeppelin.config import load_config, load_inherited_config
+        from zeppelin.config import _config_to_toml_dict, load_config, load_inherited_config
         from zeppelin.plugins.base import registry
-        from zeppelin.tui.settings import _config_to_toml_dict
 
         repo, org = _write_layers(tmp_path, "")
         config = load_config(repo, org_config_dir=org)
@@ -10543,7 +10540,7 @@ class TestRepoLayerSerialiser:
 
     def test_hint_shorthand_is_not_duplicated_into_plugin_tables(self, tmp_path):
         """A repo's top-level false_positive_hints is kept; its fan-out is not re-written."""
-        from zeppelin.tui.settings import _merge_into_existing
+        from zeppelin.config import _merge_into_existing
 
         repo = tmp_path / "repo"
         repo.mkdir()
@@ -10563,7 +10560,7 @@ class TestRepoLayerSerialiser:
         }
 
     def test_merge_preserves_unmanaged_keys(self):
-        from zeppelin.tui.settings import _merge_into_existing
+        from zeppelin.config import _merge_into_existing
 
         existing = {
             "tui": {"hide_low_trust": True},
