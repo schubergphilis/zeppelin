@@ -397,6 +397,9 @@ def _as_history_finding(finding: Finding, path: str) -> Finding:
 # gitleaks still exits 0 with an empty report.
 _DEFAULT_LOG_OPTS = ("--full-history", "--all", "--diff-filter=tuxdb")
 
+# Upper bound for the timeout option; subprocess cannot wait much longer.
+_MAX_TIMEOUT = 7 * 24 * 3600
+
 
 def _history_log_opts(args: list[str]) -> list[str]:
     """The `git log` options gitleaks' history walk uses, given its arguments."""
@@ -407,6 +410,23 @@ def _history_log_opts(args: list[str]) -> list[str]:
         elif arg == "--log-opts" and index + 1 < len(args):
             opts = args[index + 1]
     return list(_DEFAULT_LOG_OPTS) if opts is None else opts.split()
+
+
+def _parse_timeout(raw: Any) -> int:
+    """The timeout option as whole seconds; anything else raises ``PluginInitError``."""
+    try:
+        if isinstance(raw, bool):
+            raise TypeError
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        value = None
+    if value is None or not 1 <= value <= _MAX_TIMEOUT:
+        raise PluginInitError(
+            "gitleaks",
+            f"the gitleaks timeout option must be a whole number of seconds from 1 to "
+            f"{_MAX_TIMEOUT}, got {_log_safe(raw)}",
+        )
+    return value
 
 
 def _in_git_repository(root: Path) -> bool:
@@ -587,6 +607,7 @@ class GitleaksPlugin:
                 default=_DEFAULT_TIMEOUT,
                 description="Seconds each gitleaks run may take before the scan fails",
                 min=1,
+                max=_MAX_TIMEOUT,
             ),
             ConfigOption(
                 key="extra_args",
@@ -622,7 +643,7 @@ class GitleaksPlugin:
             self._min_confidence = float(config["min_confidence"])
         elif "confidence" in config:
             self._min_confidence = float(config["confidence"])
-        self._timeout = int(config.get("timeout", _DEFAULT_TIMEOUT))
+        self._timeout = _parse_timeout(config.get("timeout", _DEFAULT_TIMEOUT))
         extra = config.get("extra_args", [])
         self._extra_args = list(extra) if isinstance(extra, (list, tuple)) else []
 
