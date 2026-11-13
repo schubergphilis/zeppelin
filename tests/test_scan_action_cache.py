@@ -415,6 +415,24 @@ def test_run_scripts_take_inputs_through_env_only():
         assert named <= SHELL_FRAGMENT_INPUTS, f"{step.get('name')}: {sorted(named)}"
 
 
+# Caller-controlled values: inputs, event payload fields, and the PR branch name.
+_UNTRUSTED_IN_WORKFLOW = re.compile(r"\binputs\.|\bgithub\.event\.|\bgithub\.head_ref\b")
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    sorted((REPO_ROOT / ".github/workflows").glob("*.yml")),
+    ids=lambda path: path.name,
+)
+def test_workflow_run_scripts_take_inputs_through_env_only(workflow):
+    jobs = yaml.safe_load(workflow.read_text()).get("jobs", {})
+    for job_name, job in jobs.items():
+        for step in job.get("steps") or []:
+            exprs = _EXPR.findall(str(step.get("run", "")))
+            bad = [e.strip() for e in exprs if _UNTRUSTED_IN_WORKFLOW.search(e)]
+            assert not bad, f"{job_name} / {step.get('name')}: {bad}"
+
+
 def test_inputs_are_validated_before_anything_reads_them():
     steps = _steps()
     step = _validation_step()
