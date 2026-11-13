@@ -76,6 +76,8 @@ Or set `gitleaks: "false"` in the composite action input — this passes `--disa
 
 The built-in `secrets_regex` plugin still runs when gitleaks is disabled and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies.
 
+If gitleaks starts but does not finish cleanly, the scan exits 255 instead of reporting a result: an exit code other than 0 or 1, a timeout, or a report that is missing, unreadable, not valid JSON, or holds an entry Zeppelin cannot convert. The error names the exit code but never repeats gitleaks' own output, because at debug and trace log levels that output contains matched secrets. To see it, run the `gitleaks detect` command named in the error yourself, with the `extra_args` from your configuration.
+
 ---
 
 ## 3. Running a scan
@@ -1060,6 +1062,25 @@ The plugin suppresses findings when a value is clearly not a real secret. Three 
 
 `gitleaks` has a dedicated team maintaining many provider-specific prefix rules. `secrets_regex` does not try to replicate those. Instead, it covers patterns gitleaks handles poorly or not at all: full URI parsing that enables dual findings, context-aware keyword + entropy detection (gitleaks' `generic-api-key` rule produces many false positives), and structural PEM validation. If gitleaks is installed, both plugins run and the deduplication step merges any overlap.
 
+### Scanning git history
+
+With `scan_history = true` (see [Full example](#full-example)), gitleaks runs twice: once over the files on disk, as always, and once over every commit reachable in the repository. Files that are not committed yet are still scanned. A secret that was committed and later deleted or replaced is reported, even though the file is no longer there:
+
+```
+  SECRET github-pat [history] old/.env:1 CONFIRMED (95%) ghp_************************************ (len=40)
+```
+
+- A finding from history is marked `[history]` in the terminal, plain output and TUI. In JSON its `commit` field holds the full commit SHA, and its description ends with `[found in git history, commit <first 12 characters of the SHA>; the file and line are as of that commit]`.
+- A secret that is still in the same file in the working tree is reported once, as a working-tree finding; history only adds what the working tree no longer shows. A rotated value is reported twice: the current one from the working tree, the old one from history.
+- `exclude_paths` (and the default excludes) apply to history findings by pattern. A history finding is kept even though its file no longer exists; to silence one, exclude its path or add an allow entry.
+- When the scan root is a subdirectory of the repository, only history findings under that subdirectory are kept, with paths relative to it.
+- History is scanned only by a plain `zeppelin scan [PATH]` (and the TUI). Diff scans (`--changed-since`), scans of several paths and single-file scans cover the working tree only.
+- A scan root that is not inside a git repository has no history: Zeppelin logs a warning and scans the working tree only.
+- Only the history in the clone is scanned. A CI checkout with `fetch-depth: 1` contains one commit; fetch with `fetch-depth: 0` when you enable `scan_history` in CI.
+- Only gitleaks scans history; the other plugins see the working tree only.
+
+The history run reads every commit, so a scan of a large or long-lived repository takes noticeably longer, and each of the two gitleaks runs has its own 300-second timeout.
+
 ---
 
 ## 8. Allow-listing findings
@@ -1562,9 +1583,12 @@ exclude_paths = ["test/fixtures/**", "docs/examples/**", "vendor/**"]
 # use_default_excludes = false
 
 # Include git history in the scan (default: false)
-# When true, Zeppelin also scans all reachable git commits, not just the working tree.
+# When true, gitleaks also scans all reachable git commits, in addition to the
+# working tree (which, uncommitted files included, is always scanned).
 # Useful because secrets removed from the current tree are still accessible in git history.
+# Applies to full scans only (not --changed-since, several paths or a single file).
 # Increases scan time significantly on large repositories.
+# See "Scanning git history" in section 7 (Plugins).
 # scan_history = false
 
 # Scan cache mode (default: "auto")

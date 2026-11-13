@@ -80,6 +80,8 @@ class ScannerPlugin(Protocol):
         ...
 ```
 
+`ScanContext` carries `root` (absolute), `files` (root-relative paths after exclude filtering), `scan_history` and `exclude_patterns` (the exclude globs, defaults included, behind `files`). The scanner sets `scan_history` only when it walked the root itself: a diff, single-file or explicit-target scan covers a chosen file set and never scans history. `exclude_patterns` lets a plugin filter paths that are not on disk, such as the files of past commits.
+
 ### Plugin Config Schema
 
 Plugins declare their configurable options via an optional `config_schema()` classmethod. The TUI settings screen renders plugin configuration dynamically from this metadata — no TUI changes needed when a plugin adds or modifies options.
@@ -925,7 +927,12 @@ configurable per project via configuration.
 
 > Git-history scanning is currently limited to the `gitleaks` plugin
 > (enabled via `scan_history = true`), which surfaces *secret* findings
-> from past commits. The other detectors (regex_pii, presidio_pii,
+> from past commits. It is a second gitleaks run in addition to the
+> working-tree run, never a replacement: uncommitted files stay covered.
+> History findings carry `commit`, are filtered by the exclude patterns
+> (not by whether the file still exists), are rebased onto the scan root,
+> and are dropped when the working tree already reports the same rule
+> and value in the same file. The other detectors (regex_pii, presidio_pii,
 > structured_pii, infrastructure, secrets_regex) scan the current
 > working tree only. PII / infrastructure findings that exist only in
 > git history are therefore NOT detected — there is no separate
