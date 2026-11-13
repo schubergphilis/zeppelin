@@ -5,7 +5,8 @@
 # credentials, payment & cardholder data), preventing sensitive data from being
 # sent to the Claude API. AMBER findings prompt the user to decide.
 #
-# Fail-closed: if zeppelin is not found or the scan errors, the read is blocked.
+# Fail-closed: if python3 or zeppelin is not found, the hook input cannot be
+# read, or the scan errors, the read is blocked.
 #
 # Install:
 #   1. Copy to .claude/hooks/zeppelin-pre-read.sh in your project
@@ -16,11 +17,15 @@ set -uo pipefail
 # Note: -e is intentionally omitted — zeppelin returns non-zero for RED/AMBER,
 # which is the case this script needs to handle, not abort on.
 
-# Block if zeppelin isn't installed
-if ! command -v zeppelin &>/dev/null; then
-    echo "Zeppelin is not on PATH — blocking read. Install zeppelin or check your pyenv/venv setup." >&2
+block() {
+    printf 'Zeppelin: %s\n' "$1" >&2
     exit 2
-fi
+}
+
+command -v python3 >/dev/null 2>&1 \
+    || block "python3 is not on PATH — blocking read. Install python3 or check your PATH."
+command -v zeppelin >/dev/null 2>&1 \
+    || block "zeppelin is not on PATH — blocking read. Install zeppelin or check your pyenv/venv setup."
 
 # Parse file path from Claude Code's JSON hook input on stdin
 FILE_PATH=$(python3 -c "
@@ -30,8 +35,7 @@ print(data.get('tool_input', {}).get('file_path', ''))
 ")
 
 if [ -z "$FILE_PATH" ]; then
-    echo "Zeppelin hook: failed to parse file path from hook input — blocking read." >&2
-    exit 2
+    block "failed to parse file path from hook input — blocking read."
 fi
 
 # Skip non-files and Zeppelin's own allow-list file
@@ -45,7 +49,16 @@ EXIT_CODE=$?
 case $EXIT_CODE in
     0) exit 0 ;;  # GREEN — allow the read
     1) # AMBER — let the user decide
-       echo '{"permissionDecision": "ask"}'
+       ZEPPELIN_FILE="$(basename "$FILE_PATH")" python3 -c '
+import json, os
+name = os.environ["ZEPPELIN_FILE"]
+reason = "Zeppelin: AMBER findings in " + name + ". Allow Claude to read it?"
+print(json.dumps({"hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "ask",
+    "permissionDecisionReason": reason,
+}}))
+' || block "could not build the AMBER decision — blocking read."
        exit 0
        ;;
     2) # RED — block the read entirely
@@ -54,7 +67,6 @@ case $EXIT_CODE in
        exit 2
        ;;
     *) # Unexpected error — fail closed
-       echo "Zeppelin: scan failed (exit $EXIT_CODE) for $(basename "$FILE_PATH") — blocking read." >&2
-       exit 2
+       block "scan failed (exit $EXIT_CODE) for $(basename "$FILE_PATH") — blocking read."
        ;;
 esac
