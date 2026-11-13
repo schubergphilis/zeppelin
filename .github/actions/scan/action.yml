@@ -274,12 +274,8 @@ runs:
     # the file and nothing in the job log, so a result-json run would be the only
     # kind of run that logs no findings at all.
     #
-    # A full scan passes --no-cache: a .zeppelin-cache.json in the checkout is
-    # written by whoever can commit, so it must not decide the result. A diff
-    # scan already runs without the cache (and rejects cache flags), and a
-    # cache flag in scan-args is the caller's own choice; --cache-readonly then
-    # warns, as this action never restores a cache, so it can only read the
-    # committed one. --refresh-cache serves no cached results.
+    # A full scan passes --no-cache: a cache file in the checkout must not decide
+    # the result. A cache flag in scan-args is the caller's choice.
     - name: Run Zeppelin scan # zeppelin: allow(person-name, reason="tool name, not a person")
       shell: bash
       env:
@@ -301,8 +297,7 @@ runs:
         if [ -n "$RESULT_JSON_PATH" ]; then
           SUMMARY_ARGS=(--summary-json-out "$RESULT_JSON_PATH")
         fi
-        # Look at scan-args as bash will run it: a word starting with # ends
-        # the line, and quotes do not change a flag.
+        # Read scan-args as bash runs it: a word starting with # ends the line.
         CACHE_ARGS=(--no-cache)
         READS_CACHE=""
         while IFS= read -r line; do
