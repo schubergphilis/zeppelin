@@ -469,6 +469,13 @@ Increases confidence when findings with different (category, rule_id) pairs appe
 - WHEN co-occurrence boosting runs
 - THEN both are boosted (different (category, rule_id) pairs)
 
+#### Scenario: findings of different commits do not co-occur
+
+- GIVEN a finding from git history (commit set) and a working-tree finding with a different rule on the same line of the same file
+- WHEN co-occurrence boosting runs
+- THEN neither is boosted: only findings of the same commit, or both from the working tree, are neighbours
+
+
 ### Requirement: test-context-flagging
 
 The system SHALL set metadata test_context=True for findings in recognized test directories or test files.

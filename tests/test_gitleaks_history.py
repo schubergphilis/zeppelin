@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -175,10 +176,9 @@ class TestHistoryWithRealGitleaks:
     def test_root_outside_git_scans_the_working_tree_and_warns(self, tmp_path, caplog):
         root = tmp_path / "export"
         _write(root, "config.env", _env("export"))
-        with (
-            patch("zeppelin.plugins.gitleaks.git_toplevel", return_value=None),
-            caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"),
-        ):
+        if any((parent / ".git").exists() for parent in root.parents):
+            pytest.skip("the temporary directory lies inside a git repository")
+        with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
             findings = _scan(root)
 
         assert _summary(findings) == [("config.env", _token("export"), False)]
@@ -223,7 +223,7 @@ class TestHistoryFiltering:
             patch("zeppelin.plugins.gitleaks.shutil.which", return_value="/bin/gitleaks"),
             patch.object(GitleaksPlugin, "_get_version", return_value="8.30.0"),
             patch.object(GitleaksPlugin, "_run_gitleaks", _fake_runs(working, history)),
-            patch("zeppelin.plugins.gitleaks.git_toplevel", return_value=str(top)),
+            patch.object(GitleaksPlugin, "_git_top_level", return_value=str(top)),
         ):
             return GitleaksPlugin().scan(context)
 
@@ -338,27 +338,14 @@ class TestScannerSetsHistoryForFullWalksOnly:
         assert seen[0].scan_history is False
 
 
-@needs_gitleaks
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
-def test_cli_reports_history_finding_with_history_flag(tmp_path):
-    """End to end: ``zeppelin scan`` on a repository whose only secret lives in
-    a deleted file is RED with ``scan_history = true`` and marks the finding."""
+def _run_cli(repo: Path, *, extra_env: dict[str, str] | None = None):
+    """Run a real ``zeppelin scan --non-interactive`` subprocess on *repo*."""
     import zeppelin
 
-    repo = _repo(tmp_path / "repo")
-    _write(repo, "old/.env", _env("deleted"))
-    _write(repo, "app.py", "print('ok')\n")
-    _commit(repo, "init")
-    _git(repo, "rm", "-q", "old/.env")
-    _commit(repo, "remove env")
-    (repo / ".zeppelin.toml").write_text(
-        'scan_history = true\n[plugins]\nenabled = ["gitleaks"]\n'
-    )
-
-    env = dict(os.environ)
+    env = {**os.environ, **(extra_env or {})}
     src_dir = str(Path(zeppelin.__file__).resolve().parent.parent)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (src_dir, env.get("PYTHONPATH")) if p)
-    proc = subprocess.run(
+    return subprocess.run(
         [
             sys.executable,
             "-c",
@@ -375,7 +362,230 @@ def test_cli_reports_history_finding_with_history_flag(tmp_path):
         check=False,
     )
 
+
+@needs_gitleaks
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
+def test_cli_reports_history_finding_with_history_flag(tmp_path):
+    """End to end: ``zeppelin scan`` on a repository whose only secret lives in
+    a deleted file is RED with ``scan_history = true`` and marks the finding."""
+    repo = _repo(tmp_path / "repo")
+    _write(repo, "old/.env", _env("deleted"))
+    _write(repo, "app.py", "print('ok')\n")
+    _commit(repo, "init")
+    _git(repo, "rm", "-q", "old/.env")
+    _commit(repo, "remove env")
+    (repo / ".zeppelin.toml").write_text(
+        'scan_history = true\n[plugins]\nenabled = ["gitleaks"]\n'
+    )
+
+    proc = _run_cli(repo)
+
     assert proc.returncode == 2, proc.stderr + proc.stdout
     line = next(line for line in proc.stdout.splitlines() if "old/.env:1" in line)
     assert "github-pat [history]" in line
     assert _token("deleted") not in proc.stdout + proc.stderr
+
+
+@needs_gitleaks
+class TestGitFailuresFailLoud:
+    """SPEC plugins-gitleaks/history-scan: only a root with no ``.git`` in it
+    or any parent (or a repository without commits) has no history; every
+    git failure fails the scan instead of coming out as no findings."""
+
+    def _repo_with_history_secret(self, tmp_path) -> Path:
+        repo = _repo(tmp_path / "repo")
+        _write(repo, "a.env", _env("a"))
+        _commit(repo, "init")
+        _git(repo, "rm", "-q", "a.env")
+        _commit(repo, "remove")
+        _write(repo, "app.py", "print('ok')\n")
+        return repo
+
+    def test_repository_without_commits_has_no_history(self, tmp_path):
+        repo = _repo(tmp_path / "repo")
+        _write(repo, "new.env", _env("new"))
+        assert _summary(_scan(repo)) == [("new.env", _token("new"), False)]
+
+    def test_dubious_ownership_fails_loud(self, tmp_path, monkeypatch):
+        repo = self._repo_with_history_secret(tmp_path)
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        with pytest.raises(PluginExecutionError) as exc_info:
+            _scan(repo)
+        message = str(exc_info.value)
+        assert "history was not scanned" in message
+        assert "safe.directory" in message
+
+    def test_git_not_installed_fails_loud(self, tmp_path, monkeypatch):
+        repo = self._repo_with_history_secret(tmp_path)
+        gitleaks = shutil.which("gitleaks")
+        empty = tmp_path / "empty-path"
+        empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+        plugin = GitleaksPlugin()
+        plugin.configure({"binary": gitleaks})
+        context = ScanContext(root=repo, files=_files(repo), scan_history=True)
+        with pytest.raises(PluginExecutionError, match="git could not be run"):
+            plugin.scan(context)
+
+    def test_unreachable_gitdir_fails_loud(self, tmp_path):
+        root = tmp_path / "checkout"
+        _write(root, "app.py", "print('ok')\n")
+        (root / ".git").write_text(f"gitdir: {tmp_path / 'gone' / '.git'}\n")
+        with pytest.raises(PluginExecutionError, match="'git rev-parse' failed"):
+            _scan(root)
+
+    def test_git_failure_inside_the_gitleaks_run_fails_loud(self, tmp_path):
+        repo = self._repo_with_history_secret(tmp_path)
+        not_a_git_dir = tmp_path / "not-a-git-dir"
+        not_a_git_dir.mkdir()
+        # Only gitleaks' own git walk fails: the preflights are bypassed. The
+        # walk runs with an explicit GIT_DIR, which git does not check for
+        # ownership; the preflight does (test_dubious_ownership_fails_loud).
+        with (
+            patch.object(GitleaksPlugin, "_git_top_level", return_value=str(repo)),
+            patch.object(GitleaksPlugin, "_git_dir", return_value=str(not_a_git_dir)),
+            pytest.raises(PluginExecutionError) as exc_info,
+        ):
+            _scan(repo)
+        message = str(exc_info.value)
+        assert "git reported an error while gitleaks read the history" in message
+        assert _token("a") not in message
+
+
+class TestHistoryWalkCheck:
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "8:18AM ERR [git] fatal: detected dubious ownership in repository\n",
+            "\x1b[90m8:18AM\x1b[0m \x1b[31mERR\x1b[0m \x1b[1m[git] fatal: bad object\x1b[0m\n",
+            "8:18AM INF 0 commits scanned.\n",
+        ],
+        ids=["git-error", "git-error-colored", "no-commits-scanned"],
+    )
+    def test_failed_walk_raises(self, tmp_path, stderr):
+        with pytest.raises(PluginExecutionError, match="history was not scanned"):
+            GitleaksPlugin()._check_history_walk(tmp_path, stderr)
+
+    @pytest.mark.parametrize(
+        "stderr", ["8:18AM INF 3 commits scanned.\n8:18AM WRN leaks found: 1\n", ""]
+    )
+    def test_completed_walk_passes(self, tmp_path, stderr):
+        GitleaksPlugin()._check_history_walk(tmp_path, stderr)
+
+    def test_no_commits_accepted_when_log_opts_narrow_the_walk(self, tmp_path):
+        plugin = GitleaksPlugin()
+        plugin.configure({"extra_args": ["--log-opts=--since=2001-01-01 --until=2001-01-02"]})
+        plugin._check_history_walk(tmp_path, "8:18AM INF 0 commits scanned.\n")
+
+
+class TestHistoryFindingNotJudgedByTodaysFile:
+    """SPEC plugins-gitleaks/history-presentation: inline allow comments and
+    content-based context adjustment never read today's file for a finding
+    from git history."""
+
+    def test_inline_allow_does_not_accept_a_history_finding(self, tmp_path):
+        from zeppelin.allowlist import apply_allow_list
+
+        (tmp_path / "inl.py").write_text(
+            "import os\n"
+            "GITHUB_TOKEN = 'dummy'  # zeppelin: allow(github-pat, reason=\"dummy for docs\")\n"
+        )
+        history = dataclass_replace(_secret("inl.py", _token("old"), commit="c1"), line_number=2)
+        current = dataclass_replace(_secret("inl.py", "dummy"), line_number=2)
+        findings, _ = apply_allow_list([history, current], tmp_path)
+        assert [(f.commit, f.allowed) for f in findings] == [("c1", False), (None, True)]
+
+    def test_inline_allow_on_the_line_above_does_not_accept_a_history_finding(self, tmp_path):
+        from zeppelin.allowlist import apply_allow_list
+
+        (tmp_path / "main.tf").write_text(
+            '# zeppelin: allow(github-pat, reason="dummy")\ntoken = "dummy"\n'
+        )
+        history = dataclass_replace(_secret("main.tf", _token("old"), commit="c1"), line_number=2)
+        findings, _ = apply_allow_list([history], tmp_path)
+        assert findings[0].allowed is False
+
+    def test_allow_file_entry_accepts_a_history_finding(self, tmp_path):
+        from zeppelin.allowlist import apply_allow_list
+
+        (tmp_path / ".zeppelin-allow").write_text(
+            "[[allow]]\n"
+            "rule_id = 'github-pat'\n"
+            "path = 'old/.env'\n"
+            "reason = 'rotated; the old token was revoked'\n"
+        )
+        history = _secret("old/.env", _token("old"), commit="c1")
+        findings, errors = apply_allow_list([history], tmp_path)
+        assert errors == []
+        assert findings[0].allowed is True
+
+    def test_env_key_boost_not_applied_to_a_history_finding(self, tmp_path):
+        from zeppelin.config import ContextAdjustmentConfig
+        from zeppelin.context_adjustment import adjust_confidence
+
+        (tmp_path / ".env").write_text(f"DB_PASSWORD={_token('today')}\n")
+        history = dataclass_replace(_secret(".env", _token("old"), commit="c1"), confidence=0.7)
+        current = dataclass_replace(_secret(".env", _token("today")), confidence=0.7)
+        adjust_confidence([history, current], ContextAdjustmentConfig(), tmp_path)
+        assert history.confidence == 0.7
+        assert history.original_confidence is None
+        assert current.confidence > 0.7
+
+    def test_co_occurrence_does_not_cross_commits(self, tmp_path):
+        from zeppelin.config import ContextAdjustmentConfig
+        from zeppelin.context_adjustment import adjust_confidence
+
+        history = dataclass_replace(_secret("app.py", _token("old"), commit="c1"), confidence=0.7)
+        current = dataclass_replace(
+            _secret("app.py", "other", rule="generic-api-key"), confidence=0.7
+        )
+        adjust_confidence([history, current], ContextAdjustmentConfig(), tmp_path)
+        assert (history.confidence, current.confidence) == (0.7, 0.7)
+
+    def test_csv_column_not_assigned_from_todays_file(self, tmp_path):
+        (tmp_path / "data.csv").write_text(f"name,token\nexample,{_token('old')}\n")
+        history = dataclass_replace(_secret("data.csv", _token("old"), commit="c1"), line_number=2)
+        current = dataclass_replace(_secret("data.csv", _token("old")), line_number=2)
+        Scanner(ZeppelinConfig())._assign_csv_columns([history, current], tmp_path)
+        assert history.csv_column_index is None
+        assert current.csv_column_index == 1
+
+
+@needs_gitleaks
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
+def test_cli_dubious_ownership_exits_255(tmp_path):
+    """End to end: git refusing the repository is not a GREEN scan."""
+    repo = _repo(tmp_path / "repo")
+    _write(repo, "a.env", _env("a"))
+    _commit(repo, "init")
+    _git(repo, "rm", "-q", "a.env")
+    _commit(repo, "remove")
+    (repo / ".zeppelin.toml").write_text(
+        'scan_history = true\n[plugins]\nenabled = ["gitleaks"]\n'
+    )
+    proc = _run_cli(repo, extra_env={"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
+    assert proc.returncode == 255, proc.stderr + proc.stdout
+    assert "safe.directory" in proc.stderr
+    assert "GREEN" not in proc.stdout
+
+
+@needs_gitleaks
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
+def test_cli_inline_allow_does_not_accept_history(tmp_path):
+    """End to end: today's inline allow on the same line does not accept the
+    secret that line held in an earlier commit."""
+    repo = _repo(tmp_path / "repo")
+    _write(repo, "inl.py", f"import os\nGITHUB_TOKEN = '{_token('inline')}'\n")
+    _commit(repo, "one")
+    _write(
+        repo,
+        "inl.py",
+        "import os\nGITHUB_TOKEN = 'dummy'  # zeppelin: allow(github-pat, reason=\"docs\")\n",
+    )
+    _commit(repo, "two")
+    (repo / ".zeppelin.toml").write_text(
+        'scan_history = true\n[plugins]\nenabled = ["gitleaks"]\n'
+    )
+    proc = _run_cli(repo)
+    assert proc.returncode == 2, proc.stderr + proc.stdout
+    assert "github-pat [history] inl.py:2" in proc.stdout

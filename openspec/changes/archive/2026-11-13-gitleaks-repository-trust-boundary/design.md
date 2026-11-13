@@ -26,3 +26,4 @@ Configuration layers are: built-in defaults → org `.zeppelin.toml` (`--org-con
 - Previously muted gitleaks findings appear. Intended; the manual shows how to accept them in Zeppelin.
 - A repository whose `.gitleaksignore` names the absolute checkout path cannot be scanned with gitleaks until those entries are removed.
 - `extra_args` paths are resolved against the working directory; the manual tells org configurations to use absolute paths.
+- git does not apply its `safe.directory` ownership check to an explicit `GIT_DIR`. The history preflight (`git -C <root> rev-parse` for the top level and the git directory) still runs without it and fails loud on a repository owned by another user, before gitleaks starts.

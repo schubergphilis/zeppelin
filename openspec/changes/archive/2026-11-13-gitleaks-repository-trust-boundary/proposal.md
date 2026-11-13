@@ -27,4 +27,4 @@ None.
 
 ## Impact
 
-`src/zeppelin/config.py`, `src/zeppelin/plugins/gitleaks.py`, `src/zeppelin/gitutil.py`, `src/zeppelin/tui/settings.py`, tests, `docs/USERMANUAL.md`, `docs/QUICKSTART.md`, `docs/design/ARCHITECTURE.md`. Repositories that set `binary` or `extra_args` in their own `.zeppelin.toml` must move them to the org layer or the environment. Findings a repository muted with gitleaks' own mechanisms now appear and need a `.zeppelin-allow` entry or an inline Zeppelin allow comment.
+`src/zeppelin/config.py`, `src/zeppelin/plugins/gitleaks.py`, `src/zeppelin/tui/settings.py`, tests, `docs/USERMANUAL.md`, `docs/QUICKSTART.md`, `docs/design/ARCHITECTURE.md`. Repositories that set `binary` or `extra_args` in their own `.zeppelin.toml` must move them to the org layer or the environment. Findings a repository muted with gitleaks' own mechanisms now appear and need a `.zeppelin-allow` entry or an inline Zeppelin allow comment.

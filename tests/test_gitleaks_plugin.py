@@ -23,8 +23,8 @@ pytestmark = pytest.mark.real_gitleaks
 _PATCH_WHICH = "zeppelin.plugins.gitleaks.shutil.which"
 _PATCH_RUN = "subprocess.run"
 _BINARY = "/usr/local/bin/gitleaks"
-_PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.git_toplevel"
-_PATCH_GIT_DIR = "zeppelin.plugins.gitleaks.git_dir"
+_PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.GitleaksPlugin._git_top_level"
+_PATCH_GIT_DIR = "zeppelin.plugins.gitleaks.GitleaksPlugin._git_dir"
 
 
 def _make_run(report_data, *, returncode: int = 0):
@@ -231,6 +231,32 @@ class TestRaisesOnExecutionFailure:
 
         msg = str(exc_info.value).lower()
         assert "timeout" in msg or "timed out" in msg or "300" in msg
+
+    # SPEC plugins-gitleaks/plugin-configuration: timeout
+    def test_configured_timeout_is_used_and_named(self, tmp_path):
+        plugin = GitleaksPlugin()
+        plugin.configure({"timeout": 42})
+        seen: list[float] = []
+
+        def fake_run(cmd, **kwargs):
+            if "version" in cmd:
+                result = MagicMock(returncode=0, stdout="v8.30.0", stderr="")
+                return result
+            seen.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(cmd="gitleaks", timeout=kwargs["timeout"])
+
+        with (
+            patch(_PATCH_WHICH, return_value=_BINARY),
+            patch(_PATCH_RUN, side_effect=fake_run),
+            pytest.raises(PluginExecutionError) as exc_info,
+        ):
+            plugin.scan(ScanContext(root=tmp_path))
+
+        assert seen == [42]
+        message = str(exc_info.value)
+        assert "timed out after 42s" in message
+        assert "timeout option of the gitleaks plugin" in message
+        assert "extra_args" not in message
 
     # SPEC plugins-gitleaks/cli-invocation: unexpected subprocess error raises PluginExecutionError
     def test_oserror_raises_plugin_execution_error(self, tmp_path):
@@ -1171,6 +1197,8 @@ class TestConfigSchema:
         assert "min_confidence" in keys
         assert "extra_args" in keys
         assert "suppress_placeholder_values" in keys
+        timeout = next(opt for opt in schema if opt.key == "timeout")
+        assert (timeout.type, timeout.default, timeout.min) == ("int", 300, 1)
 
     # SPEC plugins-gitleaks/plugin-configuration: non-list suppress value rejected
     def test_non_list_suppress_value_logs_warning_and_keeps_defaults(self):
@@ -1454,15 +1482,35 @@ class TestWrongTypedFieldFailsTheScan:
         finding = GitleaksPlugin()._convert({**_VALID_ITEM, "Secret": None}, tmp_path)
         assert finding.match == _VALID_ITEM["Match"]
 
-    def test_absent_fields_take_defaults(self, tmp_path):
-        finding = GitleaksPlugin()._convert({}, tmp_path)
-        assert finding.rule_id == "unknown"
-        assert finding.file_path == ""
+    def test_absent_optional_fields_take_defaults(self, tmp_path):
+        finding = GitleaksPlugin()._convert({"RuleID": "github-pat", "File": "a.env"}, tmp_path)
+        assert finding.rule_id == "github-pat"
+        assert finding.file_path == "a.env"
         assert finding.line_number is None
         assert finding.commit is None
         assert finding.match == ""
         assert finding.description == ""
-        assert finding.metadata == {"gitleaks_rule": "", "entropy": 0.0, "fingerprint": ""}
+        assert finding.metadata == {
+            "gitleaks_rule": "github-pat",
+            "entropy": 0.0,
+            "fingerprint": "",
+        }
+
+    # SPEC plugins-gitleaks/report-parsing: an item without RuleID or File
+    @pytest.mark.parametrize(
+        "item",
+        [
+            {},
+            {"RuleID": "github-pat"},
+            {"File": "a.env"},
+            {"RuleID": "", "File": "a.env"},
+            {"RuleID": "github-pat", "File": ""},
+        ],
+        ids=["empty", "no-file", "no-rule", "empty-rule", "empty-file"],
+    )
+    def test_item_without_rule_or_file_fails(self, tmp_path, item):
+        with pytest.raises(PluginExecutionError, match="ValueError"):
+            GitleaksPlugin()._convert({**item, "Secret": "s3cr3t-value"}, tmp_path, index=0)
 
 
 class TestLogSafe:
@@ -1647,8 +1695,10 @@ def test_cli_scan_fails_on_wrong_typed_item_beside_valid_ones(tmp_path):
         ),
         ("{invalid", 0),
         ("null", 1),
+        ('[{"RuleID": "aws-access-key-id", "StartLine": 2, "Secret": "AKIA00"}]', 1),
+        ('[{"File": "settings.py", "StartLine": 2, "Secret": "AKIA00"}]', 1),
     ],
-    ids=["truncated-exit-1", "invalid-exit-0", "null-exit-1"],
+    ids=["truncated-exit-1", "invalid-exit-0", "null-exit-1", "no-file", "no-rule"],
 )
 def test_cli_scan_fails_on_corrupt_report(tmp_path, report, exit_code):
     """End to end: a report that cannot be read in full is not a GREEN scan."""

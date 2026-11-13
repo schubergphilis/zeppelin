@@ -669,7 +669,8 @@ class Scanner:
 
         by_file: dict[str, list[Finding]] = defaultdict(list)
         for finding in findings:
-            if finding.line_number is not None:
+            # A finding from git history is not on today's line of the file.
+            if finding.line_number is not None and finding.commit is None:
                 by_file[finding.file_path].append(finding)
 
         for file_path, file_findings in by_file.items():

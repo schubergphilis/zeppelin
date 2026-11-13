@@ -243,7 +243,7 @@ The system SHALL match an inline comment to a finding on the line immediately be
 
 The system SHALL not match an inline comment when the rule identifier differs from the finding.
 
-The system SHALL skip inline checking when a finding has no line number.
+The system SHALL skip inline checking when a finding has no line number, and for a finding from git history (`commit` set), whose line number is that of a past commit (see `plugins-gitleaks` / `history-not-judged-by-working-tree`).
 
 The system SHALL not crash when a finding is on line 1 and no line above exists.
 

@@ -930,14 +930,17 @@ configurable per project via configuration.
 > from past commits. It is a second gitleaks run in addition to the
 > working-tree run, never a replacement: uncommitted files stay covered.
 > History findings carry `commit`, are filtered by the exclude patterns
-> (not by whether the file still exists), are rebased onto the scan root,
-> and are dropped when the working tree already reports the same rule
-> and value in the same file. The other detectors (regex_pii, presidio_pii,
+> (not by whether the file still exists), are rebased onto the scan
+> root, and are dropped when the working tree already reports the same
+> rule and value in the same file. Only a root with no `.git` in it or
+> any parent has no history; every git failure fails the scan. Inline
+> allow comments and file-reading context adjustments never apply to a
+> history finding. The other detectors (regex_pii, presidio_pii,
 > structured_pii, infrastructure, secrets_regex) scan the current
 > working tree only. PII / infrastructure findings that exist only in
 > git history are therefore NOT detected — there is no separate
-> classification rule for that case because the pipeline has nothing
-> to classify.
+> classification rule for that case because the pipeline has nothing to
+> classify.
 
 ### Confidence and Trust Levels
 
