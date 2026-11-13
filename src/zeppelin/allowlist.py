@@ -395,8 +395,12 @@ def _entry_matches(
 
 
 def _check_inline_comment(finding: Finding, root: Path) -> str | None:
-    """Check if the finding's source line has an inline allow comment."""
-    if finding.line_number is None:
+    """Check if the finding's source line has an inline allow comment.
+
+    Never for a finding from git history: its line number is that of a past
+    commit, and today's line there may accept a different value.
+    """
+    if finding.line_number is None or finding.commit is not None:
         return None
 
     file_path = root / finding.file_path

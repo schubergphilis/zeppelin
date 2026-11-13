@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -474,6 +475,79 @@ class TestHistoryWalkCheck:
         plugin._check_history_walk(tmp_path, "8:18AM INF 0 commits scanned.\n")
 
 
+class TestHistoryFindingNotJudgedByTodaysFile:
+    """SPEC plugins-gitleaks/history-presentation: inline allow comments and
+    content-based context adjustment never read today's file for a finding
+    from git history."""
+
+    def test_inline_allow_does_not_accept_a_history_finding(self, tmp_path):
+        from zeppelin.allowlist import apply_allow_list
+
+        (tmp_path / "inl.py").write_text(
+            "import os\n"
+            "GITHUB_TOKEN = 'dummy'  # zeppelin: allow(github-pat, reason=\"dummy for docs\")\n"
+        )
+        history = dataclass_replace(_secret("inl.py", _token("old"), commit="c1"), line_number=2)
+        current = dataclass_replace(_secret("inl.py", "dummy"), line_number=2)
+        findings, _ = apply_allow_list([history, current], tmp_path)
+        assert [(f.commit, f.allowed) for f in findings] == [("c1", False), (None, True)]
+
+    def test_inline_allow_on_the_line_above_does_not_accept_a_history_finding(self, tmp_path):
+        from zeppelin.allowlist import apply_allow_list
+
+        (tmp_path / "main.tf").write_text(
+            '# zeppelin: allow(github-pat, reason="dummy")\ntoken = "dummy"\n'
+        )
+        history = dataclass_replace(_secret("main.tf", _token("old"), commit="c1"), line_number=2)
+        findings, _ = apply_allow_list([history], tmp_path)
+        assert findings[0].allowed is False
+
+    def test_allow_file_entry_accepts_a_history_finding(self, tmp_path):
+        from zeppelin.allowlist import apply_allow_list
+
+        (tmp_path / ".zeppelin-allow").write_text(
+            "[[allow]]\n"
+            "rule_id = 'github-pat'\n"
+            "path = 'old/.env'\n"
+            "reason = 'rotated; the old token was revoked'\n"
+        )
+        history = _secret("old/.env", _token("old"), commit="c1")
+        findings, errors = apply_allow_list([history], tmp_path)
+        assert errors == []
+        assert findings[0].allowed is True
+
+    def test_env_key_boost_not_applied_to_a_history_finding(self, tmp_path):
+        from zeppelin.config import ContextAdjustmentConfig
+        from zeppelin.context_adjustment import adjust_confidence
+
+        (tmp_path / ".env").write_text(f"DB_PASSWORD={_token('today')}\n")
+        history = dataclass_replace(_secret(".env", _token("old"), commit="c1"), confidence=0.7)
+        current = dataclass_replace(_secret(".env", _token("today")), confidence=0.7)
+        adjust_confidence([history, current], ContextAdjustmentConfig(), tmp_path)
+        assert history.confidence == 0.7
+        assert history.original_confidence is None
+        assert current.confidence > 0.7
+
+    def test_co_occurrence_does_not_cross_commits(self, tmp_path):
+        from zeppelin.config import ContextAdjustmentConfig
+        from zeppelin.context_adjustment import adjust_confidence
+
+        history = dataclass_replace(_secret("app.py", _token("old"), commit="c1"), confidence=0.7)
+        current = dataclass_replace(
+            _secret("app.py", "other", rule="generic-api-key"), confidence=0.7
+        )
+        adjust_confidence([history, current], ContextAdjustmentConfig(), tmp_path)
+        assert (history.confidence, current.confidence) == (0.7, 0.7)
+
+    def test_csv_column_not_assigned_from_todays_file(self, tmp_path):
+        (tmp_path / "data.csv").write_text(f"name,token\nexample,{_token('old')}\n")
+        history = dataclass_replace(_secret("data.csv", _token("old"), commit="c1"), line_number=2)
+        current = dataclass_replace(_secret("data.csv", _token("old")), line_number=2)
+        Scanner(ZeppelinConfig())._assign_csv_columns([history, current], tmp_path)
+        assert history.csv_column_index is None
+        assert current.csv_column_index == 1
+
+
 @needs_gitleaks
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
 def test_cli_dubious_ownership_exits_255(tmp_path):
@@ -490,3 +564,25 @@ def test_cli_dubious_ownership_exits_255(tmp_path):
     assert proc.returncode == 255, proc.stderr + proc.stdout
     assert "safe.directory" in proc.stderr
     assert "GREEN" not in proc.stdout
+
+
+@needs_gitleaks
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
+def test_cli_inline_allow_does_not_accept_history(tmp_path):
+    """End to end: today's inline allow on the same line does not accept the
+    secret that line held in an earlier commit."""
+    repo = _repo(tmp_path / "repo")
+    _write(repo, "inl.py", f"import os\nGITHUB_TOKEN = '{_token('inline')}'\n")
+    _commit(repo, "one")
+    _write(
+        repo,
+        "inl.py",
+        "import os\nGITHUB_TOKEN = 'dummy'  # zeppelin: allow(github-pat, reason=\"docs\")\n",
+    )
+    _commit(repo, "two")
+    (repo / ".zeppelin.toml").write_text(
+        'scan_history = true\n[plugins]\nenabled = ["gitleaks"]\n'
+    )
+    proc = _run_cli(repo)
+    assert proc.returncode == 2, proc.stderr + proc.stdout
+    assert "github-pat [history] inl.py:2" in proc.stdout
