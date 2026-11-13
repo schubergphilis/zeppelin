@@ -2699,7 +2699,6 @@ class TestPluginOptionValidation:
             ('[plugins.regex_pii]\nenabled_detectors = ["bsn", "ssnn"]\n', ["ssnn"]),
             ('[plugins.secrets_regex]\nenabled_detectors = ["jwt", "JWT"]\n', ["JWT"]),
             # unknown key, legacy alias type-checked as its target
-            ("[plugins.gitleaks]\nconfidance = 0.5\n", ["confidance", "[plugins.gitleaks]"]),
             ('[plugins.gitleaks]\nconfidence = "high"\n', ["confidence"]),
         ],
     )
@@ -2735,6 +2734,49 @@ class TestPluginOptionValidation:
         # Not coerced: the cache key hashes the options as written.
         assert type(cfg.plugin_config("presidio_pii")["min_score"]) is int
         assert cfg.plugin_config("gitleaks") == {"confidence": 0.5}
+
+    def test_unknown_option_in_repo_layer_raises(self, tmp_path):
+        _assert_rejected(
+            tmp_path,
+            "repo",
+            "[plugins.gitleaks]\nconfidance = 0.5\n",
+            "confidance",
+            "[plugins.gitleaks]",
+        )
+
+    def test_unknown_option_in_org_layer_is_dropped_with_a_warning(self, tmp_path, caplog):
+        """A shared org file may carry options of a newer Zeppelin version."""
+        with caplog.at_level("WARNING", logger="zeppelin.config"):
+            cfg = _load_layer(
+                tmp_path,
+                "org",
+                "[plugins.infrastructure]\nflag_future_option = true\n"
+                "flag_common_defaults = true\n",
+            )
+        assert cfg.plugin_config("infrastructure") == {"flag_common_defaults": True}
+        assert "flag_future_option" in caplog.text
+        assert str(tmp_path / "org" / ".zeppelin.toml") in caplog.text
+
+    def test_invalid_known_option_in_org_layer_still_raises_next_to_an_unknown_one(self, tmp_path):
+        _assert_rejected(
+            tmp_path,
+            "org",
+            "[plugins.infrastructure]\nflag_future_option = true\n"
+            'flag_common_defaults = "false"\n',
+            "flag_common_defaults",
+        )
+
+    def test_org_unknown_option_does_not_mask_the_repo_layer(self, tmp_path):
+        (tmp_path / "org").mkdir()
+        (tmp_path / "org" / ".zeppelin.toml").write_text(
+            "[plugins.infrastructure]\nflag_future_option = true\n"
+        )
+        (tmp_path / "repo").mkdir()
+        repo_toml = tmp_path / "repo" / ".zeppelin.toml"
+        repo_toml.write_text("[plugins.infrastructure]\nflag_future_option = true\n")
+        with pytest.raises(ZeppelinConfigError, match="flag_future_option") as exc_info:
+            load_config(tmp_path / "repo", org_config_dir=tmp_path / "org")
+        assert str(repo_toml) in str(exc_info.value)
 
     def test_unregistered_plugin_options_are_kept_as_written(self, tmp_path):
         cfg = _load_layer(tmp_path, "repo", '[plugins.acme_plugin]\nkey = "value"\n')

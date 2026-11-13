@@ -411,19 +411,13 @@ The system SHALL reject a `nan` or infinite value for every numeric key, and a n
 
 ### Requirement: plugin-option-validation
 
-The system SHALL validate each `[plugins.<name>]` table of every layer against the `config_schema()` of the registered plugin `<name>`, and SHALL raise a configuration error naming the key and the file for a key the schema does not declare, a value that is not of the declared type (`int` excludes floats and booleans, `float` accepts integers), a number outside `min` / `max`, or a value outside `choices`. A plugin that is not registered or declares no schema SHALL NOT be validated.
+The system SHALL validate each `[plugins.<name>]` table of every layer against the `config_schema()` of the registered plugin `<name>`, and SHALL raise a configuration error naming the key and the file for a value that is not of the declared type (`int` excludes floats and booleans, `float` accepts integers), a number outside `min` / `max`, or a value outside `choices`. A plugin that is not registered or declares no schema SHALL NOT be validated.
 
 #### Scenario: string boolean plugin option is rejected
 
 - GIVEN a `.zeppelin.toml` with `[plugins.infrastructure] flag_common_defaults = "false"`
 - WHEN configuration is loaded
 - THEN a configuration error is raised whose message contains the file path and `flag_common_defaults`
-
-#### Scenario: unknown plugin option is rejected
-
-- GIVEN a `.zeppelin.toml` with `[plugins.gitleaks] confidance = 0.5`
-- WHEN configuration is loaded
-- THEN a configuration error is raised whose message contains the file path and `confidance`
 
 #### Scenario: out-of-range plugin option is rejected
 
@@ -448,6 +442,29 @@ The system SHALL validate each `[plugins.<name>]` table of every layer against t
 - GIVEN a `.zeppelin.toml` with `[plugins.acme_plugin] key = "value"` and no plugin named `acme_plugin` registered
 - WHEN configuration is loaded
 - THEN no error is raised and the config for `acme_plugin` is `{"key": "value"}`
+
+### Requirement: plugin-option-unknown-keys
+
+A `[plugins.<name>]` key that the schema of the registered plugin `<name>` does not declare SHALL be a configuration error naming the key and the file in the repository layer. In the org layer the system SHALL instead log a warning naming the key and the file and ignore the key: one org file is shared by repositories pinned to different Zeppelin versions, and an option added for a newer version must not fail every older pipeline.
+
+#### Scenario: unknown plugin option is rejected in the repository layer
+
+- GIVEN a repository `.zeppelin.toml` with `[plugins.gitleaks] confidance = 0.5`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `confidance`
+
+#### Scenario: unknown plugin option is ignored in the org layer
+
+- GIVEN an org `.zeppelin.toml` with `[plugins.infrastructure] flag_future_option = true` and `flag_common_defaults = true`
+- WHEN configuration is loaded with `--org-config`
+- THEN a warning naming the org file and `flag_future_option` is logged
+- AND the infrastructure config is `{"flag_common_defaults": true}`
+
+#### Scenario: invalid known option in the org layer is still rejected
+
+- GIVEN an org `.zeppelin.toml` with `[plugins.infrastructure] flag_common_defaults = "false"`
+- WHEN configuration is loaded with `--org-config`
+- THEN a configuration error is raised whose message contains the org file path and `flag_common_defaults`
 
 ### Requirement: tui-section-parsing
 
