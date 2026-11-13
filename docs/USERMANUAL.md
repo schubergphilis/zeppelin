@@ -1750,7 +1750,7 @@ All inputs are optional — defaults give you full scanning out of the box.
 | `spacy-model-sha256` | digest of the 3.8.0 wheel | SHA-256 of `en_core_web_lg-<version>-py3-none-any.whl`. Required when you change `spacy-model-version` |
 | `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
 | `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
-| `scan-args` | `""` | Additional arguments for `zeppelin scan` |
+| `scan-args` | `""` | Additional arguments for `zeppelin scan`. Bash evaluates them as written, so quotes and redirections work; never put untrusted text such as a PR title in them |
 
 `presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
 

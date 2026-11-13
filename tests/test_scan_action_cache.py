@@ -228,7 +228,8 @@ def test_model_check_runs_whenever_presidio_is_enabled():
 
 
 def _run_model_check(runner_temp: Path, model_version: str) -> subprocess.CompletedProcess[str]:
-    script = _model_check_step()["run"]
+    step = _model_check_step()
+    script = step["run"]
     values = {"inputs.spacy-model-version": model_version, "runner.temp": str(runner_temp)}
 
     def value(match: re.Match[str]) -> str:
@@ -241,9 +242,17 @@ def _run_model_check(runner_temp: Path, model_version: str) -> subprocess.Comple
     # A PATH without the venv: the check must name the venv's interpreter itself,
     # or a system python could answer for a broken venv.
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
+    env.update({k: _EXPR.sub(value, str(v)) for k, v in (step.get("env") or {}).items()})
     return subprocess.run(
         [*CI_SHELL, "-c", rendered], capture_output=True, text=True, env=env, check=False
     )
+
+
+def test_model_check_does_not_execute_the_version(tmp_path):
+    marker = tmp_path / "pwned"
+    result = _run_model_check(tmp_path, f"3.8.0$(touch {marker})")
+    assert result.returncode != 0
+    assert not marker.exists(), "spacy-model-version was executed as shell"
 
 
 def _runner_temp_with(tmp: Path, python: Path) -> Path:
@@ -392,6 +401,18 @@ def _validates(name: str, value: str, tmp: Path) -> bool:
         return True
     result, _ = _run_step(step, _inputs_with(**{name: value}), tmp)
     return result.returncode == 0
+
+
+# scan-args is a shell fragment by contract: callers pass quoted globs and redirections.
+SHELL_FRAGMENT_INPUTS = {"scan-args"}
+
+
+def test_run_scripts_take_inputs_through_env_only():
+    """`${{ inputs.x }}` inside a script is pasted in as shell code before bash runs."""
+    for step in _steps():
+        script = str(step.get("run", ""))
+        named = {name for expr in _EXPR.findall(script) for name in _INPUT_REF.findall(expr)}
+        assert named <= SHELL_FRAGMENT_INPUTS, f"{step.get('name')}: {sorted(named)}"
 
 
 def test_inputs_are_validated_before_anything_reads_them():

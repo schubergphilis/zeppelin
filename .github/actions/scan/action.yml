@@ -239,8 +239,9 @@ runs:
     - name: Verify spaCy model
       if: inputs.presidio == 'true'
       shell: bash
+      env:
+        EXPECTED: ${{ inputs.spacy-model-version }}
       run: |
-        EXPECTED="${{ inputs.spacy-model-version }}"
         if ! FOUND="$("${{ runner.temp }}/zeppelin-venv/bin/python" -c 'from importlib.metadata import version; print(version("en_core_web_lg"))')"; then
           echo "::error::en_core_web_lg is not installed in the Zeppelin venv (expected ${EXPECTED}). If the venv was restored from the cache, delete the zeppelin-deps cache entries (Actions > Caches, or gh cache delete) and re-run."
           exit 1
@@ -277,6 +278,7 @@ runs:
       env:
         INPUT_PRESIDIO: ${{ inputs.presidio }}
         INPUT_GITLEAKS: ${{ inputs.gitleaks }}
+        RESULT_JSON_PATH: ${{ inputs.result-json-path }}
       run: |
         DISABLE_ARGS=""
         if [ "$INPUT_PRESIDIO" != "true" ]; then
@@ -288,9 +290,10 @@ runs:
         # An array, not a string: the path is a single argument and must survive
         # word-splitting, unlike DISABLE_ARGS and scan-args which rely on it.
         SUMMARY_ARGS=()
-        if [ -n "${{ inputs.result-json-path }}" ]; then
-          SUMMARY_ARGS=(--summary-json-out "${{ inputs.result-json-path }}")
+        if [ -n "$RESULT_JSON_PATH" ]; then
+          SUMMARY_ARGS=(--summary-json-out "$RESULT_JSON_PATH")
         fi
+        # scan-args stays a shell fragment: callers pass quoted globs and redirections.
         zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
 
     # always() so a RED/AMBER scan (non-zero exit) still saves the cache, but
