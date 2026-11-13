@@ -1,7 +1,10 @@
 """Gitleaks wrapper plugin for secret scanning.
 
 Wraps the Gitleaks CLI tool (https://github.com/gitleaks/gitleaks) to detect
-secrets in a repository. The plugin fails loud: if gitleaks cannot start (binary absent) it raises
+secrets in a repository. The working tree is always scanned; with
+``scan_history`` the git history is scanned as well, in a second gitleaks run.
+
+The plugin fails loud: if gitleaks cannot start (binary absent) it raises
 ``PluginInitError``; if it started but could not complete (timeout, error
 exit, unexpected subprocess error, a report that is missing, unreadable or
 malformed) it raises ``PluginExecutionError``. A configured secret scanner that
@@ -55,8 +58,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
+from zeppelin.gitutil import git_toplevel
 from zeppelin.models import Category, Finding, ScanContext, Severity
-from zeppelin.pathutil import escape_undecodable
+from zeppelin.pathutil import escape_undecodable, match_glob
 from zeppelin.plugins.base import (
     ConfigOption,
     PluginExecutionError,
@@ -379,6 +383,14 @@ def _report_error(problem: str) -> PluginExecutionError:
     )
 
 
+def _as_history_finding(finding: Finding, path: str) -> Finding:
+    """*finding* from the history run, at *path* and with its commit in the description."""
+    commit = (finding.commit or "")[:12]
+    note = f"found in git history, commit {commit}; the file and line are as of that commit"
+    description = f"{finding.description} [{note}]" if finding.description else note
+    return dataclasses.replace(finding, file_path=path, description=description)
+
+
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
     {
@@ -586,9 +598,13 @@ class GitleaksPlugin:
             return None
 
     def _run_scan(self, binary: str, context: ScanContext) -> list[Finding]:
-        """Invoke gitleaks detect, parse the JSON report, return findings."""
-        findings = self._run_gitleaks(binary, context.root, history=context.scan_history)
-        return self._filter_excluded(findings, context)
+        """Scan the working tree and, with ``scan_history``, the git history."""
+        findings = self._filter_excluded(
+            self._run_gitleaks(binary, context.root, history=False), context
+        )
+        if not context.scan_history:
+            return findings
+        return findings + self._history_findings(binary, context, findings)
 
     def _run_gitleaks(self, binary: str, root: Path, *, history: bool) -> list[Finding]:
         """Run one ``gitleaks detect`` over *root* and return its parsed report.
@@ -653,6 +669,68 @@ class GitleaksPlugin:
                 )
 
             return self._parse_report(report_path, root, returncode=result.returncode)
+
+    def _history_findings(
+        self, binary: str, context: ScanContext, working_tree: list[Finding]
+    ) -> list[Finding]:
+        """Findings of the git history that the working-tree findings do not already report.
+
+        gitleaks reports history paths relative to the top of the repository
+        and covers the whole repository, so paths are rebased onto the scan
+        root and anything outside it is dropped. The file need not exist any
+        more: a history finding is filtered by the exclude patterns, never by
+        ``context.files``. A history finding with the same file, rule and
+        secret as a working-tree finding adds nothing and is dropped.
+        """
+        top = git_toplevel(context.root)
+        if top is None:
+            logger.warning(
+                "scan_history is set but %s is not in a git work tree: there is no "
+                "history to scan, gitleaks scanned the working tree only",
+                escape_undecodable(str(context.root)),
+            )
+            return []
+        try:
+            prefix = context.root.resolve().relative_to(Path(top).resolve()).as_posix()
+        except ValueError:
+            # Only reachable if git names a top level that does not contain the
+            # root; fail loud rather than misattribute paths.
+            raise PluginExecutionError(
+                "gitleaks",
+                "could not place the scan root inside its git repository, so the git "
+                f"history was not scanned; set scan_history = false, or {_DISABLE_HINT}",
+            ) from None
+        prefix = "" if prefix == "." else _report_spelling(prefix) + "/"
+
+        known = {
+            (_report_spelling(finding.file_path), finding.rule_id, finding.match)
+            for finding in working_tree
+        }
+        kept: list[Finding] = []
+        outside = excluded = duplicate = 0
+        for finding in self._run_gitleaks(binary, context.root, history=True):
+            path = finding.file_path
+            if prefix:
+                if not path.startswith(prefix):
+                    outside += 1
+                    continue
+                path = path[len(prefix) :]
+            if any(match_glob(path, pattern) for pattern in context.exclude_patterns):
+                excluded += 1
+                continue
+            if (path, finding.rule_id, finding.match) in known:
+                duplicate += 1
+                continue
+            kept.append(_as_history_finding(finding, path))
+        logger.debug(
+            "gitleaks history: kept %d finding(s); dropped %d outside the scan root, "
+            "%d in excluded paths, %d also in the working tree",
+            len(kept),
+            outside,
+            excluded,
+            duplicate,
+        )
+        return kept
 
     def _filter_excluded(self, findings: list[Finding], context: ScanContext) -> list[Finding]:
         """Restrict findings to files that are in scope for this scan.

@@ -734,6 +734,8 @@ def _output_rich(
                 flags += " [dim]\\[pii-dataset][/]"
             if finding.metadata.get("file_attribution"):
                 flags += " [yellow]\\[ambiguous-file][/]"
+            if finding.commit:
+                flags += " [yellow]\\[history][/]"
             row = [
                 f"[{cat_style}]{finding.category.value.upper()}[/]",
                 f"{finding.rule_id}{flags}",
@@ -816,6 +818,8 @@ def _output_plain(
             flags += " [pii-dataset]"
         if finding.metadata.get("file_attribution"):
             flags += " [ambiguous-file]"
+        if finding.commit:
+            flags += " [history]"
         line = (
             f"  {finding.category.value.upper()} {finding.rule_id}{flags} "
             f"{finding.display_path}:{finding.line_number or '?'} "

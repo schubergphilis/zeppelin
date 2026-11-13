@@ -11451,3 +11451,31 @@ test_context_enabled = false
         ]
         assert saved["plugins"]["enabled"] == ["structured_pii", "regex_pii", "infrastructure"]
         assert list(saved["thresholds"]) == ["medium", "low", "high"]
+
+
+class TestResultsScreenHistoryFlag:
+    """SPEC plugins-gitleaks/history-presentation: the results table marks a
+    finding from git history with [history]."""
+
+    def test_history_finding_flagged(self):
+        async def _test():
+            from textual.app import App
+            from textual.widgets import DataTable
+
+            history = _finding(file_path="old/.env", commit="0123456789abcdef", plugin="gitleaks")
+            current = _finding(file_path="new.env", plugin="gitleaks")
+            result = _result(TLPLevel.RED, findings=[history, current])
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(ResultsScreen(Path("/tmp"), ZeppelinConfig(), result))
+
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                table = app.screen.query_one(DataTable)
+                rows = [" ".join(map(str, table.get_row_at(i))) for i in range(table.row_count)]
+                assert any("old/.env" in r and "[history]" in r for r in rows), rows
+                assert not any("new.env" in r and "[history]" in r for r in rows), rows
+
+        _run(_test())

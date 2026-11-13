@@ -14,6 +14,7 @@ from zeppelin.models import (
     Finding,
     PluginError,
     PluginSkip,
+    ScanContext,
     ScanResult,
     Severity,
     TLPLevel,
@@ -625,3 +626,14 @@ class TestFormatPluginErrors:
         assert "/home/alice" not in result
         assert "permission denied" not in result
         assert result == "1 plugin raised an error and contributed no findings: gitleaks"
+
+
+class TestScanContext:
+    # SPEC shared-data-models/scan-context: ScanContext created with defaults
+    def test_defaults(self):
+        from pathlib import Path
+
+        context = ScanContext(root=Path("/repo"))
+        assert context.files == []
+        assert context.scan_history is False
+        assert context.exclude_patterns == []

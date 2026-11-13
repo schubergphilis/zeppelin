@@ -242,7 +242,9 @@ class ScanContext:
 
     root: Path  # Repository root (absolute path)
     files: list[Path] = field(default_factory=list)  # Relative paths, post-exclusion filtering
-    scan_history: bool = False  # Whether to include git history
+    scan_history: bool = False  # Also scan git history (set by the scanner for full walks only)
+    # The exclude globs behind ``files``, for paths that are not on disk (git history).
+    exclude_patterns: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

@@ -255,7 +255,14 @@ class Scanner:
             with _phase("discovery"):
                 files = self._discover_files(root)
 
-        context = ScanContext(root=root, files=files, scan_history=self._config.scan_history)
+        # History is scanned only when the scan walked the root itself: a diff,
+        # single-file or explicit-target scan covers a chosen file set.
+        context = ScanContext(
+            root=root,
+            files=files,
+            scan_history=self._config.scan_history and not explicit_file_set,
+            exclude_patterns=self._build_exclude_patterns(),
+        )
 
         _progress("Loading plugins...")
         plugins, plugins_skipped = self._load_plugins()
@@ -587,6 +594,7 @@ class Scanner:
                         root=context.root,
                         files=missed_files,
                         scan_history=context.scan_history,
+                        exclude_patterns=context.exclude_patterns,
                     )
                     start = time.perf_counter()
                     fresh_findings = plugin.scan(reduced_context)

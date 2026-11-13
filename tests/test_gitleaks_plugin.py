@@ -23,6 +23,7 @@ pytestmark = pytest.mark.real_gitleaks
 _PATCH_WHICH = "zeppelin.plugins.gitleaks.shutil.which"
 _PATCH_RUN = "subprocess.run"
 _BINARY = "/usr/local/bin/gitleaks"
+_PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.git_toplevel"
 
 
 def _make_run(report_data, *, returncode: int = 0):
@@ -389,8 +390,8 @@ class TestPluginVersion:
     # cached results, so plugin.version must bump per the cache-invalidation
     # convention in CLAUDE.md. 0.2.2: a finding in a file whose name is not
     # valid UTF-8 is mapped back to that file instead of being filtered out.
-    # 0.3.0: a report that cannot be read in full fails the scan, and a
-    # failed run's error no longer quotes gitleaks' output.
+    # 0.3.0: scan_history adds a history run to the working-tree run, and a
+    # report that cannot be read in full fails the scan.
     def test_version_is_0_3_0(self):
         assert GitleaksPlugin().version == "0.3.0"
 
@@ -946,14 +947,15 @@ class TestScanIntegration:
 
         assert "--no-git" in captured
 
-    # SPEC plugins-gitleaks/cli-invocation: --no-git flag absent when history enabled
-    def test_no_git_flag_absent_when_history_enabled(self, tmp_path):
+    # SPEC plugins-gitleaks/cli-invocation: history adds a run, it does not replace one
+    def test_history_runs_in_addition_to_working_tree(self, tmp_path):
         plugin = GitleaksPlugin()
         context = ScanContext(root=tmp_path, scan_history=True)
-        captured: list[str] = []
+        captured: list[list[str]] = []
 
         def fake_run(cmd, **kwargs):
-            captured.extend(cmd)
+            if "detect" in cmd:
+                captured.append(list(cmd))
             result = MagicMock()
             result.returncode = 0
             result.stdout = ""
@@ -967,10 +969,13 @@ class TestScanIntegration:
         with (
             patch(_PATCH_WHICH, return_value=_BINARY),
             patch(_PATCH_RUN, side_effect=fake_run),
+            patch(_PATCH_TOPLEVEL, return_value=str(tmp_path)),
         ):
             plugin.scan(context)
 
-        assert "--no-git" not in captured
+        assert len(captured) == 2
+        assert "--no-git" in captured[0]
+        assert "--no-git" not in captured[1]
 
     # SPEC plugins-gitleaks/cli-invocation: error exit code raises (converted)
     def test_error_exit_code_raises(self, tmp_path):
