@@ -56,9 +56,37 @@ Every installed tool version (Zeppelin, spaCy model, gitleaks) SHALL be controll
 - WHEN inspected
 - THEN inputs `python-version`, `gitleaks-version`, and `spacy-model-version` each declare an explicit default that names a specific version
 
+### Requirement: download-verification
+
+Every tool the action downloads from a release (the gitleaks tarball, the spaCy model wheel) SHALL be checked against a pinned SHA-256 before it is extracted or installed, and a mismatch SHALL fail the job. The digests are inputs (`gitleaks-sha256`, `spacy-model-sha256`) defaulting to the digests of the default versions. A checksum file from the same release SHALL NOT be used instead: whoever can replace the asset can replace it too.
+
+#### Scenario: a replaced release asset is rejected
+
+- GIVEN the default inputs, and a gitleaks tarball or model wheel whose content differs from the pinned digest
+- WHEN the action downloads it
+- THEN the step fails, and the tarball is not extracted or the wheel is not installed
+
+#### Scenario: a version override without its digest fails loud
+
+- GIVEN `gitleaks-version` (or `spacy-model-version`) set to another version and the matching `-sha256` input left at its default
+- WHEN the action runs with that tool enabled
+- THEN it fails at its first step, before any download, with an error naming the version and the file whose digest to set
+
+#### Scenario: a malformed digest fails loud
+
+- GIVEN an enabled tool whose `-sha256` input is not 64 lowercase hex characters
+- WHEN the action runs
+- THEN it fails at its first step with an error naming the input
+
+#### Scenario: a disabled tool needs no digest
+
+- GIVEN `gitleaks: "false"` (or `presidio: "false"`) and the matching version input changed
+- WHEN the action runs
+- THEN digest validation does not fail for that tool
+
 ### Requirement: dependency-caching
 
-Heavy dependencies (presidio + spaCy model, ~500 MB) SHALL be cached as a virtual environment keyed on the Zeppelin source hash, the exact resolved Python patch version (e.g. `3.13.14`, as reported by the Python setup step — not the requested minor `python-version` input such as `3.13`), and every action input that changes what the venv-build steps install — today `presidio` and `spacy-model-version`. A cache miss SHALL occur when Zeppelin or its dependency declaration (`pyproject.toml`) changes, when the runner's Python patch version changes, OR when any of those inputs changes. The restore and save steps SHALL use the identical key.
+Heavy dependencies (presidio + spaCy model, ~500 MB) SHALL be cached as a virtual environment keyed on the Zeppelin source hash, the exact resolved Python patch version (e.g. `3.13.14`, as reported by the Python setup step — not the requested minor `python-version` input such as `3.13`), and every action input that changes what the venv-build steps install — today `presidio`, `spacy-model-version` and `spacy-model-sha256`. A cache miss SHALL occur when Zeppelin or its dependency declaration (`pyproject.toml`) changes, when the runner's Python patch version changes, OR when any of those inputs changes. The restore and save steps SHALL use the identical key.
 
 The venv-build steps are skipped on a cache hit, so whatever the restored venv contains is what the scan runs with. An input missing from the key lets a venv built for one configuration be replayed for another: a venv saved by a `presidio: false` run lacks the spaCy model, and replaying it for a `presidio: true` run leaves presidio to auto-download whichever model spaCy's compatibility table picks at scan time (slow on every run, not the pinned version, and a fatal plugin-init error when the download fails); a changed `spacy-model-version` would never be installed while the entry lives.
 

@@ -1745,12 +1745,21 @@ All inputs are optional — defaults give you full scanning out of the box.
 |-------|---------|-------------|
 | `python-version` | `"3.13"` | Python version to use |
 | `gitleaks-version` | `"8.30.0"` | Gitleaks version to install |
+| `gitleaks-sha256` | digest of the 8.30.0 tarball | SHA-256 of `gitleaks_<version>_linux_x64.tar.gz`. Required when you change `gitleaks-version` |
 | `spacy-model-version` | `"3.8.0"` | spaCy English NER model version |
+| `spacy-model-sha256` | digest of the 3.8.0 wheel | SHA-256 of `en_core_web_lg-<version>-py3-none-any.whl`. Required when you change `spacy-model-version` |
 | `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
 | `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+| `scan-args` | `""` | Additional arguments for `zeppelin scan`. Bash evaluates them as written, so quotes and redirections work; never put untrusted text such as a PR title in them |
 
 `presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
-| `scan-args` | `""` | Additional arguments for `zeppelin scan` |
+
+The gitleaks tarball and the spaCy model wheel are downloaded from their GitHub releases and checked against a pinned SHA-256 before they are used; a download that does not match fails the job. The default digests belong to the default versions. If you set `gitleaks-version` or `spacy-model-version` to another version, also set the matching `-sha256` input, or the action fails at its first step with an error that names the file to hash. Take the digest from a download you trust, and for gitleaks compare it with the release's `gitleaks_<version>_checksums.txt`:
+
+```bash
+curl -sSfLO https://github.com/gitleaks/gitleaks/releases/download/v8.29.0/gitleaks_8.29.0_linux_x64.tar.gz
+sha256sum gitleaks_8.29.0_linux_x64.tar.gz
+```
 
 #### Examples
 
@@ -1772,20 +1781,26 @@ All inputs are optional — defaults give you full scanning out of the box.
   with:
     scan-args: "--verbose --show-allowed"
 
+# Another gitleaks version needs its digest too
+- uses: schubergphilis/zeppelin/.github/actions/scan@main
+  with:
+    gitleaks-version: "8.29.0"
+    gitleaks-sha256: "<sha256 of gitleaks_8.29.0_linux_x64.tar.gz>"
+
 # Pin to a specific Zeppelin version
 - uses: schubergphilis/zeppelin/.github/actions/scan@v4.0.0
 ```
 
 #### How the action works
 
-1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and fails otherwise
+1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and that a changed tool version comes with its digest, and fails otherwise
 2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
-4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
+3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio`, `spacy-model-version` and `spacy-model-sha256` inputs
+4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv; pip rejects a model wheel that does not match `spacy-model-sha256`
 5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
 6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
-7. Installs gitleaks
-8. Runs `zeppelin scan . --non-interactive`, adding `--no-cache` unless `scan-args` holds `--changed-since` (a diff scan, which never uses the cache) or a cache flag of its own: a `.zeppelin-cache.json` in the checkout must not decide a CI result
+7. Downloads gitleaks, checks the tarball against `gitleaks-sha256`, and only then extracts it
+8. Runs `zeppelin scan . --non-interactive`, adding `--no-cache` unless `scan-args` holds `--changed-since` (a diff scan, which never uses the cache) or a cache flag of its own: a `.zeppelin-cache.json` in the checkout must not decide a CI result.
 9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
 
 Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
@@ -2912,6 +2927,12 @@ AI coding agents like [Claude Code](https://docs.anthropic.com/en/docs/claude-co
 
 The hooks are project-scoped — they apply only to the repository where you install them, not globally.
 
+> **Start Claude Code in the directory that holds `.claude/settings.json`** (normally the repository root). Claude Code reads the shared project settings only from the directory it is started in. Started from a subdirectory, it does not load them, so **neither hook runs** and `@file` content and file reads reach the API unscanned, with no error. `onFailure` cannot catch this, because no hook is configured in that session.
+>
+> To cover sessions started anywhere, install the hooks in your user settings (`~/.claude/settings.json`) or, organisation-wide, in managed settings (`/etc/claude-code/managed-settings.json` on Linux, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS). Copy the scripts to a fixed location such as `~/.claude/hooks/` and use that absolute path in `command` instead of `${CLAUDE_PROJECT_DIR}`. The hooks then run in every project on the machine.
+
+**Requirements:** Claude Code v2.1.295 or later (for `onFailure`, see below), and `python3` and `zeppelin` on the `PATH` of the shell Claude Code runs hooks in.
+
 **Step 1: Copy the hook scripts**
 
 ```bash
@@ -2931,7 +2952,11 @@ Copy the example settings into `.claude/settings.json` in your project root (cre
 cp docs/examples/claude-code/settings.json .claude/settings.json
 ```
 
-See [`docs/examples/claude-code/settings.json`](../examples/claude-code/settings.json) for the full configuration.
+See [`docs/examples/claude-code/settings.json`](../examples/claude-code/settings.json) for the full configuration. Each hook entry sets:
+
+- **`"command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/..."`** — an absolute path to the script. `CLAUDE_PROJECT_DIR` is the directory the session was started in, so the hook still starts after the working directory changes during the session. The quotes keep a project path with spaces intact.
+- **`"onFailure": "block"`** — if a hook cannot start (script missing or not executable), times out, or exits with an unexpected code, Claude Code blocks the prompt or the read instead of letting it through. This field needs Claude Code v2.1.295 or later; older versions let the action proceed when a hook fails.
+- **`"timeout": 120`** on the prompt gate — Claude Code's default for `UserPromptSubmit` hooks is 30 seconds, which a prompt with several `@file` references can exceed on the first scan of a session. With `onFailure` set, a timeout blocks the prompt.
 
 **Step 3: Commit**
 
@@ -2953,7 +2978,20 @@ When you submit a prompt:
 3. If any file is RED or AMBER, the prompt is blocked with a summary of findings
 4. If all files are GREEN (or no `@file` references are present), the prompt proceeds normally
 
-This catches the case where `@file` injects file content directly into the prompt, bypassing the Read tool entirely.
+This catches the case where `@file` injects file content directly into the prompt, bypassing the Read tool entirely (Claude Code does not run `PreToolUse` hooks for `@` mentions).
+
+References are resolved the way Claude Code resolves them, so every form that attaches a file is scanned:
+
+| Prompt text | File scanned |
+|---|---|
+| `look at @app.env, then ...`, `what is in @app.env?` | `app.env` (trailing punctuation dropped) |
+| `@"my notes.txt"` | `my notes.txt` (quoted path with spaces) |
+| `@app.env#L1-5` | `app.env` (line range dropped) |
+| `@~/project/app.env`, `@/abs/path/app.env` | home-relative and absolute paths |
+| `@./config/../app.env` | `app.env` (`.` and `..` resolved lexically, as Claude Code does) |
+| `@~name/app.env` | `~name/app.env` below the working directory (only `~` and `~/` mean the home directory) |
+
+A reference that still does not match a file is retried with shorter forms (for example `@app.env's` scans `app.env`). Email addresses such as `jan@devries.nl` are not references. Directory references are not scanned: Claude Code attaches a file listing for them, not file content.
 
 #### Pre-read gate (PreToolUse → Read)
 
@@ -2962,13 +3000,14 @@ When Claude attempts to read a file:
 1. The hook runs `zeppelin scan <file>` in the background
 2. **GREEN (exit 0)**: read proceeds normally
 3. **RED (exit 2)**: read is blocked. Claude sees an error message and cannot access the file content. The user is told to run `zeppelin scan` or `zeppelin interactive` to review the findings
-4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read
+4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read. The hook returns `permissionDecision: "ask"` inside `hookSpecificOutput`, the shape Claude Code reads for `PreToolUse`. In non-interactive mode (`claude -p`) nobody can answer the prompt, so the read is denied
+5. **Any other exit code** (the scan failed): read is blocked
 
 This is the strongest guardrail — it prevents file content from ever being sent to the Claude API.
 
 ### Performance
 
-Both hooks scan individual files with all plugins enabled, including presidio NER for person name detection. The prompt gate may scan multiple files if the prompt contains several `@file` references. The first scan in a session may have a small delay while the spaCy model loads; subsequent scans use the cache and complete in well under a second.
+Both hooks scan individual files with all plugins enabled, including presidio NER for person name detection. The prompt gate may scan multiple files if the prompt contains several `@file` references. The first scan in a session may have a small delay while the spaCy model loads; subsequent scans use the cache and complete in well under a second. The example settings give the prompt gate 120 seconds; raise `timeout` if your prompts routinely reference many large files.
 
 ### Ensuring `zeppelin` is on the PATH
 
@@ -2985,14 +3024,19 @@ If `which zeppelin` works in your terminal but hooks silently do nothing, this i
 **Virtual environment** — if Zeppelin is installed in a project-local venv, the hooks won't find it unless the venv is activated. You can work around this by editing the hook scripts to use the full path:
 
 ```bash
-# Replace: command -v zeppelin &>/dev/null || exit 0
-# With:
-ZEPPELIN="/path/to/your/venv/bin/zeppelin"
-[ -x "$ZEPPELIN" ] || exit 0
-# Then use $ZEPPELIN instead of zeppelin in the scan command
+# Simplest: put the venv first on the PATH near the top of each hook script
+export PATH="/path/to/your/venv/bin:$PATH"
 ```
 
-**Fail-closed behavior** — if `zeppelin` is not found, both hooks block the action with an error message explaining the issue. This ensures a misconfigured PATH never silently degrades to "no scanning."
+Keep the `command -v zeppelin` check in the scripts: it is what blocks the action when the path is wrong.
+
+**Fail-closed behavior** — both hooks block the action with an error message when:
+
+- `zeppelin` or `python3` is not on the PATH (the prompt gate then blocks every prompt, not only prompts with `@file` references, so a broken setup shows up immediately);
+- the hook input cannot be parsed, or a scan exits with an unexpected code or unreadable output;
+- the hook itself crashes, cannot start, or times out (the last two through `"onFailure": "block"` in the settings).
+
+Once the hooks are loaded, a broken setup therefore never silently degrades to "no scanning". The one silent gap is a session in which the hooks are not loaded at all: Claude Code started outside the directory that holds `.claude/settings.json` (see [Setup](#setup)).
 
 ### Customization
 
@@ -3004,7 +3048,7 @@ ZEPPELIN="/path/to/your/venv/bin/zeppelin"
 zeppelin scan "$FILE_PATH" --format json --non-interactive --disable-plugin gitleaks
 ```
 
-**Use for the whole team vs. personal** — `.claude/settings.json` is project-scoped and shared via git. If you want hooks only for yourself (not the team), use `.claude/settings.local.json` instead — it is gitignored by Claude Code.
+**Use for the whole team vs. personal** — `.claude/settings.json` is project-scoped and shared via git. If you want hooks only for yourself (not the team), use `.claude/settings.local.json` instead — it is gitignored by Claude Code. Claude Code also reads that file from the repository root when started in a subdirectory, but `${CLAUDE_PROJECT_DIR}` is then the subdirectory, so the script is not found and `onFailure` blocks every prompt and read. Start at the repository root, or use an absolute script path there.
 
 ### Limitations
 
