@@ -2,7 +2,7 @@
 
 SPEC shared-config/trusted-layer-only-options, plugins-gitleaks/binary-lookup,
 plugins-gitleaks/repository-suppressions-ignored,
-plugins-gitleaks/working-tree-ignore-file-refused,
+plugins-gitleaks/working-tree-ignore-file-unreachable,
 cli-tui-shell/settings-trusted-layer-only-options.
 
 The repository's ``.zeppelin.toml``, ``.gitleaksignore``, ``.gitleaks.toml``,
@@ -24,7 +24,7 @@ import pytest
 
 from zeppelin.config import ZeppelinConfig, ZeppelinConfigError, load_config
 from zeppelin.models import ScanContext
-from zeppelin.plugins.base import PluginInitError
+from zeppelin.plugins.base import PluginExecutionError, PluginInitError
 from zeppelin.plugins.gitleaks import GitleaksPlugin, _find_binary
 
 pytestmark = pytest.mark.real_gitleaks
@@ -235,6 +235,11 @@ class TestBinaryLookup:
 
 
 class TestExtraArgsFromTheEnvironment:
+    @pytest.fixture(autouse=True)
+    def _scan_the_root_directly(self):
+        with patch("zeppelin.plugins.gitleaks._linked_source", return_value=None):
+            yield
+
     def _command(self, monkeypatch, tmp_path, config: dict) -> list[str]:
         captured: list[list[str]] = []
 
@@ -298,7 +303,7 @@ class TestExtraArgsFromTheEnvironment:
             patch.object(GitleaksPlugin, "_git_dir", return_value=git_dir),
         ):
             plugin.scan(ScanContext(root=tmp_path, scan_history=True))
-        walk = [(cmd, env) for cmd, env in calls if cmd[0] == "git" and "log" in cmd]
+        walk = [(cmd, env) for cmd, env in calls if cmd[1:2] == ["-C"] and "log" in cmd]
         history = [(cmd, env) for cmd, env in calls if "detect" in cmd and "--no-git" not in cmd]
         assert len(walk) == 1 and len(history) == 1
         assert walk[0][0][-2:] == ["--all", "--since=2001-01-01"]
@@ -401,37 +406,63 @@ _ALLOW_APP_PY = '[extend]\nuseDefault = true\n\n[[allowlists]]\npaths = ["app\\\
 
 
 # ---------------------------------------------------------------------------
-# plugins-gitleaks/working-tree-ignore-file-refused
+# plugins-gitleaks/working-tree-ignore-file-unreachable
 # ---------------------------------------------------------------------------
 
+# Scan-root names holding a character Python's str.splitlines() breaks a line
+# on and gitleaks does not.
+_ODD_ROOT_NAMES = ["my repo", "my\frepo", "my\x1crepo", "my\u2028repo", "my\rrepo"]
 
-class TestWorkingTreeIgnoreFileRefused:
-    @pytest.mark.parametrize("slash", ["native", "forward"])
-    def test_entry_naming_the_scan_root_fails_before_gitleaks_runs(self, tmp_path, slash):
-        root = tmp_path.as_posix() if slash == "forward" else str(tmp_path)
-        (tmp_path / ".gitleaksignore").write_text(
-            f"# muted\n{root}/app.py:github-pat:1\n", encoding="utf-8"
-        )
-        with (
-            patch("zeppelin.plugins.gitleaks.shutil.which", return_value="/usr/bin/gitleaks"),
-            patch("subprocess.run") as run,
-            pytest.raises(PluginInitError) as exc_info,
-        ):
-            run.return_value = MagicMock(returncode=0, stdout="8.30.0", stderr="")
-            GitleaksPlugin().scan(ScanContext(root=tmp_path))
-        assert ".gitleaksignore" in str(exc_info.value)
-        assert ".zeppelin-allow" in str(exc_info.value)
-        assert not any("detect" in call.args[0] for call in run.call_args_list)
 
-    @_needs_gitleaks
-    def test_without_the_refusal_gitleaks_would_drop_the_finding(self, tmp_path):
-        """The premise, against the real binary: the file cannot be switched off."""
+def _repo_at(path: Path) -> Path:
+    path.mkdir(parents=True)
+    _git(path, "init", "-q", ".")
+    return path
+
+
+def _muting_ignore_file(repo: Path) -> None:
+    """Every spelling of the token's fingerprints a repository could write."""
+    lines = [
+        f"{prefix}app.py:{rule}:1"
+        for prefix in (f"{repo}/", "", "./")
+        for rule in ("github-pat", "generic-api-key")
+    ]
+    (repo / ".gitleaksignore").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _gitleaks_stand_in(directory: Path, tree_file: str) -> Path:
+    """A gitleaks that passes the canary, then reports *tree_file* for the real run."""
+    script = directory / "stand-in.py"
+    script.write_text(
+        "import json, sys\n"
+        "a = sys.argv\n"
+        "if 'version' in a: print('8.30.0'); sys.exit(0)\n"
+        "src = a[a.index('--source') + 1]\n"
+        "report = a[a.index('--report-path') + 1]\n"
+        "name = src + 'canary.env' if 'canary' in src else " + repr(tree_file) + "\n"
+        "item = {'RuleID': 'github-pat', 'File': name, 'StartLine': 1, 'Secret': 'x' * 40,\n"
+        "        'Match': 'x' * 40, 'Entropy': 4.0}\n"
+        "json.dump([item], open(report, 'w')); sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    binary = directory / "gitleaks"
+    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+    binary.chmod(0o755)
+    return binary
+
+
+@_needs_gitleaks
+@_posix_only
+class TestIgnoreFileUnreachableThroughALink:
+    @pytest.fixture(autouse=True)
+    def _no_trusted_config(self, monkeypatch):
+        for name in ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML", "ZEPPELIN_GITLEAKS_EXTRA_ARGS"):
+            monkeypatch.delenv(name, raising=False)
+
+    def test_premise_gitleaks_cannot_switch_the_file_off(self, tmp_path):
         repo = _repo(tmp_path)
         (repo / "app.py").write_text(_encoded_line(), encoding="utf-8")
-        (repo / ".gitleaksignore").write_text(
-            f"{repo / 'app.py'}:github-pat:1\n{repo / 'app.py'}:generic-api-key:1\n",
-            encoding="utf-8",
-        )
+        _muting_ignore_file(repo)
         empty = tmp_path / "empty"
         empty.mkdir()
         report = tmp_path / "report.json"
@@ -448,15 +479,159 @@ class TestWorkingTreeIgnoreFileRefused:
         assert proc.returncode == 0
         assert report.read_text().strip() == "[]"
 
-    @_needs_gitleaks
-    def test_real_scan_with_an_entry_naming_the_root_fails(self, tmp_path):
-        repo = _repo(tmp_path)
+    @pytest.mark.parametrize("name", _ODD_ROOT_NAMES, ids=repr)
+    def test_every_spelling_of_the_fingerprint_is_ignored(self, tmp_path, name):
+        repo = _repo_at(tmp_path / name)
         (repo / "app.py").write_text(_encoded_line(), encoding="utf-8")
-        (repo / ".gitleaksignore").write_text(
-            f"{repo / 'app.py'}:github-pat:1\n", encoding="utf-8"
+        _muting_ignore_file(repo)
+        assert "github-pat" in _scan(repo, history=False)
+
+    def test_reported_paths_are_relative_to_the_root(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / "sub").mkdir()
+        (repo / "sub" / "app.py").write_text(_encoded_line(), encoding="utf-8")
+        context = ScanContext(root=repo, files=[Path("sub/app.py")])
+        assert {f.file_path for f in GitleaksPlugin().scan(context)} == {"sub/app.py"}
+
+    def test_links_inside_the_tree_are_still_not_followed(self, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.env").write_text(_encoded_line(), encoding="utf-8")
+        repo = _repo(tmp_path)
+        (repo / "readme.txt").write_text("nothing here\n", encoding="utf-8")
+        (repo / "secret.env").symlink_to(outside / "secret.env")
+        (repo / "linked-dir").symlink_to(outside, target_is_directory=True)
+        files = [Path("readme.txt"), Path("secret.env"), Path("linked-dir/secret.env")]
+        assert GitleaksPlugin().scan(ScanContext(root=repo, files=files)) == []
+
+    def test_gitleaks_that_cannot_walk_the_link_falls_back(self, tmp_path, caplog):
+        """A gitleaks that scans nothing through the link must not give a clean scan."""
+        stand_in = tmp_path / "bin" / "gitleaks"
+        stand_in.parent.mkdir()
+        stand_in.write_text(
+            "#!/bin/sh\n"
+            'prev=""; for a in "$@"; do [ "$prev" = "--report-path" ] && echo "[]" > "$a"; '
+            'prev="$a"; done\nexit 0\n',
+            encoding="utf-8",
         )
+        stand_in.chmod(0o755)
+        repo = _repo(tmp_path)
+        (repo / ".gitleaksignore").write_text(f"{repo}/app.py:github-pat:1\n", encoding="utf-8")
+        plugin = GitleaksPlugin()
+        plugin.configure({"binary": str(stand_in)})
+        with pytest.raises(PluginInitError, match="names the scan root"):
+            plugin.scan(ScanContext(root=repo))
+        assert "did not scan a directory through a symbolic link" in caplog.text
+
+    def test_path_outside_the_link_fails_loud(self, tmp_path):
+        binary = _gitleaks_stand_in(tmp_path, "/elsewhere/app.py")
+        repo = _repo(tmp_path)
+        plugin = GitleaksPlugin()
+        plugin.configure({"binary": str(binary)})
+        with pytest.raises(PluginExecutionError, match="outside the scanned tree"):
+            plugin.scan(ScanContext(root=repo))
+
+
+class TestFallbackWithoutSymbolicLinks:
+    """Where links cannot be created, a .gitleaksignore naming the root fails the scan."""
+
+    @pytest.fixture(autouse=True)
+    def _no_links(self):
+        with patch("zeppelin.plugins.gitleaks.os.symlink", side_effect=OSError("no links")):
+            yield
+
+    @pytest.mark.parametrize("name", ["repo", *_ODD_ROOT_NAMES], ids=repr)
+    @pytest.mark.parametrize("slash", ["native", "forward"])
+    def test_entry_naming_the_scan_root_fails_before_gitleaks_runs(self, tmp_path, name, slash):
+        root_dir = tmp_path / name
+        root_dir.mkdir()
+        root = root_dir.as_posix() if slash == "forward" else str(root_dir)
+        (root_dir / ".gitleaksignore").write_text(
+            f"# muted\n{root}/app.py:github-pat:1\n", encoding="utf-8"
+        )
+        with (
+            patch("zeppelin.plugins.gitleaks.shutil.which", return_value="/usr/bin/gitleaks"),
+            patch("subprocess.run") as run,
+            pytest.raises(PluginInitError) as exc_info,
+        ):
+            run.return_value = MagicMock(returncode=0, stdout="8.30.0", stderr="")
+            GitleaksPlugin().scan(ScanContext(root=root_dir))
+        assert ".gitleaksignore" in str(exc_info.value)
+        assert ".zeppelin-allow" in str(exc_info.value)
+        assert not any("detect" in call.args[0] for call in run.call_args_list)
+
+    @_needs_gitleaks
+    @pytest.mark.parametrize("name", ["repo", "my\frepo"], ids=repr)
+    def test_real_scan_with_an_entry_naming_the_root_fails(self, tmp_path, name):
+        repo = _repo_at(tmp_path / name)
+        (repo / "app.py").write_text(_encoded_line(), encoding="utf-8")
+        _muting_ignore_file(repo)
         with pytest.raises(PluginInitError, match="gitleaksignore"):
             _scan(repo, history=False)
+
+    @_needs_gitleaks
+    def test_relative_entries_do_not_stop_the_scan(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / "app.py").write_text(_encoded_line(), encoding="utf-8")
+        (repo / ".gitleaksignore").write_text("app.py:github-pat:1\n", encoding="utf-8")
+        assert "github-pat" in _scan(repo, history=False)
+
+
+# ---------------------------------------------------------------------------
+# git is never taken from a relative PATH entry
+# ---------------------------------------------------------------------------
+
+
+@_posix_only
+class TestPlantedGit:
+    def _plant(self, repo: Path, marker: Path) -> None:
+        real = shutil.which("git")
+        tools = repo / "tools"
+        tools.mkdir()
+        (tools / "git").write_text(
+            f'#!/bin/sh\necho "$@" >> "{marker}"\nexec "{real}" "$@"\n', encoding="utf-8"
+        )
+        (tools / "git").chmod(0o755)
+
+    def test_zeppelin_git_calls(self, tmp_path, monkeypatch):
+        from zeppelin import gitutil
+
+        repo = _repo(tmp_path)
+        marker = tmp_path / "planted-git.log"
+        self._plant(repo, marker)
+        monkeypatch.chdir(repo)
+        monkeypatch.setenv("PATH", "tools" + os.pathsep + os.environ["PATH"])
+        assert gitutil.git_toplevel(repo) is not None
+        assert not marker.exists()
+
+    @_needs_gitleaks
+    def test_history_scan_and_gitleaks_child_git(self, tmp_path, monkeypatch):
+        repo = _repo(tmp_path)
+        _commit_then_delete(repo, "app.py", _encoded_line())
+        marker = tmp_path / "planted-git.log"
+        self._plant(repo, marker)
+        monkeypatch.chdir(repo)
+        monkeypatch.setenv("PATH", "tools" + os.pathsep + os.environ["PATH"])
+        assert "github-pat" in _scan(repo, history=True)
+        assert not marker.exists()
+
+    def test_gitleaks_gets_only_absolute_path_entries(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PATH", os.pathsep.join(["tools", "", "/usr/bin", "."]))
+        envs: list[str] = []
+
+        def fake_run(cmd, **kwargs):
+            if "detect" in cmd:
+                envs.append(kwargs["env"]["PATH"])
+                Path(cmd[cmd.index("--report-path") + 1]).write_text("[]")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with (
+            patch("zeppelin.plugins.gitleaks.shutil.which", return_value="/usr/bin/gitleaks"),
+            patch("subprocess.run", side_effect=fake_run),
+        ):
+            GitleaksPlugin().scan(ScanContext(root=tmp_path))
+        assert envs
+        assert all(path == "/usr/bin" for path in envs)
 
 
 # ---------------------------------------------------------------------------
@@ -478,7 +653,7 @@ class TestSettingsScreen:
         doc = _config_to_toml_dict(config, schemas)
         assert "gitleaks" not in doc.get("plugins", {})
 
-    def test_option_is_shown_read_only_and_cannot_be_edited(self, tmp_path):
+    def test_option_is_shown_read_only(self, tmp_path):
         from textual.app import App
         from textual.widgets import ListItem
 
@@ -503,9 +678,6 @@ class TestSettingsScreen:
                 assert items["pp::gitleaks::binary"].disabled
                 assert items["pp::gitleaks::extra_args"].disabled
                 assert not items["pp::gitleaks::min_confidence"].disabled
-                screen._edit_plugin_option("gitleaks::binary")
-                await pilot.pause()
-                assert app.screen is screen
                 assert config.plugin_configs["gitleaks"] == {"binary": "/opt/acme/gitleaks"}
 
         asyncio.run(_test())

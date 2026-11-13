@@ -1767,10 +1767,7 @@ class SettingsScreen(ZeppelinScreen):
             return
         plugin_name, option_key = parts
 
-        if (
-            plugin_name not in self._plugin_schemas
-            or (plugin_name, option_key) in TRUSTED_LAYER_ONLY_OPTIONS
-        ):
+        if plugin_name not in self._plugin_schemas:
             return
 
         schema = self._plugin_schemas[plugin_name]

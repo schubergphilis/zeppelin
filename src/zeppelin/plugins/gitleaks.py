@@ -51,16 +51,23 @@ import json
 import logging
 import mmap
 import os
+import secrets
 import shlex
 import shutil
 import stat
+import string
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
 from zeppelin.models import Category, Finding, ScanContext, Severity
-from zeppelin.pathutil import escape_undecodable, match_glob
+from zeppelin.pathutil import (
+    absolute_path_entries,
+    escape_undecodable,
+    find_executable,
+    match_glob,
+)
 from zeppelin.plugins.base import (
     ConfigOption,
     PluginExecutionError,
@@ -421,12 +428,25 @@ def _find_binary(name: str) -> str | None:
             "against the current directory; set an absolute path or a command name "
             "looked up on PATH",
         )
-    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
-        if entry and os.path.isabs(entry):
-            found = shutil.which(os.path.join(entry, name))
-            if found is not None:
-                return found
-    return None
+    return find_executable(name)
+
+
+def _gitleaks_env(git_dir: str | None = None) -> dict[str, str]:
+    """The environment gitleaks runs in: ``PATH`` without relative entries, so
+    the ``git`` it starts cannot come from the scanned repository."""
+    env = {**os.environ, "PATH": os.pathsep.join(absolute_path_entries())}
+    if git_dir is not None:
+        env["GIT_DIR"] = git_dir
+        env.pop("GIT_WORK_TREE", None)
+    return env
+
+
+def _git_command(root: Path) -> str:
+    """The git executable, from an absolute ``PATH`` entry; raises if there is none."""
+    git = find_executable("git")
+    if git is None:
+        raise _git_failure(root, "git could not be run (not found in an absolute PATH entry)")
+    return git
 
 
 def _env_extra_args() -> list[str] | None:
@@ -445,10 +465,12 @@ def _env_extra_args() -> list[str] | None:
 def _refuse_working_tree_ignores(root: Path) -> None:
     """Fail if the repository's .gitleaksignore could hide a working-tree finding.
 
-    gitleaks always reads ``<source>/.gitleaksignore`` and no flag switches
-    that off. In the working-tree run a finding's fingerprint starts with the
+    Only used where the scan root cannot be reached through a symbolic link
+    (see ``_linked_source``). gitleaks always reads ``<source>/.gitleaksignore``
+    and no flag switches that off. A working-tree fingerprint starts with the
     file path gitleaks walked, which starts with *root*, so an entry can only
-    match one if it names *root*.
+    match if the file names *root*. The whole text is searched: gitleaks and
+    Python do not split lines on the same characters.
     """
     path = root / ".gitleaksignore"
     if not path.is_file():
@@ -458,20 +480,59 @@ def _refuse_working_tree_ignores(root: Path) -> None:
     except OSError:
         return  # gitleaks cannot read it either, and fails on it
     spellings = {str(root), root.as_posix()}
-    matching = [
-        line.strip()
-        for line in text.splitlines()
-        if any(s in line or s in line.replace("\\", "/") for s in spellings)
-    ]
-    if matching:
+    if any(s in text or s in text.replace("\\", "/") for s in spellings):
         raise PluginInitError(
             "gitleaks",
-            f"{escape_undecodable(str(path))} has {len(matching)} line(s) naming the scan "
-            "root, which would make gitleaks drop working-tree findings without Zeppelin "
-            "seeing them, and gitleaks cannot be told to ignore the file. Accept those "
-            "findings in .zeppelin-allow instead and remove the lines, or "
+            f"{escape_undecodable(str(path))} names the scan root, which would make "
+            "gitleaks drop working-tree findings without Zeppelin seeing them, and "
+            "gitleaks cannot be told to ignore the file. Accept those findings in "
+            ".zeppelin-allow instead and remove the entries, or "
             f"{_DISABLE_HINT}",
         )
+
+
+def _linked_source(binary: str, root: Path, tmpdir: Path, env: dict[str, str]) -> Path | None:
+    """A symbolic link to *root* in *tmpdir*, for the working-tree run; None if unusable.
+
+    gitleaks always applies ``<source>/.gitleaksignore``, matching a line
+    against the path it walked. Through a link whose name nobody can know in
+    advance, no line in the repository can name that path. The link is only
+    used after a canary run shows that this gitleaks scans a directory given
+    as ``<link>/`` and reports paths under the link; otherwise gitleaks could
+    walk nothing and report a clean scan.
+    """
+    link = tmpdir / "tree"
+    canary = tmpdir / "canary"
+    try:
+        canary.mkdir()
+        os.symlink(root, link, target_is_directory=True)
+        os.symlink(canary, tmpdir / "canary-link", target_is_directory=True)
+    except OSError:
+        logger.debug("cannot create symbolic links here; gitleaks scans the root directly")
+        return None
+    token = "ghp_" + "".join(
+        secrets.choice(string.ascii_letters + string.digits) for _ in range(36)
+    )
+    (canary / "canary.env").write_text(f'GITHUB_TOKEN = "{token}"\n', encoding="utf-8")
+    rules = tmpdir / "canary-rules.toml"
+    rules.write_text(_DEFAULT_RULES_CONFIG, encoding="utf-8")
+    report = tmpdir / "canary-report.json"
+    expected = str(tmpdir / "canary-link" / "canary.env")
+    cmd = [binary, "detect", "--no-git", "--source", str(tmpdir / "canary-link") + os.sep]
+    cmd += ["--config", str(rules), "--report-format", "json", "--report-path", str(report)]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=60, check=False, env=env)
+        items = json.loads(report.read_text(encoding="utf-8"))
+        works = any(isinstance(i, dict) and i.get("File") == expected for i in items)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        works = False
+    if not works:
+        logger.warning(
+            "gitleaks did not scan a directory through a symbolic link; it scans the "
+            "root directly, and a .gitleaksignore naming the root fails the scan"
+        )
+        return None
+    return link
 
 
 # gitleaks 8 reads history with `git log -p -U0` and these options, or with the
@@ -539,7 +600,7 @@ def _run_git(root: Path, *args: str) -> str:
     """Run git in *root* and return its output; any failure raises."""
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), *args],
+            [_git_command(root), "-C", str(root), *args],
             capture_output=True,
             encoding="utf-8",
             errors="surrogateescape",
@@ -807,22 +868,30 @@ class GitleaksPlugin:
         environment names a configuration) so ``<source>/.gitleaks.toml`` is
         not loaded. gitleaks always reads ``<source>/.gitleaksignore``: the
         history run therefore gets an empty source and reaches the repository
-        through ``GIT_DIR``, and the working-tree run refuses an ignore file
-        that could match.
+        through ``GIT_DIR``, and the working-tree run walks the root through a
+        randomly named link (see ``_linked_source``).
         """
         target = "git history" if history else "working tree"
         repository = self._git_dir(root) if history else None
-        if not history:
-            _refuse_working_tree_ignores(root)
+        env = _gitleaks_env(repository)
         with tempfile.TemporaryDirectory() as tmpdir:
             report_path = Path(tmpdir) / "gitleaks-report.json"
             empty = Path(tmpdir) / "empty"
             empty.mkdir()
+            source, base = str(empty), root
+            if not history:
+                link = _linked_source(binary, root, Path(tmpdir), env)
+                if link is None:
+                    _refuse_working_tree_ignores(root)
+                    source = str(root)
+                else:
+                    # The trailing separator makes gitleaks walk the link's target.
+                    source, base = str(link) + os.sep, link
             cmd = [
                 binary,
                 "detect",
                 "--source",
-                str(empty if history else root),
+                source,
                 "--report-format",
                 "json",
                 "--report-path",
@@ -835,11 +904,7 @@ class GitleaksPlugin:
                 rules = Path(tmpdir) / "gitleaks-default.toml"
                 rules.write_text(_DEFAULT_RULES_CONFIG, encoding="utf-8")
                 cmd.extend(["--config", str(rules)])
-            env = None
-            if repository is not None:
-                env = {**os.environ, "GIT_DIR": repository}
-                env.pop("GIT_WORK_TREE", None)
-            else:
+            if not history:
                 cmd.append("--no-git")
             cmd.extend(self._run_args)
 
@@ -884,7 +949,10 @@ class GitleaksPlugin:
                     f"extra_args by hand to see it, or {_DISABLE_HINT}",
                 )
 
-            return self._parse_report(report_path, root, returncode=result.returncode)
+            findings = self._parse_report(report_path, base, returncode=result.returncode)
+            if base != root and any(Path(f.file_path).is_absolute() for f in findings):
+                raise _report_error("gitleaks reported a file outside the scanned tree")
+            return findings
 
     def _verify_history_walk(self, root: Path) -> None:
         """Run gitleaks' own git history walk and require it to succeed.
@@ -895,9 +963,9 @@ class GitleaksPlugin:
         with the output discarded costs about half of gitleaks' own history
         run and catches exactly those failures.
         """
-        cmd = ["git", "-C", str(root), "log", "-p", "-U0", *_history_log_opts(self._run_args)]
-        env = {**os.environ, "GIT_DIR": self._git_dir(root)}
-        env.pop("GIT_WORK_TREE", None)
+        git = _git_command(root)
+        cmd = [git, "-C", str(root), "log", "-p", "-U0", *_history_log_opts(self._run_args)]
+        env = _gitleaks_env(self._git_dir(root))
         try:
             proc = subprocess.run(
                 cmd,

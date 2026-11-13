@@ -27,6 +27,15 @@ _PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.GitleaksPlugin._git_top_level"
 _PATCH_GIT_DIR = "zeppelin.plugins.gitleaks.GitleaksPlugin._git_dir"
 
 
+@pytest.fixture(autouse=True)
+def _scan_the_root_directly():
+    """These tests mock subprocess.run: skip the symbolic-link canary run and
+    let gitleaks scan the root directly, as where links cannot be created
+    (covered in test_gitleaks_trust_boundary.py)."""
+    with patch("zeppelin.plugins.gitleaks._linked_source", return_value=None):
+        yield
+
+
 def _make_run(report_data, *, returncode: int = 0):
     """Return a subprocess.run side_effect that writes report_data on detect calls."""
 
