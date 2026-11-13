@@ -42,7 +42,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from zeppelin.allow_entries import AllowEntry, as_raw_entry, entry_problem
-from zeppelin.allowlist import _load_org_allow_file, entry_covers
+from zeppelin.allowlist import entry_covers, load_org_allow_file
 from zeppelin.config import NO_ORG_SCAN_SCOPE_RISK, OrgScanScopeRisk
 from zeppelin.models import Finding, PluginError, PluginSkip, ScanResult
 
@@ -71,7 +71,7 @@ class OrgEntry:
 def load_org_entries(org_config_dir: Path) -> tuple[tuple[OrgEntry, ...], tuple[Path, str] | None]:
     """Load the org allow file's entries, with the parse error if it has one.
 
-    ``_load_org_allow_file`` has already dropped every structurally invalid
+    ``load_org_allow_file`` has already dropped every structurally invalid
     entry, through the same predicate the scanner applies, so what it returns
     needs no second check. Rebuilding a raw dict from an :class:`OrgEntry` to
     re-run that check would reject every entry: the check requires a
@@ -80,7 +80,7 @@ def load_org_entries(org_config_dir: Path) -> tuple[tuple[OrgEntry, ...], tuple[
     A file that could not be parsed yields no entry at all, so no repo entry is
     ever removed on the strength of one nobody could read.
     """
-    raw_entries, errors = _load_org_allow_file(org_config_dir)
+    raw_entries, errors = load_org_allow_file(org_config_dir)
     entries = tuple(
         OrgEntry(
             rule_id=raw.get("rule_id", ""),
