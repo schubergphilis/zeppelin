@@ -117,6 +117,11 @@ def test_cache_key_includes_every_input_the_venv_build_reads():
             {"presidio": "true", "spacy-model-version": "3.9.1"},
             id="model-version-bump-misses",
         ),
+        pytest.param(
+            {"presidio": "true", "spacy-model-version": "3.8.0", "spacy-model-sha256": "a" * 64},
+            {"presidio": "true", "spacy-model-version": "3.8.0", "spacy-model-sha256": "b" * 64},
+            id="model-digest-change-misses",
+        ),
     ],
 )
 def test_cache_key_differs_when_installed_content_differs(first, second):
@@ -127,7 +132,8 @@ def test_cache_key_differs_when_installed_content_differs(first, second):
         def value(match: re.Match[str]) -> str:
             expr = match.group(1).strip()
             if expr.startswith("inputs."):
-                return inputs[expr.removeprefix("inputs.")]
+                name = expr.removeprefix("inputs.")
+                return inputs.get(name, f"<default {name}>")
             # Runner, Python and pyproject components are equal across both runs.
             return f"<{expr}>"
 
@@ -209,6 +215,7 @@ def _model_check_step() -> dict[str, Any]:
         for s in steps[:scan_index]
         if "en_core_web_lg" in str(s.get("run", ""))
         and not _skipped_on_hit(s, _restore_step()["id"])
+        and s.get("id") != "validate-inputs"
     ]
     assert len(candidates) == 1, "expected one model check before the scan that also runs on a hit"
     return candidates[0]
@@ -221,7 +228,8 @@ def test_model_check_runs_whenever_presidio_is_enabled():
 
 
 def _run_model_check(runner_temp: Path, model_version: str) -> subprocess.CompletedProcess[str]:
-    script = _model_check_step()["run"]
+    step = _model_check_step()
+    script = step["run"]
     values = {"inputs.spacy-model-version": model_version, "runner.temp": str(runner_temp)}
 
     def value(match: re.Match[str]) -> str:
@@ -234,9 +242,17 @@ def _run_model_check(runner_temp: Path, model_version: str) -> subprocess.Comple
     # A PATH without the venv: the check must name the venv's interpreter itself,
     # or a system python could answer for a broken venv.
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
+    env.update({k: _EXPR.sub(value, str(v)) for k, v in (step.get("env") or {}).items()})
     return subprocess.run(
         [*CI_SHELL, "-c", rendered], capture_output=True, text=True, env=env, check=False
     )
+
+
+def test_model_check_does_not_execute_the_version(tmp_path):
+    marker = tmp_path / "pwned"
+    result = _run_model_check(tmp_path, f"3.8.0$(touch {marker})")
+    assert result.returncode != 0
+    assert not marker.exists(), "spacy-model-version was executed as shell"
 
 
 def _runner_temp_with(tmp: Path, python: Path) -> Path:
@@ -385,6 +401,36 @@ def _validates(name: str, value: str, tmp: Path) -> bool:
         return True
     result, _ = _run_step(step, _inputs_with(**{name: value}), tmp)
     return result.returncode == 0
+
+
+# scan-args is a shell fragment by contract: callers pass quoted globs and redirections.
+SHELL_FRAGMENT_INPUTS = {"scan-args"}
+
+
+def test_run_scripts_take_inputs_through_env_only():
+    """`${{ inputs.x }}` inside a script is pasted in as shell code before bash runs."""
+    for step in _steps():
+        script = str(step.get("run", ""))
+        named = {name for expr in _EXPR.findall(script) for name in _INPUT_REF.findall(expr)}
+        assert named <= SHELL_FRAGMENT_INPUTS, f"{step.get('name')}: {sorted(named)}"
+
+
+# Caller-controlled values: inputs, event payload fields, and the PR branch name.
+_UNTRUSTED_IN_WORKFLOW = re.compile(r"\binputs\.|\bgithub\.event\.|\bgithub\.head_ref\b")
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    sorted((REPO_ROOT / ".github/workflows").glob("*.yml")),
+    ids=lambda path: path.name,
+)
+def test_workflow_run_scripts_take_inputs_through_env_only(workflow):
+    jobs = yaml.safe_load(workflow.read_text()).get("jobs", {})
+    for job_name, job in jobs.items():
+        for step in job.get("steps") or []:
+            exprs = _EXPR.findall(str(step.get("run", "")))
+            bad = [e.strip() for e in exprs if _UNTRUSTED_IN_WORKFLOW.search(e)]
+            assert not bad, f"{job_name} / {step.get('name')}: {bad}"
 
 
 def test_inputs_are_validated_before_anything_reads_them():

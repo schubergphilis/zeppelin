@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: read
 
 concurrency:
   # Queue runs rather than cancel in-flight ones: the job mutates a draft
@@ -35,6 +36,7 @@ jobs:
       - name: Draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
@@ -48,8 +50,38 @@ jobs:
             LOG_RANGE="${LAST_TAG}..HEAD"
           fi
 
-          # --- Collect commits (subject only, one per line) ---
-          COMMITS=$(git log --pretty=format:"%s" --reverse "$LOG_RANGE" 2>/dev/null || true)
+          # --- Collect changes: merged PR titles, not commit subjects ---
+          # pr-title.yml validates PR titles; commit subjects are never checked.
+          # First parent: one commit per merged PR, or each rebased commit.
+          COMMITS=""
+          declare -A SEEN_PRS=()
+          MERGED_PR='select(.merged_at != null and .base.ref == "main") | "\(.number)\t\(.title)"'
+          MERGE_PR_SUBJECT='^Merge pull request #([0-9]+) '
+          while IFS= read -r sha; do
+            [ -z "$sha" ] && continue
+            PRS=$(gh api "repos/${REPO}/commits/${sha}/pulls" --jq ".[] | $MERGED_PR")
+            SUBJECT=$(git log -1 --format=%s "$sha")
+            # The commit-to-PR lookup can lag right after a merge.
+            if [ -z "$PRS" ] && [[ "$SUBJECT" =~ $MERGE_PR_SUBJECT ]]; then
+              PRS=$(gh api "repos/${REPO}/pulls/${BASH_REMATCH[1]}" --jq "$MERGED_PR")
+            fi
+            if [ -z "$PRS" ]; then
+              # No PR: a merge lists what it merged, any other commit its subject.
+              if git rev-parse -q --verify "${sha}^2" >/dev/null; then
+                MERGED=$(git log --no-merges --reverse --format=%s "${sha}^1..${sha}")
+              else
+                MERGED="$SUBJECT"
+              fi
+              [ -n "$MERGED" ] && COMMITS+="${MERGED}"$'\n'
+              continue
+            fi
+            while IFS=$'\t' read -r number title; do
+              [ -n "${SEEN_PRS[$number]:-}" ] && continue
+              SEEN_PRS[$number]=1
+              COMMITS+="${title} (#${number})"$'\n'
+            done <<< "$PRS"
+          done < <(git log --first-parent --reverse --format=%H "$LOG_RANGE")
+          COMMITS="${COMMITS%$'\n'}"
 
           if [ -z "$COMMITS" ]; then
             echo "No new commits since $LAST_TAG — skipping"
@@ -131,7 +163,7 @@ jobs:
           done
 
           if [ -n "$LAST_TAG" ]; then
-            BODY+=$'\n'"**Full Changelog**: https://github.com/${{ github.repository }}/compare/${LAST_TAG}...${NEXT_TAG}"
+            BODY+=$'\n'"**Full Changelog**: https://github.com/${REPO}/compare/${LAST_TAG}...${NEXT_TAG}"
           fi
 
           # --- Create or update draft release ---
