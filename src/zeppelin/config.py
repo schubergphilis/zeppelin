@@ -33,6 +33,16 @@ _ADDITIVE_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# Plugin options that decide which program runs, or with which arguments. The
+# scanned repository's own .zeppelin.toml may not set them: only the org layer
+# and the environment variable ZEPPELIN_<PLUGIN>_<OPTION> may.
+TRUSTED_LAYER_ONLY_OPTIONS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("gitleaks", "binary"),
+        ("gitleaks", "extra_args"),
+    }
+)
+
 
 class ZeppelinConfigError(Exception):
     """Raised for configuration errors (parse failures, invalid values)."""
@@ -482,10 +492,28 @@ def load_config(
                 raw = tomllib.load(f)
         except tomllib.TOMLDecodeError as e:
             raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
+        _reject_trusted_layer_only_options(raw, config_path)
         _apply_toml(config, raw, layer="repo", source_path=config_path)
 
     config.thresholds.validate()
     return config
+
+
+def _reject_trusted_layer_only_options(raw: Mapping[str, Any], source_path: Path) -> None:
+    """Raise if the repository configuration sets an option in ``TRUSTED_LAYER_ONLY_OPTIONS``."""
+    plugins = raw.get("plugins")
+    if not isinstance(plugins, dict):
+        return
+    for plugin_name, key in sorted(TRUSTED_LAYER_ONLY_OPTIONS):
+        options = plugins.get(plugin_name)
+        if isinstance(options, dict) and key in options:
+            env = f"ZEPPELIN_{plugin_name.upper()}_{key.upper()}"
+            raise ZeppelinConfigError(
+                f"[plugins.{plugin_name}] {key} may not be set in the repository "
+                f"configuration {source_path}: it controls a command Zeppelin runs on "
+                f"the machine scanning the repository. Remove it, and set it in the org "
+                f"configuration (--org-config) or with the {env} environment variable"
+            )
 
 
 def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:

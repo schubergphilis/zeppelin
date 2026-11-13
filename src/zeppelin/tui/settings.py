@@ -35,6 +35,7 @@ from textual.widgets import (
 
 from zeppelin.config import (
     _ADDITIVE_LIST_FIELDS,
+    TRUSTED_LAYER_ONLY_OPTIONS,
     CommandLineOverrides,
     ContextAdjustmentConfig,
     ThresholdConfig,
@@ -276,6 +277,8 @@ def _config_to_toml_dict(
         section: dict[str, Any] = {}
         # Schema keys first (stable order), then hand-edited keys.
         for key in [*schema, *(k for k in pconf if k not in schema)]:
+            if (plugin_name, key) in TRUSTED_LAYER_ONLY_OPTIONS:
+                continue
             default = schema[key].default if key in schema else _MISSING
             current = pconf.get(key, default)
             if current is _MISSING:
@@ -1607,10 +1610,14 @@ class SettingsScreen(ZeppelinScreen):
                     else:
                         display_val = _format_value(current_val)
 
+                    trusted_only = (plugin_name, opt.key) in TRUSTED_LAYER_ONLY_OPTIONS
+                    if trusted_only:
+                        suffix += " [dim](org config or environment only)[/dim]"
                     list_items.append(
                         ListItem(
                             Label(f"  {opt.key}: [{style}]{display_val}[/{style}]{suffix}"),
                             name=f"pp::{plugin_name}::{opt.key}",
+                            disabled=trusted_only,
                         )
                     )
                     # Description
@@ -1760,7 +1767,10 @@ class SettingsScreen(ZeppelinScreen):
             return
         plugin_name, option_key = parts
 
-        if plugin_name not in self._plugin_schemas:
+        if (
+            plugin_name not in self._plugin_schemas
+            or (plugin_name, option_key) in TRUSTED_LAYER_ONLY_OPTIONS
+        ):
             return
 
         schema = self._plugin_schemas[plugin_name]

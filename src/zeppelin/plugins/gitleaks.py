@@ -51,6 +51,7 @@ import json
 import logging
 import mmap
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -58,7 +59,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
-from zeppelin.gitutil import git_toplevel
+from zeppelin.gitutil import git_dir, git_toplevel
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.pathutil import escape_undecodable, match_glob
 from zeppelin.plugins.base import (
@@ -391,6 +392,87 @@ def _as_history_finding(finding: Finding, path: str) -> Finding:
     return dataclasses.replace(finding, file_path=path, description=description)
 
 
+# Trusted-layer overrides of the options a repository's .zeppelin.toml may not
+# set (see TRUSTED_LAYER_ONLY_OPTIONS in zeppelin.config).
+BINARY_ENV = "ZEPPELIN_GITLEAKS_BINARY"
+EXTRA_ARGS_ENV = "ZEPPELIN_GITLEAKS_EXTRA_ARGS"
+
+# gitleaks' built-in rules. Passed with --config so that a .gitleaks.toml in
+# the scanned repository is never loaded in its place.
+_DEFAULT_RULES_CONFIG = "[extend]\nuseDefault = true\n"
+_GITLEAKS_CONFIG_ENVS = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")
+
+
+def _find_binary(name: str) -> str | None:
+    """Absolute path of the gitleaks executable *name*, or None if there is none.
+
+    A bare command name is looked up in the absolute ``PATH`` entries only:
+    relative entries and the current directory (searched first on Windows)
+    resolve against the working directory, which is usually the scanned
+    repository.
+    """
+    if os.path.isabs(name):
+        return shutil.which(name)
+    if os.path.dirname(name):
+        raise PluginInitError(
+            "gitleaks",
+            f"the gitleaks binary {name!r} is a relative path, which would be resolved "
+            "against the current directory; set an absolute path or a command name "
+            "looked up on PATH",
+        )
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        if entry and os.path.isabs(entry):
+            found = shutil.which(os.path.join(entry, name))
+            if found is not None:
+                return found
+    return None
+
+
+def _env_extra_args() -> list[str] | None:
+    """``ZEPPELIN_GITLEAKS_EXTRA_ARGS`` split like a shell would, or None if unset."""
+    raw = os.environ.get(EXTRA_ARGS_ENV)
+    if raw is None:
+        return None
+    try:
+        return shlex.split(raw)
+    except ValueError as exc:
+        raise PluginInitError(
+            "gitleaks", f"{EXTRA_ARGS_ENV} cannot be split into arguments: {exc}"
+        ) from None
+
+
+def _refuse_working_tree_ignores(root: Path) -> None:
+    """Fail if the repository's .gitleaksignore could hide a working-tree finding.
+
+    gitleaks always reads ``<source>/.gitleaksignore`` and no flag switches
+    that off. In the working-tree run a finding's fingerprint starts with the
+    file path gitleaks walked, which starts with *root*, so an entry can only
+    match one if it names *root*.
+    """
+    path = root / ".gitleaksignore"
+    if not path.is_file():
+        return
+    try:
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+    except OSError:
+        return  # gitleaks cannot read it either, and fails on it
+    spellings = {str(root), root.as_posix()}
+    matching = [
+        line.strip()
+        for line in text.splitlines()
+        if any(s in line or s in line.replace("\\", "/") for s in spellings)
+    ]
+    if matching:
+        raise PluginInitError(
+            "gitleaks",
+            f"{escape_undecodable(str(path))} has {len(matching)} line(s) naming the scan "
+            "root, which would make gitleaks drop working-tree findings without Zeppelin "
+            "seeing them, and gitleaks cannot be told to ignore the file. Accept those "
+            "findings in .zeppelin-allow instead and remove the lines, or "
+            f"{_DISABLE_HINT}",
+        )
+
+
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
     {
@@ -465,11 +547,19 @@ class GitleaksPlugin:
     Confidence is computed per finding from gitleaks rule specificity and
     entropy — see ``_compute_confidence`` and the module docstring.
 
+    gitleaks' own suppressions in the scanned repository (``gitleaks:allow``
+    comments, ``.gitleaksignore``, ``.gitleaks.toml``) are not applied:
+    Zeppelin's allow-list is the only way to accept a finding.
+
     Configuration (``[plugins.gitleaks]`` in ``.zeppelin.toml``):
-        binary         Path to gitleaks binary (default: auto-detect via PATH)
+        binary         gitleaks executable: an absolute path, or a command name
+                       looked up on the absolute PATH entries (default:
+                       ``gitleaks``). Org layer or ``ZEPPELIN_GITLEAKS_BINARY``
+                       only, never the repository's own configuration.
         min_confidence Minimum confidence floor for all findings (default: 0.1).
                        Also accepts ``confidence`` for backward compatibility.
-        extra_args     Additional CLI arguments passed to ``gitleaks detect``
+        extra_args     Additional CLI arguments passed to ``gitleaks detect``.
+                       Org layer or ``ZEPPELIN_GITLEAKS_EXTRA_ARGS`` only.
         suppress_placeholder_values
                        List of placeholder strings to suppress (case-insensitive).
                        Findings whose matched value — after stripping surrounding
@@ -479,7 +569,7 @@ class GitleaksPlugin:
     """
 
     name = "gitleaks"
-    version = "0.3.0"
+    version = "0.4.0"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
     # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
@@ -496,6 +586,7 @@ class GitleaksPlugin:
         self._binary: str = "gitleaks"
         self._min_confidence: float = 0.1
         self._extra_args: list[str] = []
+        self._run_args: list[str] = []
         self._suppress_placeholder_values: frozenset[str] = frozenset(
             v.upper() for v in _DEFAULT_PLACEHOLDER_VALUES
         )
@@ -570,13 +661,17 @@ class GitleaksPlugin:
 
     def scan(self, context: ScanContext) -> list[Finding]:
         """Run gitleaks against the repo root and return secret findings."""
-        binary = shutil.which(self._binary)
+        name = os.environ.get(BINARY_ENV) or self._binary
+        binary = _find_binary(name)
         if binary is None:
             raise PluginInitError(
                 "gitleaks",
-                "gitleaks binary not found in PATH; install gitleaks "
-                f"(https://github.com/gitleaks/gitleaks), or {_DISABLE_HINT}",
+                f"gitleaks binary {name!r} not found (only absolute PATH entries are "
+                "searched); install gitleaks (https://github.com/gitleaks/gitleaks), "
+                f"or {_DISABLE_HINT}",
             )
+        env_args = _env_extra_args()
+        self._run_args = self._extra_args if env_args is None else env_args
 
         version = self._get_version(binary)
         logger.info("gitleaks %s found at %s", version or "unknown", binary)
@@ -607,27 +702,60 @@ class GitleaksPlugin:
         return findings + self._history_findings(binary, context, findings)
 
     def _run_gitleaks(self, binary: str, root: Path, *, history: bool) -> list[Finding]:
-        """Run one ``gitleaks detect`` over *root* and return its parsed report.
+        """Run one ``gitleaks detect`` and return its parsed report.
 
         ``history=False`` scans the files on disk (``--no-git``); ``True``
         scans the commits of the git repository *root* lies in.
+
+        No suppression from the scanned repository applies: ``gitleaks:allow``
+        is ignored, the working directory's ``.gitleaksignore`` is not read,
+        and the built-in rules are passed with ``--config`` (unless the
+        environment names a configuration) so ``<source>/.gitleaks.toml`` is
+        not loaded. gitleaks always reads ``<source>/.gitleaksignore``: the
+        history run therefore gets an empty source and reaches the repository
+        through ``GIT_DIR``, and the working-tree run refuses an ignore file
+        that could match.
         """
         target = "git history" if history else "working tree"
+        repository = None
+        if history:
+            repository = git_dir(root)
+            if repository is None:
+                raise PluginExecutionError(
+                    "gitleaks",
+                    "could not find the git directory of the scan root, so the git history "
+                    f"was not scanned; set scan_history = false, or {_DISABLE_HINT}",
+                )
+        else:
+            _refuse_working_tree_ignores(root)
         with tempfile.TemporaryDirectory() as tmpdir:
             report_path = Path(tmpdir) / "gitleaks-report.json"
+            empty = Path(tmpdir) / "empty"
+            empty.mkdir()
             cmd = [
                 binary,
                 "detect",
                 "--source",
-                str(root),
+                str(empty if history else root),
                 "--report-format",
                 "json",
                 "--report-path",
                 str(report_path),
+                "--ignore-gitleaks-allow",
+                "--gitleaks-ignore-path",
+                str(empty),
             ]
-            if not history:
+            if not any(os.environ.get(name) for name in _GITLEAKS_CONFIG_ENVS):
+                rules = Path(tmpdir) / "gitleaks-default.toml"
+                rules.write_text(_DEFAULT_RULES_CONFIG, encoding="utf-8")
+                cmd.extend(["--config", str(rules)])
+            env = None
+            if repository is not None:
+                env = {**os.environ, "GIT_DIR": repository}
+                env.pop("GIT_WORK_TREE", None)
+            else:
                 cmd.append("--no-git")
-            cmd.extend(self._extra_args)
+            cmd.extend(self._run_args)
 
             try:
                 result = subprocess.run(
@@ -636,6 +764,7 @@ class GitleaksPlugin:
                     text=True,
                     timeout=300,
                     check=False,
+                    env=env,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise PluginExecutionError(

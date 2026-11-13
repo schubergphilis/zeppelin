@@ -24,6 +24,7 @@ _PATCH_WHICH = "zeppelin.plugins.gitleaks.shutil.which"
 _PATCH_RUN = "subprocess.run"
 _BINARY = "/usr/local/bin/gitleaks"
 _PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.git_toplevel"
+_PATCH_GIT_DIR = "zeppelin.plugins.gitleaks.git_dir"
 
 
 def _make_run(report_data, *, returncode: int = 0):
@@ -391,9 +392,10 @@ class TestPluginVersion:
     # convention in CLAUDE.md. 0.2.2: a finding in a file whose name is not
     # valid UTF-8 is mapped back to that file instead of being filtered out.
     # 0.3.0: scan_history adds a history run to the working-tree run, and a
-    # report that cannot be read in full fails the scan.
-    def test_version_is_0_3_0(self):
-        assert GitleaksPlugin().version == "0.3.0"
+    # report that cannot be read in full fails the scan. 0.4.0: gitleaks'
+    # own suppressions in the scanned repository no longer apply.
+    def test_version_is_0_4_0(self):
+        assert GitleaksPlugin().version == "0.4.0"
 
 
 class TestConvert:
@@ -970,6 +972,7 @@ class TestScanIntegration:
             patch(_PATCH_WHICH, return_value=_BINARY),
             patch(_PATCH_RUN, side_effect=fake_run),
             patch(_PATCH_TOPLEVEL, return_value=str(tmp_path)),
+            patch(_PATCH_GIT_DIR, return_value=str(tmp_path / ".git")),
         ):
             plugin.scan(context)
 
@@ -1506,7 +1509,8 @@ def test_placeholder_debug_line_escapes_hostile_file_name_real_gitleaks(tmp_path
     """Real gitleaks, real plugin path: a placeholder finding in a file whose
     name holds a terminal escape and a newline is logged at DEBUG on a single
     line with the control characters escaped."""
-    (tmp_path / ".gitleaks.toml").write_text(
+    rules = tmp_path / "org-gitleaks.toml"
+    rules.write_text(
         "[[rules]]\n"
         'id = "exampleco-placeholder-token"\n'
         "regex = '''exampleco_token\\s*=\\s*\"(CHANGEME)\"'''\n"
@@ -1514,6 +1518,7 @@ def test_placeholder_debug_line_escapes_hostile_file_name_real_gitleaks(tmp_path
     )
     (tmp_path / _HOSTILE_NAME).write_text('exampleco_token = "CHANGEME"\n')
     plugin = GitleaksPlugin()
+    plugin.configure({"extra_args": ["--config", str(rules)]})
     context = ScanContext(root=tmp_path, files=[Path(_HOSTILE_NAME)])
     with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
         assert plugin.scan(context) == []

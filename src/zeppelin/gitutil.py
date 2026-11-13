@@ -91,6 +91,14 @@ def git_toplevel(path: Path) -> str | None:
     return top or None
 
 
+def git_dir(path: Path) -> str | None:
+    """Return the absolute path of the git directory of the repository ``path`` is in, or None."""
+    result = run_git(path, ["rev-parse", "--absolute-git-dir"])
+    if result is None:
+        return None
+    return result.strip() or None
+
+
 def git_head_sha(path: Path) -> str | None:
     """Return the HEAD commit SHA, or None when unavailable."""
     result = run_git(path, ["rev-parse", "HEAD"])
