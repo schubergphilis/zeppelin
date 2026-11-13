@@ -14,7 +14,7 @@ from pathlib import Path
 
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.cache import CACHE_FILENAME, ScanCache, compute_config_hash, compute_file_hash
-from zeppelin.config import ZeppelinConfig
+from zeppelin.config import ZeppelinConfig, symlink_on_named_file_path
 from zeppelin.fileutil import is_regular_file
 from zeppelin.models import (
     Category,
@@ -167,10 +167,10 @@ class Scanner:
                 read, no cache write, no plugin load — so a caller can report
                 it as a usage error with nothing left on disk.
         """
-        # A symlink named as the scan target is not followed unless it points
-        # to a directory; it is framed by its own location, not its target's.
+        # A named file that is a symlink, or is reached through one inside a
+        # project, is not followed; it is framed by its own location.
         named_root = root
-        root_is_file_link = _is_link_to_non_directory(root)
+        root_is_file_link = _refused_named_file(root)
         root = root.resolve()
 
         scan_start = time.perf_counter()
@@ -216,7 +216,8 @@ class Scanner:
         explicit_file_set = single_file_mode or changed_files is not None or targets is not None
         if single_file_mode and root_is_file_link:
             logger.warning(
-                "Not scanning %s: it is a symbolic link, and symbolic links are not followed",
+                "Not scanning %s: it is or is reached through a symbolic link, "
+                "and symbolic links are not followed",
                 printable_path(named_root),
             )
             link_parent = named_root.absolute().parent.resolve()
@@ -358,15 +359,17 @@ class Scanner:
         raises rather than being silently dropped, which would shrink the scan
         set without telling anyone. The scan root itself is a legal target.
 
-        A target that is itself a symlink to anything but a directory is not
-        followed: it is left out with a warning, wherever it points.
+        A target that is a symlink to anything but a directory, or a file
+        reached through a symlink inside a project, is not followed: it is left
+        out with a warning, wherever it points.
         """
         resolved: list[Path] = []
         for target in targets:
             named = target if target.is_absolute() else root / target
-            if _is_link_to_non_directory(named):
+            if _refused_named_file(named):
                 logger.warning(
-                    "Not scanning %s: it is a symbolic link, and symbolic links are not followed",
+                    "Not scanning %s: it is or is reached through a symbolic link, "
+                    "and symbolic links are not followed",
                     printable_path(target),
                 )
                 continue
@@ -925,9 +928,9 @@ def _worst_tlp(a: TLPLevel, b: TLPLevel) -> TLPLevel:
     return a if order[a] >= order[b] else b
 
 
-def _is_link_to_non_directory(path: Path) -> bool:
-    """Whether *path* is a symlink whose target is not a directory (or is missing)."""
-    return path.is_symlink() and not path.is_dir()
+def _refused_named_file(path: Path) -> bool:
+    """Whether *path* names a non-directory that must not be read through a symlink."""
+    return not path.is_dir() and symlink_on_named_file_path(path) is not None
 
 
 def _regular_file_in_tree(root: Path, rel: Path) -> bool:

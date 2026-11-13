@@ -2033,11 +2033,19 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 ### Requirement: symlink-path-arguments
 
-The scan command SHALL follow a PATH argument that is a symbolic link only when it points to a directory; that directory is then used exactly as if its real path had been given. A PATH that is a symlink to anything else SHALL NOT be scanned, and a warning naming it SHALL be printed to stderr. When no PATH remains, the command SHALL exit with a usage error (exit code 2) rather than scan nothing.
+The scan command SHALL follow a PATH argument that is a symbolic link only when it points to a directory; that directory is then used exactly as if its real path had been given. A PATH that is a symlink to anything else SHALL NOT be scanned, and a warning naming it SHALL be printed to stderr. When no PATH remains, the command SHALL exit with code 255 rather than scan nothing.
 
 #### Rule: why named files are not followed
 
-Path lists are often derived from the repository itself (for example `git diff --name-only` piped into the command), so a link named that way is as untrusted as one found by discovery. Exiting with a usage error when nothing remains avoids a GREEN result for zero files.
+Path lists are often derived from the repository itself (for example `git diff --name-only` piped into the command), so a link named that way is as untrusted as one found by discovery. Exiting when nothing remains avoids a GREEN result for zero files. The exit code is 255, not a click usage error, because exit 2 means RED.
+
+#### Rule: a named file reached through a symlink
+
+A PATH that is not a directory SHALL also be refused, with the same warning and exit code, when the way to it passes through a symlink that sits inside a project: a directory that holds, or lies below a directory that holds, `.zeppelin.toml`, `.zeppelin-allow`, `.zeppelin-cache.json` or `.git`. The path is followed component by component and link by link, so `..` and chains of links are judged where they lead. A symlink outside every project (for example `~/checkout` pointing at a repository) is the operator's own and is followed. A PATH that is a directory is followed whatever links lead to it.
+
+#### Rule: interactive and ui
+
+The `interactive` and `ui` commands SHALL apply the same rules to their PATH argument, with the same warning and exit code 255, before the terminal UI starts.
 
 #### Scenario: symlinked scan root directory
 
@@ -2050,7 +2058,20 @@ Path lists are often derived from the repository itself (for example `git diff -
 - GIVEN `notes.txt`, a symlink to a file
 - WHEN `zeppelin scan notes.txt` runs
 - THEN stderr warns that `notes.txt` is not scanned because it is a symbolic link
-- AND the command exits with code 2 without scanning
+- AND the command exits with code 255 without scanning
+
+#### Scenario: named file behind a symlinked directory in a project
+
+- GIVEN a repository holding `.zeppelin.toml` and `linked`, a symlink to a directory outside the repository
+- WHEN `zeppelin scan linked/more.txt` or `zeppelin interactive linked/more.txt` runs
+- THEN stderr warns that the way to `linked/more.txt` goes through the symbolic link `linked`
+- AND the command exits with code 255 without reading the file
+
+#### Scenario: operator's link to a checkout
+
+- GIVEN `checkout`, a symlink outside any project that points to a repository
+- WHEN `zeppelin scan checkout/src/app.py` runs
+- THEN `src/app.py` is scanned
 
 #### Scenario: symlink among several PATHs
 

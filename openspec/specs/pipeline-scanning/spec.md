@@ -671,7 +671,11 @@ Each skipped link SHALL be logged at debug level (shown with `--verbose`) as `Sk
 
 #### Rule: single-file scan root
 
-A scan root that is a symlink to a directory SHALL be resolved and scanned as that directory. A scan root that is a symlink to anything else SHALL NOT be scanned: the scan covers no files, a warning names the link, and the scan is framed by the link's own directory, not its target's.
+A scan root that is a symlink to a directory SHALL be resolved and scanned as that directory. A scan root that is not a directory and is itself a symlink, or is reached through a symlink inside a project (the rule of `symlink-path-arguments` in `cli-interface`), SHALL NOT be scanned: the scan covers no files, a warning names it, and the scan is framed by the named path's own directory, not its target's. The same applies to a named file in `explicit-target-set-mode`.
+
+#### Known tradeoff: links created during the scan
+
+The no-follow reader refuses a symlink in the last path component only (`O_NOFOLLOW`). A directory replaced by a symlink after discovery and before a read is not detected.
 
 #### Scenario: link to a file outside the repository is not read
 

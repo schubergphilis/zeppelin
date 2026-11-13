@@ -150,7 +150,7 @@ and `--format result-json` / `--summary-json-out` report `scan_mode: "partial"` 
 
 ### Symbolic links
 
-Zeppelin never follows a symbolic link inside the scanned tree, whether it points to a file or a directory, inside or outside the repository. A link is not read and produces no findings; this holds for full scans, named directories and [diff scans](#31-diff-scan-mode). A link to a file elsewhere in the same repository loses nothing: that file is scanned under its own path. A link to a file outside the repository, or to an excluded file such as `.git/config`, is exactly what a repository author could use to make a CI scan read files on the runner, so it is skipped.
+Zeppelin never follows a symbolic link it finds inside the scanned tree, whether it points to a file or a directory, inside or outside the repository. A link is not read and produces no findings; this holds for full scans, named directories and [diff scans](#31-diff-scan-mode). Links in the path you name on the command line follow the rules below. A link to a file elsewhere in the same repository loses nothing: that file is scanned under its own path. A link to a file outside the repository, or to an excluded file such as `.git/config`, is exactly what a repository author could use to make a CI scan read files on the runner, so it is skipped.
 
 Skipped links are listed with `--verbose`:
 
@@ -158,7 +158,15 @@ Skipped links are listed with `--verbose`:
 zeppelin.scanner: Skipping symbolic link: notes.txt
 ```
 
-A PATH you name on the command line is followed only when it is a link to a directory, so `zeppelin scan ~/checkout-link` keeps working. A PATH that is a link to a file is not scanned, with a warning on stderr; if no PATH is left, the command exits 2 instead of reporting GREEN for nothing. Name the file the link points to instead.
+A PATH you name on the command line (for `scan`, `interactive` and `ui`) is treated like this:
+
+- A PATH that is a directory is used whatever links lead to it, so `zeppelin scan ~/checkout-link` keeps working.
+- A PATH that is a link to a file is not scanned.
+- A file whose path goes through a link that sits inside a project (a directory that holds, or lies below one that holds, `.zeppelin.toml`, `.zeppelin-allow`, `.zeppelin-cache.json` or `.git`) is not scanned either. So with `linked` a link in your repository, `zeppelin scan linked/notes.txt` is refused, while `zeppelin scan ~/checkout-link/src/app.py` works because `~/checkout-link` is your own link outside any project. `..` and chains of links are judged by where they actually lead.
+
+A refused PATH gets a warning on stderr. If no PATH is left, the command exits **255** instead of reporting GREEN for nothing (exit 2 would read as RED). Name the file the link points to instead.
+
+One limit: a file swapped for a link while a scan runs is not read, but a directory swapped for a link while a scan runs is not detected.
 
 ### Useful flags
 
@@ -1714,7 +1722,7 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | Scan aborted: a configured plugin could not start or complete (fatal plugin error). No TLP classification was produced |
+| 255  | —         | Scan aborted: a configured plugin could not start or complete (fatal plugin error), or every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)). No TLP classification was produced |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
 

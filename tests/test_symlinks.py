@@ -7,19 +7,22 @@ Spec: openspec/specs/pipeline-scanning/spec.md (symlinks-not-followed)
 """
 
 import dataclasses
+import hashlib
+import json
 import logging
 import os
 import subprocess
 from pathlib import Path
 from typing import ClassVar
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from zeppelin.allowlist import _check_inline_comment
-from zeppelin.cache import CACHE_FILENAME
+from zeppelin.cache import CACHE_FILENAME, compute_file_hash
 from zeppelin.cli import main
-from zeppelin.config import ZeppelinConfig
+from zeppelin.config import ZeppelinConfig, symlink_on_named_file_path
 from zeppelin.models import Category, Finding, Severity, TLPLevel
 from zeppelin.scanner import Scanner
 
@@ -221,7 +224,7 @@ class TestNamedTargets:
 
         assert result.findings == []
         assert result.scanned_file_count == 0
-        assert "notes.txt: it is a symbolic link" in caplog.text
+        assert "notes.txt: it is or is reached through a symbolic link" in caplog.text
         assert not (outside / CACHE_FILENAME).exists(), "no cache written next to the target"
 
     def test_symlink_in_a_target_list_is_not_followed(self, layout, scan_set, caplog):
@@ -233,7 +236,7 @@ class TestNamedTargets:
             _recorder().scan(repo, targets=[repo / "README.md", repo / "alias.py"])
 
         assert scan_set[-1] == [Path("README.md")]
-        assert "alias.py: it is a symbolic link" in caplog.text
+        assert "alias.py: it is or is reached through a symbolic link" in caplog.text
 
     def test_symlink_to_a_directory_in_a_target_list_is_walked(self, layout, scan_set):
         repo, _ = layout
@@ -303,13 +306,13 @@ class TestCommandLine:
         assert result.exit_code == 0, result.output
         assert "TLP: GREEN" in result.stdout
 
-    def test_symlink_as_the_only_path_is_a_usage_error(self, layout, runner):
+    def test_symlink_as_the_only_path_exits_255(self, layout, runner):
         repo, outside = layout
         (repo / "notes.txt").symlink_to(outside / "creds.txt")
 
         result = self._scan(runner, str(repo / "notes.txt"))
 
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         assert "not scanning" in result.stderr
         assert "Error: nothing to scan" in result.stderr
         assert "creds.txt" not in result.stdout
@@ -378,3 +381,108 @@ class TestCommandLine:
 
         assert result.exit_code == 0, result.output
         assert "TLP: GREEN" in result.stdout
+
+
+@pytest.fixture
+def marked(layout: tuple[Path, Path]) -> tuple[Path, Path]:
+    """The layout with a project marker, so links inside ``repo`` are repository content."""
+    repo, outside = layout
+    (repo / ".zeppelin.toml").write_text("")
+    (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
+    return repo, outside
+
+
+class TestNamedFileBehindALink:
+    def test_file_behind_a_linked_directory_in_a_project_is_refused(self, marked):
+        repo, _ = marked
+        assert symlink_on_named_file_path(repo / "linked" / "more.txt") == repo / "linked"
+
+    def test_dotdot_through_a_link_is_judged_where_it_leads(self, marked):
+        repo, _ = marked
+        assert symlink_on_named_file_path(repo / "linked" / ".." / "creds.txt") == repo / "linked"
+
+    def test_regular_file_in_a_project_is_accepted(self, marked):
+        repo, _ = marked
+        assert symlink_on_named_file_path(repo / "src" / "app.py") is None
+
+    def test_operator_link_to_the_project_outside_any_project_is_followed(self, marked, tmp_path):
+        repo, _ = marked
+        (tmp_path / "checkout").symlink_to(repo, target_is_directory=True)
+        assert symlink_on_named_file_path(tmp_path / "checkout" / "src" / "app.py") is None
+
+    def test_operator_link_chained_into_a_repository_link_is_refused(self, marked, tmp_path):
+        repo, _ = marked
+        (tmp_path / "shortcut").symlink_to(repo / "linked", target_is_directory=True)
+        assert symlink_on_named_file_path(tmp_path / "shortcut" / "more.txt") == repo / "linked"
+
+    def test_link_loop_on_the_way_is_refused(self, tmp_path):
+        (tmp_path / "a").symlink_to("b")
+        (tmp_path / "b").symlink_to("a")
+        assert symlink_on_named_file_path(tmp_path / "a" / "x.txt") is not None
+
+    def test_scanner_does_not_read_a_file_behind_a_linked_directory(self, marked, caplog):
+        repo, _ = marked
+        with caplog.at_level(logging.WARNING, logger="zeppelin.scanner"):
+            result = _secrets().scan(repo / "linked" / "more.txt")
+        assert result.findings == []
+        assert result.scanned_file_count == 0
+        assert "symbolic link" in caplog.text
+
+    def test_cli_refuses_a_file_behind_a_linked_directory(self, marked):
+        repo, _ = marked
+        result = CliRunner().invoke(
+            main,
+            ["scan", str(repo / "linked" / "more.txt"), "--no-cache", "--non-interactive"],
+        )
+        assert result.exit_code == 255, result.output
+        assert "goes through the symbolic link" in result.stderr
+        assert "TLP" not in result.stdout
+
+
+class TestInteractive:
+    @pytest.mark.parametrize("command", ["interactive", "ui"])
+    @pytest.mark.parametrize("named", ["notes.txt", "linked/more.txt"])
+    def test_named_link_exits_255_before_the_app_starts(self, marked, command, named):
+        pytest.importorskip("textual")
+        repo, outside = marked
+        (repo / "notes.txt").symlink_to(outside / "creds.txt")
+        with patch("zeppelin.tui.app.ZeppelinApp") as app:
+            result = CliRunner().invoke(main, [command, str(repo / named)])
+        assert result.exit_code == 255, result.output
+        assert "not scanning" in result.stderr
+        app.assert_not_called()
+
+    def test_symlinked_directory_still_starts_the_app(self, marked, tmp_path):
+        pytest.importorskip("textual")
+        repo, _ = marked
+        (tmp_path / "checkout").symlink_to(repo, target_is_directory=True)
+        with patch("zeppelin.tui.app.ZeppelinApp") as app:
+            app.return_value._pending_crash = None
+            result = CliRunner().invoke(main, ["interactive", str(tmp_path / "checkout")])
+        assert result.exit_code == 0, result.output
+        app.assert_called_once()
+
+
+class TestCacheHash:
+    def test_hash_is_not_computed_through_a_link(self, layout):
+        repo, outside = layout
+        (repo / "notes.txt").symlink_to(outside / "creds.txt")
+        assert compute_file_hash(repo, Path("notes.txt")) is None
+        assert compute_file_hash(repo, Path("src/app.py")) is not None
+
+    def test_file_swapped_for_a_link_after_discovery_is_not_hashed(self, layout):
+        repo, outside = layout
+        (repo / "notes.txt").symlink_to(outside / "creds.txt")
+        outside_hash = hashlib.sha256((outside / "creds.txt").read_bytes()).hexdigest()
+
+        def discover(self, root, start=None):
+            return [Path("notes.txt"), Path("src/app.py")]
+
+        with patch.object(Scanner, "_discover_files", discover):
+            Scanner(ZeppelinConfig(plugins_enabled=["secrets_regex"]), cache_mode="auto").scan(
+                repo
+            )
+
+        text = (repo / CACHE_FILENAME).read_text()
+        assert outside_hash not in text
+        assert "notes.txt" not in json.loads(text).get("entries", {})

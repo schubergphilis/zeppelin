@@ -126,7 +126,7 @@ The system SHALL NOT read a file through a symbolic link: `read_text` SHALL retu
 
 #### Rule: one reader for every re-read
 
-Every component that re-reads a scanned file by its path after discovery (plugins, CSV column assignment, context adjustment, the inline-allow comment check, the TUI source view) SHALL use this reader, or the same checks, so a path replaced by a symlink after discovery is not read either.
+Every component that re-reads a scanned file by its path after discovery (plugins, cache file hashing, CSV column assignment, context adjustment, the inline-allow comment check, the TUI source view) SHALL use this reader, or the same checks, so a file replaced by a symlink after discovery is not read either. This covers the file itself, not a parent directory replaced by a symlink (`O_NOFOLLOW` applies to the last component only).
 
 #### Scenario: symlink to a regular file is not read
 

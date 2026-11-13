@@ -41,6 +41,7 @@ from zeppelin.config import (
     load_config,
     org_scan_scope_risk,
     resolve_scan_root,
+    symlink_on_named_file_path,
 )
 from zeppelin.models import (
     Category,
@@ -149,27 +150,55 @@ def _normalise_scan_paths(paths: tuple[Path, ...]) -> list[Path]:
     because ``nargs=-1`` cannot carry a ``default``.
 
     A PATH that is a symbolic link is followed only when it points to a
-    directory. Any other symlink is left out with a warning, and naming only
-    such paths is a usage error rather than a scan of nothing reported GREEN.
+    directory. A named file that is a symlink, or is reached through a symlink
+    inside a project, is left out with a warning (see
+    :func:`_refused_file_path`); when nothing is left the command exits 255.
     """
     normalised: list[Path] = []
     for path in paths or (Path("."),):
-        if path.is_symlink() and not path.is_dir():
-            click.echo(
-                f"Warning: not scanning {printable_path(path)}: it is a symbolic link, "
-                "and symbolic links are not followed. Name the file it points to instead.",
-                err=True,
-            )
+        if _refused_file_path(path):
             continue
         resolved = path.resolve()
         if resolved not in normalised:
             normalised.append(resolved)
     if not normalised:
-        raise click.UsageError(
-            "nothing to scan: every PATH is a symbolic link, and only a symbolic link "
-            "to a directory is followed."
-        )
+        _exit_nothing_to_scan()
     return normalised
+
+
+def _refused_file_path(path: Path) -> bool:
+    """Warn and return True when a named non-directory PATH must not be followed."""
+    if path.is_dir():
+        return False
+    link = symlink_on_named_file_path(path)
+    if link is None:
+        return False
+    named = printable_path(path)
+    reason = (
+        "it is a symbolic link"
+        if path.is_symlink()
+        else f"the way to it goes through the symbolic link {printable_path(link)}"
+    )
+    click.echo(
+        f"Warning: not scanning {named}: {reason}, and symbolic links are not followed. "
+        "Name the file it points to instead.",
+        err=True,
+    )
+    return True
+
+
+def _exit_nothing_to_scan() -> NoReturn:
+    """Exit 255 when every PATH was refused as a symbolic link.
+
+    Not a UsageError: click exits 2 on usage errors and 2 means RED, while a
+    GREEN scan of nothing would be a false negative.
+    """
+    click.echo(
+        "Error: nothing to scan: every PATH is a symbolic link or is reached through one, "
+        "and only a symbolic link to a directory is followed.",
+        err=True,
+    )
+    raise SystemExit(255)
 
 
 def _resolve_scan_mode(
@@ -1778,6 +1807,8 @@ def _launch_tui(
     disable_plugin: tuple[str, ...] = (),
 ) -> None:
     """Launch the Textual TUI app. Factored out so both commands share logic."""
+    if _refused_file_path(path):
+        _exit_nothing_to_scan()
     try:
         from zeppelin.tui.app import ZeppelinApp
     except ImportError:
