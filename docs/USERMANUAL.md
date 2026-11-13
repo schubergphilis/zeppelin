@@ -1745,12 +1745,21 @@ All inputs are optional — defaults give you full scanning out of the box.
 |-------|---------|-------------|
 | `python-version` | `"3.13"` | Python version to use |
 | `gitleaks-version` | `"8.30.0"` | Gitleaks version to install |
+| `gitleaks-sha256` | digest of the 8.30.0 tarball | SHA-256 of `gitleaks_<version>_linux_x64.tar.gz`. Required when you change `gitleaks-version` |
 | `spacy-model-version` | `"3.8.0"` | spaCy English NER model version |
+| `spacy-model-sha256` | digest of the 3.8.0 wheel | SHA-256 of `en_core_web_lg-<version>-py3-none-any.whl`. Required when you change `spacy-model-version` |
 | `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
 | `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+| `scan-args` | `""` | Additional arguments for `zeppelin scan`. Bash evaluates them as written, so quotes and redirections work; never put untrusted text such as a PR title in them |
 
 `presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
-| `scan-args` | `""` | Additional arguments for `zeppelin scan` |
+
+The gitleaks tarball and the spaCy model wheel are downloaded from their GitHub releases and checked against a pinned SHA-256 before they are used; a download that does not match fails the job. The default digests belong to the default versions. If you set `gitleaks-version` or `spacy-model-version` to another version, also set the matching `-sha256` input, or the action fails at its first step with an error that names the file to hash. Take the digest from a download you trust, and for gitleaks compare it with the release's `gitleaks_<version>_checksums.txt`:
+
+```bash
+curl -sSfLO https://github.com/gitleaks/gitleaks/releases/download/v8.29.0/gitleaks_8.29.0_linux_x64.tar.gz
+sha256sum gitleaks_8.29.0_linux_x64.tar.gz
+```
 
 #### Examples
 
@@ -1772,19 +1781,25 @@ All inputs are optional — defaults give you full scanning out of the box.
   with:
     scan-args: "--verbose --show-allowed"
 
+# Another gitleaks version needs its digest too
+- uses: schubergphilis/zeppelin/.github/actions/scan@main
+  with:
+    gitleaks-version: "8.29.0"
+    gitleaks-sha256: "<sha256 of gitleaks_8.29.0_linux_x64.tar.gz>"
+
 # Pin to a specific Zeppelin version
 - uses: schubergphilis/zeppelin/.github/actions/scan@v4.0.0
 ```
 
 #### How the action works
 
-1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and fails otherwise
+1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and that a changed tool version comes with its digest, and fails otherwise
 2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
-4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
+3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio`, `spacy-model-version` and `spacy-model-sha256` inputs
+4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv; pip rejects a model wheel that does not match `spacy-model-sha256`
 5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
 6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
-7. Installs gitleaks
+7. Downloads gitleaks, checks the tarball against `gitleaks-sha256`, and only then extracts it
 8. Runs `zeppelin scan . --non-interactive`
 9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
 

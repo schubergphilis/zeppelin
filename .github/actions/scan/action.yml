@@ -23,9 +23,15 @@ inputs:
   gitleaks-version:
     description: "Gitleaks version to install"
     default: "8.30.0"
+  gitleaks-sha256:
+    description: "SHA-256 of gitleaks_<version>_linux_x64.tar.gz; the download is checked against it before extracting. The default is the digest of the default gitleaks-version: set this whenever you change gitleaks-version, or the action fails."
+    default: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
   spacy-model-version:
     description: "spaCy English model version"
     default: "3.8.0"
+  spacy-model-sha256:
+    description: "SHA-256 of en_core_web_lg-<version>-py3-none-any.whl; pip checks the download against it. The default is the digest of the default spacy-model-version: set this whenever you change spacy-model-version, or the action fails."
+    default: "293e9547a655b25499198ab15a525b05b9407a75f10255e405e8c3854329ab63"
   presidio:
     description: 'Install the spaCy model and run presidio for NER-based person name detection. Exactly "true" or "false"; any other value (including "True" or "1") fails the action.'
     default: "true"
@@ -47,12 +53,24 @@ runs:
     # does not, so "True" used to install a detector in one step and disable it
     # in the scan. Rejecting every other spelling here keeps all steps in
     # agreement. The values reach the script through env, never interpolated.
+    #
+    # A download digest must be given with its version: the default digest
+    # belongs to the default version only. DEFAULT_* must equal the defaults of
+    # the inputs above.
     - name: Validate inputs
       id: validate-inputs
       shell: bash
       env:
         INPUT_PRESIDIO: ${{ inputs.presidio }}
         INPUT_GITLEAKS: ${{ inputs.gitleaks }}
+        INPUT_GITLEAKS_VERSION: ${{ inputs.gitleaks-version }}
+        INPUT_GITLEAKS_SHA256: ${{ inputs.gitleaks-sha256 }}
+        INPUT_SPACY_MODEL_VERSION: ${{ inputs.spacy-model-version }}
+        INPUT_SPACY_MODEL_SHA256: ${{ inputs.spacy-model-sha256 }}
+        DEFAULT_GITLEAKS_VERSION: "8.30.0"
+        DEFAULT_GITLEAKS_SHA256: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
+        DEFAULT_SPACY_MODEL_VERSION: "3.8.0"
+        DEFAULT_SPACY_MODEL_SHA256: "293e9547a655b25499198ab15a525b05b9407a75f10255e405e8c3854329ab63"
       run: |
         status=0
         for name in presidio gitleaks; do
@@ -65,6 +83,23 @@ runs:
             status=1
           fi
         done
+        check_digest() {
+          local enabled="$1" tool="$2" version="$3" sha="$4" default_version="$5" default_sha="$6" asset="$7"
+          [ "$enabled" = "true" ] || return 0
+          if [ "$version" != "$default_version" ] && [ "$sha" = "$default_sha" ]; then
+            printf '::error::Input %s-version is %q, but %s-sha256 is still the digest of version %s. Set %s-sha256 to the SHA-256 of %q.\n' "$tool" "$version" "$tool" "$default_version" "$tool" "$asset"
+            status=1
+          elif ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+            printf '::error::Input %s-sha256 must be 64 lowercase hex characters; got %q.\n' "$tool" "$sha"
+            status=1
+          fi
+        }
+        check_digest "$INPUT_GITLEAKS" gitleaks "$INPUT_GITLEAKS_VERSION" "$INPUT_GITLEAKS_SHA256" \
+          "$DEFAULT_GITLEAKS_VERSION" "$DEFAULT_GITLEAKS_SHA256" \
+          "gitleaks_${INPUT_GITLEAKS_VERSION}_linux_x64.tar.gz"
+        check_digest "$INPUT_PRESIDIO" spacy-model "$INPUT_SPACY_MODEL_VERSION" "$INPUT_SPACY_MODEL_SHA256" \
+          "$DEFAULT_SPACY_MODEL_VERSION" "$DEFAULT_SPACY_MODEL_SHA256" \
+          "en_core_web_lg-${INPUT_SPACY_MODEL_VERSION}-py3-none-any.whl"
         exit "$status"
 
     # Resolve the Zeppelin install spec and the cache key.
@@ -142,7 +177,7 @@ runs:
     # rebuild on a patch bump instead of replaying a broken venv.
     #
     # The key also carries every input the venv-build steps below read
-    # (`presidio`, `spacy-model-version`). On a hit those steps are skipped, so
+    # (`presidio`, `spacy-model-version`, `spacy-model-sha256`). On a hit those steps are skipped, so
     # without them a venv built with `presidio: "false"` (no spaCy model) would
     # be replayed for a `presidio: "true"` run, and a changed model version
     # would never be installed. The restore and save keys must stay identical.
@@ -151,7 +186,7 @@ runs:
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ${{ runner.temp }}/zeppelin-venv
-        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}-${{ inputs.spacy-model-sha256 }}
 
     - name: Create virtual environment
       if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -176,10 +211,13 @@ runs:
       env:
         SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.zeppelin.outputs.pretend-version }}
         INPUT_PRESIDIO: ${{ inputs.presidio }}
+        MODEL_VERSION: ${{ inputs.spacy-model-version }}
+        MODEL_SHA256: ${{ inputs.spacy-model-sha256 }}
       run: |
         pip install "${{ steps.zeppelin.outputs.spec }}"
         if [ "$INPUT_PRESIDIO" = "true" ]; then
-          pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${{ inputs.spacy-model-version }}/en_core_web_lg-${{ inputs.spacy-model-version }}-py3-none-any.whl"
+          # pip rejects the wheel unless it matches the #sha256 fragment.
+          pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${MODEL_VERSION}/en_core_web_lg-${MODEL_VERSION}-py3-none-any.whl#sha256=${MODEL_SHA256}"
         fi
 
     # Always install Zeppelin fresh so it's the latest version from the ref
@@ -201,8 +239,9 @@ runs:
     - name: Verify spaCy model
       if: inputs.presidio == 'true'
       shell: bash
+      env:
+        EXPECTED: ${{ inputs.spacy-model-version }}
       run: |
-        EXPECTED="${{ inputs.spacy-model-version }}"
         if ! FOUND="$("${{ runner.temp }}/zeppelin-venv/bin/python" -c 'from importlib.metadata import version; print(version("en_core_web_lg"))')"; then
           echo "::error::en_core_web_lg is not installed in the Zeppelin venv (expected ${EXPECTED}). If the venv was restored from the cache, delete the zeppelin-deps cache entries (Actions > Caches, or gh cache delete) and re-run."
           exit 1
@@ -216,9 +255,14 @@ runs:
     - name: Install gitleaks
       if: inputs.gitleaks == 'true'
       shell: bash
+      env:
+        GITLEAKS_VERSION: ${{ inputs.gitleaks-version }}
+        GITLEAKS_SHA256: ${{ inputs.gitleaks-sha256 }}
       run: |
-        curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${{ inputs.gitleaks-version }}/gitleaks_${{ inputs.gitleaks-version }}_linux_x64.tar.gz" \
-          | tar xz -C /usr/local/bin gitleaks
+        tarball="${RUNNER_TEMP}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+        curl -sSfL -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+        echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum -c -
+        tar xzf "$tarball" -C /usr/local/bin gitleaks
 
     # Disable a detector whose dependency was not installed; otherwise the scan
     # fails loud under the strict-init policy (presidio: spaCy model missing;
@@ -234,6 +278,7 @@ runs:
       env:
         INPUT_PRESIDIO: ${{ inputs.presidio }}
         INPUT_GITLEAKS: ${{ inputs.gitleaks }}
+        RESULT_JSON_PATH: ${{ inputs.result-json-path }}
       run: |
         DISABLE_ARGS=""
         if [ "$INPUT_PRESIDIO" != "true" ]; then
@@ -245,9 +290,10 @@ runs:
         # An array, not a string: the path is a single argument and must survive
         # word-splitting, unlike DISABLE_ARGS and scan-args which rely on it.
         SUMMARY_ARGS=()
-        if [ -n "${{ inputs.result-json-path }}" ]; then
-          SUMMARY_ARGS=(--summary-json-out "${{ inputs.result-json-path }}")
+        if [ -n "$RESULT_JSON_PATH" ]; then
+          SUMMARY_ARGS=(--summary-json-out "$RESULT_JSON_PATH")
         fi
+        # scan-args stays a shell fragment: callers pass quoted globs and redirections.
         zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
 
     # always() so a RED/AMBER scan (non-zero exit) still saves the cache, but
@@ -258,4 +304,4 @@ runs:
       uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ${{ runner.temp }}/zeppelin-venv
-        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}
+        key: zeppelin-deps-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.zeppelin.outputs.hash }}-presidio${{ inputs.presidio }}-spacy${{ inputs.spacy-model-version }}-${{ inputs.spacy-model-sha256 }}
