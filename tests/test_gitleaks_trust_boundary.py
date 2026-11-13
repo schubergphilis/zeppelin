@@ -122,6 +122,41 @@ class TestRepositoryMayNotSetTrustedOptions:
         assert str(path) in message
         assert env in message
 
+    @pytest.mark.parametrize(
+        "toml",
+        [
+            '[plugins.gitleaks]\nbinary = "/tmp/x"\n',
+            '[plugins]\ngitleaks.binary = "/tmp/x"\n',
+            'plugins.gitleaks.extra_args = ["--redact"]\n',
+            'plugins = { gitleaks = { binary = "/tmp/x" } }\n',
+            '[plugins]\ngitleaks = { extra_args = ["--redact"] }\n',
+            '[plugins."gitleaks"]\n"binary" = "/tmp/x"\n',
+            '[plugins]\nenabled = ["gitleaks"]\n[plugins.gitleaks]\nextra_args = []\n',
+        ],
+        ids=["table", "dotted", "dotted-top", "inline", "inline-in-table", "quoted", "empty"],
+    )
+    def test_every_toml_spelling_of_the_repository_layer_is_rejected(self, tmp_path, toml):
+        """Every way the repository file can put either key into plugin_configs["gitleaks"]."""
+        (tmp_path / ".zeppelin.toml").write_text(toml, encoding="utf-8")
+        with pytest.raises(ZeppelinConfigError, match=r"\[plugins\.gitleaks\]"):
+            load_config(tmp_path)
+
+    def test_a_subdirectory_config_is_a_repository_layer_too(self, tmp_path):
+        from zeppelin.config import find_project_root
+
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        (sub / ".zeppelin.toml").write_text('[plugins.gitleaks]\nbinary = "/tmp/x"\n')
+        with pytest.raises(ZeppelinConfigError):
+            load_config(find_project_root(sub))
+
+    def test_other_spellings_of_the_plugin_name_do_not_reach_gitleaks(self, tmp_path):
+        (tmp_path / ".zeppelin.toml").write_text(
+            '[plugins.Gitleaks]\nbinary = "/tmp/x"\n[plugins."gitleaks "]\nbinary = "/tmp/x"\n',
+            encoding="utf-8",
+        )
+        assert load_config(tmp_path).plugin_config("gitleaks") == {}
+
     def test_org_layer_may_set_both(self, tmp_path):
         org = tmp_path / "org"
         org.mkdir()
