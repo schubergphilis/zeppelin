@@ -168,7 +168,7 @@ A PATH you name on the command line (for `scan`, `baseline`, `clean`, `interacti
 
 A refused PATH gets a warning on stderr. If no PATH is left, the command exits **255** instead of reporting GREEN for nothing (exit 2 would read as RED). Name the file the link points to instead.
 
-One limit: a file swapped for a link while a scan runs is not read, but a directory swapped for a link while a scan runs is not detected.
+A link's target path is not scanned in its place either: the file it points to is scanned only when discovery reaches it under its own path. One limit: a file swapped for a link while a scan runs is not read, but a directory swapped for a link while a scan runs is not detected.
 
 ### Useful flags
 
@@ -3043,6 +3043,8 @@ When Claude attempts to read a file:
 3. **RED (exit 2)**: read is blocked. Claude sees an error message and cannot access the file content. The user is told to run `zeppelin scan` or `zeppelin interactive` to review the findings
 4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read. The hook returns `permissionDecision: "ask"` inside `hookSpecificOutput`, the shape Claude Code reads for `PreToolUse`. In non-interactive mode (`claude -p`) nobody can answer the prompt, so the read is denied
 5. **Any other exit code** (the scan failed): read is blocked
+
+The two gates treat AMBER differently: an AMBER `@file` in a prompt is blocked, while an AMBER `Read` asks you, because a `UserPromptSubmit` hook has no "ask" decision, only allow or block. Both hooks scan the file a symlink points to, not the link.
 
 This is the strongest guardrail — it prevents file content from ever being sent to the Claude API.
 
