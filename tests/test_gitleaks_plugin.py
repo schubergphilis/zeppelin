@@ -1451,15 +1451,35 @@ class TestWrongTypedFieldFailsTheScan:
         finding = GitleaksPlugin()._convert({**_VALID_ITEM, "Secret": None}, tmp_path)
         assert finding.match == _VALID_ITEM["Match"]
 
-    def test_absent_fields_take_defaults(self, tmp_path):
-        finding = GitleaksPlugin()._convert({}, tmp_path)
-        assert finding.rule_id == "unknown"
-        assert finding.file_path == ""
+    def test_absent_optional_fields_take_defaults(self, tmp_path):
+        finding = GitleaksPlugin()._convert({"RuleID": "github-pat", "File": "a.env"}, tmp_path)
+        assert finding.rule_id == "github-pat"
+        assert finding.file_path == "a.env"
         assert finding.line_number is None
         assert finding.commit is None
         assert finding.match == ""
         assert finding.description == ""
-        assert finding.metadata == {"gitleaks_rule": "", "entropy": 0.0, "fingerprint": ""}
+        assert finding.metadata == {
+            "gitleaks_rule": "github-pat",
+            "entropy": 0.0,
+            "fingerprint": "",
+        }
+
+    # SPEC plugins-gitleaks/report-parsing: an item without RuleID or File
+    @pytest.mark.parametrize(
+        "item",
+        [
+            {},
+            {"RuleID": "github-pat"},
+            {"File": "a.env"},
+            {"RuleID": "", "File": "a.env"},
+            {"RuleID": "github-pat", "File": ""},
+        ],
+        ids=["empty", "no-file", "no-rule", "empty-rule", "empty-file"],
+    )
+    def test_item_without_rule_or_file_fails(self, tmp_path, item):
+        with pytest.raises(PluginExecutionError, match="ValueError"):
+            GitleaksPlugin()._convert({**item, "Secret": "s3cr3t-value"}, tmp_path, index=0)
 
 
 class TestLogSafe:
@@ -1642,8 +1662,10 @@ def test_cli_scan_fails_on_wrong_typed_item_beside_valid_ones(tmp_path):
         ),
         ("{invalid", 0),
         ("null", 1),
+        ('[{"RuleID": "aws-access-key-id", "StartLine": 2, "Secret": "AKIA00"}]', 1),
+        ('[{"File": "settings.py", "StartLine": 2, "Secret": "AKIA00"}]', 1),
     ],
-    ids=["truncated-exit-1", "invalid-exit-0", "null-exit-1"],
+    ids=["truncated-exit-1", "invalid-exit-0", "null-exit-1", "no-file", "no-rule"],
 )
 def test_cli_scan_fails_on_corrupt_report(tmp_path, report, exit_code):
     """End to end: a report that cannot be read in full is not a GREEN scan."""

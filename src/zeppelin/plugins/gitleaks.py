@@ -965,8 +965,11 @@ class GitleaksPlugin:
             # and a wrong-typed value that got through would raise later
             # (e.g. a list Secret in the placeholder check) outside this
             # handler, with an error that may quote the value.
-            rule_id = _typed_field(item, "RuleID", str, "unknown", nullable=False)
+            rule_id = _typed_field(item, "RuleID", str, "", nullable=False)
             file_path = _typed_field(item, "File", str, "", nullable=False)
+            if not rule_id or not file_path:
+                # Without a file the finding cannot be placed in scope or shown.
+                raise ValueError("gitleaks report item has an empty RuleID or File")
             line_number = _typed_field(item, "StartLine", int, None)
             commit = _typed_field(item, "Commit", str, None)
             secret = _typed_field(item, "Secret", str, "")
@@ -998,7 +1001,7 @@ class GitleaksPlugin:
                 description=description,
                 plugin=self.name,
                 metadata={
-                    "gitleaks_rule": rule_id if "RuleID" in item else "",
+                    "gitleaks_rule": rule_id,
                     "entropy": entropy,
                     "fingerprint": fingerprint,
                 },
