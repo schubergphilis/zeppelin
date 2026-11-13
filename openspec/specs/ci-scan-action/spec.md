@@ -163,6 +163,12 @@ The action SHALL add `--no-cache` unless `scan-args` holds `--changed-since` or 
 - WHEN the scan action runs
 - THEN `--no-cache` is not added and the diff scan runs as before
 
+#### Scenario: a commented-out flag does not count
+
+- GIVEN `scan-args` of `--verbose # --cache-readonly`, or with that comment on its own line
+- WHEN the scan action runs
+- THEN `--no-cache` is added, as bash runs only `--verbose`
+
 ### Requirement: optional-result-json-emission
 
 When a `result-json-path` input is provided, the scan invocation SHALL write a result-json payload to that path, using `--summary-json-out <path>` per `cli-interface/summary-json-out`. The file SHALL satisfy the result-json format's "no finding-level detail" invariant. The scan exit code SHALL propagate unchanged whether or not result-json is emitted.

@@ -299,15 +299,20 @@ runs:
         if [ -n "$RESULT_JSON_PATH" ]; then
           SUMMARY_ARGS=(--summary-json-out "$RESULT_JSON_PATH")
         fi
+        # Look at scan-args as bash will run it: a word starting with # ends
+        # the line, and quotes do not change a flag.
         CACHE_ARGS=(--no-cache)
-        read -ra SCAN_WORDS <<< "${INPUT_SCAN_ARGS//$'\n'/ }"
-        for arg in "${SCAN_WORDS[@]}"; do
-          case "$arg" in
-            --changed-since | --changed-since=* | --no-cache | --cache-readonly | --refresh-cache)
-              CACHE_ARGS=()
-              ;;
-          esac
-        done
+        while IFS= read -r line; do
+          read -ra words <<< "$line"
+          for word in "${words[@]}"; do
+            [[ "$word" == \#* ]] && break
+            case "${word//[\"\']/}" in
+              --changed-since | --changed-since=* | --no-cache | --cache-readonly | --refresh-cache)
+                CACHE_ARGS=()
+                ;;
+            esac
+          done
+        done <<< "$INPUT_SCAN_ARGS"
         # scan-args stays a shell fragment: callers pass quoted globs and redirections.
         zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" "${CACHE_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
 
