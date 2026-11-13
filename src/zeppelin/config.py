@@ -549,6 +549,10 @@ def _load_toml_file(path: Path, kind: str) -> dict[str, Any] | None:
         raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
     except UnicodeDecodeError as e:
         raise ZeppelinConfigError(f"Failed to parse {kind}{path}: not valid UTF-8 ({e})") from e
+    # tomllib raises these outside TOMLDecodeError: an integer over Python's
+    # int-to-str digit limit, and nesting deeper than the recursion limit.
+    except (ValueError, RecursionError) as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
     except OSError as e:
         raise ZeppelinConfigError(f"Failed to read {kind}{path}: {e.strerror or e}") from e
 

@@ -2875,3 +2875,18 @@ class TestNumericRanges:
             tmp_path, "repo", f"[plugins.gitleaks]\nmin_confidence = {bad}\n", "a finite number"
         )
 
+
+class TestParserLimits:
+    """Spec: toml-parsing — limits inside the TOML parser are configuration errors."""
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        "toml",
+        [
+            pytest.param("foo = 1" + "0" * 5000 + "\n", id="int-over-digit-limit"),
+            pytest.param("x = " + "[" * 5000 + "]" * 5000 + "\n", id="nested-arrays"),
+            pytest.param("x = " + "{a = " * 3000 + "1" + "}" * 3000 + "\n", id="nested-tables"),
+        ],
+    )
+    def test_parser_limit_raises_naming_the_file(self, tmp_path, layer, toml):
+        _assert_rejected(tmp_path, layer, toml)
