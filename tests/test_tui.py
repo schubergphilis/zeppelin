@@ -11448,3 +11448,170 @@ test_context_enabled = false
         ]
         assert saved["plugins"]["enabled"] == ["structured_pii", "regex_pii", "infrastructure"]
         assert list(saved["thresholds"]) == ["medium", "low", "high"]
+
+
+# ---------------------------------------------------------------------------
+# Empty inline inputs reset to the default
+# ---------------------------------------------------------------------------
+
+
+async def _focus_panel_item(pilot, app, item_name: str) -> None:
+    """Arrow down in the focused settings panel until *item_name* is highlighted."""
+    for _ in range(80):
+        if app.screen._get_focused_list_item_name() == item_name:
+            return
+        await pilot.press("down")
+        await pilot.pause()
+    raise AssertionError(f"{item_name} not reached in the settings panel")
+
+
+def _panel_row(app, item_name: str) -> str:
+    """Rendered text of the settings panel row named *item_name*."""
+    from textual.widgets import Label, ListItem
+
+    for item in app.screen.query("#settings-panel ListItem").results(ListItem):
+        if item.name == item_name:
+            return str(item.query_one(Label).render())
+    raise AssertionError(f"{item_name} not in the settings panel")
+
+
+class TestEmptyInputResetsToDefault:
+    """Confirming an empty inline input resets the option to its built-in default.
+
+    Before the fix an empty integer input stored ``None``, which made every
+    later save fail with "not TOML serializable"; an empty float input was
+    rejected and an empty text input stored ``""``.
+    """
+
+    _REPO = """\
+exclude_paths = ["build/**"]
+
+[thresholds]
+low = 0.3
+
+[plugins.structured_pii]
+pii_dataset_threshold = 5
+name_confidence = 0.6
+
+[plugins.gitleaks]
+binary = "/opt/tools/gitleaks"
+
+[tui]
+hide_low_trust = true
+"""
+
+    def _clear(self, tmp_path, plugin_name: str, key: str):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(self._REPO, encoding="utf-8")
+        state: dict = {}
+
+        async def _steps(pilot, app):
+            from textual.widgets import Input
+
+            item = f"pp::{plugin_name}::{key}"
+            await _open_plugin_panel(pilot, app, plugin_name)
+            await _focus_panel_item(pilot, app, item)
+            await pilot.press("enter")
+            await pilot.pause()
+            inp = app.screen.query_one("#inline-edit-input", Input)
+            for _ in range(len(inp.value) + 2):
+                await pilot.press("backspace")
+            state["placeholder"] = inp.placeholder
+            await pilot.press("enter")
+            await pilot.pause()
+            state["pconf"] = dict(app.screen.config.plugin_configs.get(plugin_name, {}))
+            state["row"] = _panel_row(app, item)
+            await pilot.press("s")
+            await pilot.pause()
+
+        state["notes"] = _cli_session(repo, None, _steps)
+        return repo, state
+
+    @pytest.mark.parametrize(
+        ("plugin_name", "key", "default"),
+        [
+            ("structured_pii", "pii_dataset_threshold", "3"),
+            ("structured_pii", "name_confidence", "0.7"),
+            ("gitleaks", "binary", "gitleaks"),
+        ],
+    )
+    def test_clearing_a_plugin_option(self, tmp_path, plugin_name, key, default):
+        from zeppelin.config import load_config
+
+        repo, state = self._clear(tmp_path, plugin_name, key)
+
+        assert key not in state["pconf"], state["pconf"]
+        assert not [msg for sev, msg in state["notes"] if sev == "error"], state["notes"]
+        assert f"{key}: {default} (default)" in state["row"]
+        assert f"empty = default ({default})" in state["placeholder"]
+        saved = _read_repo_toml(repo)
+        assert key not in saved["plugins"].get(plugin_name, {})
+        assert saved["tui"] == {"hide_low_trust": True}
+        assert saved["exclude_paths"] == ["build/**"]
+        load_config(repo)
+
+    def test_clearing_a_threshold(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(self._REPO, encoding="utf-8")
+        state: dict = {}
+
+        async def _steps(pilot, app):
+            await _type_threshold(pilot, app, "low", "")
+            state["low"] = app.screen.config.thresholds.low
+            await pilot.press("s")
+            await pilot.pause()
+
+        notes = _cli_session(repo, None, _steps)
+
+        assert state["low"] == 0.4
+        assert not [msg for sev, msg in notes if sev == "error"], notes
+        assert "thresholds" not in _read_repo_toml(repo)
+
+    def test_emptied_list_saves_an_empty_list(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text(
+            '[plugins.presidio_pii]\nlanguages = ["en"]\n', encoding="utf-8"
+        )
+
+        async def _steps(pilot, app):
+            await _open_plugin_panel(pilot, app, "presidio_pii")
+            await _focus_panel_item(pilot, app, "pp::presidio_pii::languages")
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("d")
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+
+        notes = _cli_session(repo, None, _steps)
+
+        assert not [msg for sev, msg in notes if sev == "error"], notes
+        assert _read_repo_toml(repo)["plugins"]["presidio_pii"]["languages"] == []
+        assert load_config(repo).plugin_config("presidio_pii")["languages"] == []
+
+    def test_selecting_no_detectors_saves_an_empty_list(self, tmp_path):
+        from zeppelin.config import load_config
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".zeppelin.toml").write_text("", encoding="utf-8")
+
+        async def _steps(pilot, app):
+            await _open_plugin_panel(pilot, app, "secrets_regex")
+            await pilot.press("n")
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+
+        notes = _cli_session(repo, None, _steps)
+
+        assert not [msg for sev, msg in notes if sev == "error"], notes
+        saved = _read_repo_toml(repo)
+        assert saved["plugins"]["secrets_regex"]["enabled_detectors"] == []
+        assert load_config(repo).plugin_config("secrets_regex")["enabled_detectors"] == []

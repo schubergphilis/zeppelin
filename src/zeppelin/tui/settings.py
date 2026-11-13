@@ -66,6 +66,12 @@ def _is_default_value(value: Any, default: Any) -> bool:
     return value == default
 
 
+def _inline_placeholder(label: str, default: Any) -> str:
+    """Placeholder of an inline input, shown once it is cleared."""
+    shown = "unset" if default is None else default
+    return f"{label}; empty = default ({shown})"
+
+
 def _format_value(value: Any) -> str:
     """Format a config value for display."""
     if value is None:
@@ -664,6 +670,7 @@ class SettingsScreen(ZeppelinScreen):
         self._inline_edit_type: str | None = None
         self._inline_edit_min: float | int | None = None
         self._inline_edit_max: float | int | None = None
+        self._inline_edit_default: Any = None
 
     # -----------------------------------------------------------------------
     # Compose
@@ -1215,6 +1222,7 @@ class SettingsScreen(ZeppelinScreen):
                 current,
                 min_val=0.0,
                 max_val=1.0,
+                default=getattr(ThresholdConfig(), field_name),
                 callback=lambda v, fn=field_name: self._on_threshold_edited(fn, v),
             )
         elif key.startswith("global_context_"):
@@ -1322,6 +1330,7 @@ class SettingsScreen(ZeppelinScreen):
                     opt.key,
                     str(current_val) if current_val else "",
                     lambda v, pn=plugin_name, o=opt: self._on_plugin_string_edited(pn, o, v),
+                    default=opt.default,
                 )
         elif opt.type == "int":
             self._edit_int_value(
@@ -1329,6 +1338,7 @@ class SettingsScreen(ZeppelinScreen):
                 current_val,
                 min_val=opt.min,
                 max_val=opt.max,
+                default=opt.default,
                 callback=lambda v, pn=plugin_name, o=opt: self._on_plugin_number_edited(pn, o, v),
             )
         elif opt.type == "float":
@@ -1337,6 +1347,7 @@ class SettingsScreen(ZeppelinScreen):
                 current_val,
                 min_val=opt.min,
                 max_val=opt.max,
+                default=opt.default,
                 callback=lambda v, pn=plugin_name, o=opt: self._on_plugin_number_edited(pn, o, v),
             )
         elif opt.type == "list[str]":
@@ -1372,15 +1383,18 @@ class SettingsScreen(ZeppelinScreen):
         *,
         min_val: float | int | None = None,
         max_val: float | int | None = None,
+        default: Any = None,
         callback: Any,
     ) -> None:
-        """Open an inline input for editing a float value."""
+        """Open an inline input for editing a float value (empty resets to *default*)."""
         self._remove_inline_edit()
         panel = self.query_one("#settings-panel", VerticalScroll)
         # Mount a temporary input widget
         inp = Input(
             value=str(current),
-            placeholder=f"{label} ({min_val}-{max_val})" if min_val is not None else label,
+            placeholder=_inline_placeholder(
+                f"{label} ({min_val}-{max_val})" if min_val is not None else label, default
+            ),
             id="inline-edit-input",
         )
         error_label = Label("", id="inline-edit-error", classes="settings-error")
@@ -1392,6 +1406,7 @@ class SettingsScreen(ZeppelinScreen):
         self._inline_edit_type = "float"
         self._inline_edit_min = min_val
         self._inline_edit_max = max_val
+        self._inline_edit_default = default
 
     def _edit_int_value(
         self,
@@ -1400,14 +1415,15 @@ class SettingsScreen(ZeppelinScreen):
         *,
         min_val: float | int | None = None,
         max_val: float | int | None = None,
+        default: Any = None,
         callback: Any,
     ) -> None:
-        """Open an inline input for editing an int value."""
+        """Open an inline input for editing an int value (empty resets to *default*)."""
         self._remove_inline_edit()
         panel = self.query_one("#settings-panel", VerticalScroll)
         inp = Input(
             value=str(int(current)) if current is not None else "",
-            placeholder=label,
+            placeholder=_inline_placeholder(label, default),
             id="inline-edit-input",
         )
         error_label = Label("", id="inline-edit-error", classes="settings-error")
@@ -1418,17 +1434,22 @@ class SettingsScreen(ZeppelinScreen):
         self._inline_edit_type = "int"
         self._inline_edit_min = min_val
         self._inline_edit_max = max_val
+        self._inline_edit_default = default
 
     def _edit_string_value(
         self,
         label: str,
         current: str,
         callback: Any,
+        *,
+        default: Any = None,
     ) -> None:
-        """Open an inline input for editing a string value."""
+        """Open an inline input for editing a string value (empty resets to *default*)."""
         self._remove_inline_edit()
         panel = self.query_one("#settings-panel", VerticalScroll)
-        inp = Input(value=current, placeholder=label, id="inline-edit-input")
+        inp = Input(
+            value=current, placeholder=_inline_placeholder(label, default), id="inline-edit-input"
+        )
         panel.mount(inp)
         inp.focus()
 
@@ -1436,6 +1457,7 @@ class SettingsScreen(ZeppelinScreen):
         self._inline_edit_type = "str"
         self._inline_edit_min = None
         self._inline_edit_max = None
+        self._inline_edit_default = default
 
     def _edit_list_value(
         self,
@@ -1513,6 +1535,14 @@ class SettingsScreen(ZeppelinScreen):
         edit_type = getattr(self, "_inline_edit_type", None)
         callback = getattr(self, "_inline_edit_callback", None)
 
+        if value_str == "" and edit_type in ("float", "int", "str"):
+            # Empty means "reset to default"; an empty value is never stored.
+            default = self._inline_edit_default
+            self._remove_inline_edit()
+            if callback:
+                callback(default)
+            return
+
         if edit_type == "float":
             try:
                 val = float(value_str)
@@ -1531,12 +1561,6 @@ class SettingsScreen(ZeppelinScreen):
             if callback:
                 callback(val)
         elif edit_type == "int":
-            if value_str == "":
-                # Empty means None (revert to default)
-                self._remove_inline_edit()
-                if callback:
-                    callback(None)
-                return
             try:
                 val = int(value_str)
             except ValueError:
@@ -1576,6 +1600,7 @@ class SettingsScreen(ZeppelinScreen):
             widget.remove()
         self._inline_edit_callback = None
         self._inline_edit_type = None
+        self._inline_edit_default = None
 
     def on_key(self, event) -> None:
         """Handle Escape to cancel inline edit, and Space for toggles."""
@@ -1689,7 +1714,7 @@ class SettingsScreen(ZeppelinScreen):
         self._render_plugin_panel(plugin_name)
 
     def _on_plugin_number_edited(
-        self, plugin_name: str, opt: ConfigOption, value: int | float
+        self, plugin_name: str, opt: ConfigOption, value: int | float | None
     ) -> None:
         pconf = self.config.plugin_configs.setdefault(plugin_name, {})
         if _is_default_value(value, opt.default):
