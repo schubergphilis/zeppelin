@@ -1298,14 +1298,14 @@ class TestReportProjectionAndPrintableNames:
         assert "conf\\xe8.env:1" in out and "conf\\xe9.env:1" in out
         assert "[redacted" not in out
 
-    def test_wrong_typed_item_is_skipped_and_a_lossy_named_item_is_still_mapped(
+    def test_wrong_typed_item_fails_the_scan_beside_a_lossy_named_item(
         self, tmp_path: Path, xdg: Path
     ) -> None:
-        """Both rules of the report conversion hold for one report.
+        """A wrong-typed item fails the scan even when a well-typed, lossily
+        named item beside it would map to a file.
 
-        The first item has a list where the secret belongs: it is skipped with
-        a warning that carries nothing of it. The second is well-typed and
-        named lossily: it is mapped to the file.
+        The first item has a list where the secret belongs: the scan exits 255
+        with an error that carries nothing of it.
         """
         marker = "Zq8" + "WrongTyped" + "SynthMarker"
         binary = _stand_in_gitleaks(
@@ -1322,14 +1322,11 @@ class TestReportProjectionAndPrintableNames:
         _make_file(repo, b"conf\xe9.env", f'A = 1\nGITHUB_TOKEN = "{_TOKEN}"\n'.encode())
 
         proc = _zeppelin("scan", ".", "--no-cache", "--format", "json", cwd=repo, xdg=xdg)
-        out = _stdout(proc, xdg)
         errors = proc.stderr.decode("utf-8")
-        assert proc.returncode == 2, errors
-        found = [(f["file_path"], f["line_number"]) for f in json.loads(out)["findings"]]
-        assert found == [("conf\\xe9.env", 2)]
-        assert "Skipped gitleaks report item at index 0" in errors
+        assert proc.returncode == 255, errors
+        assert "gitleaks report item at index 0 could not be converted" in errors
         assert "Secret=list" in errors
-        assert marker not in out + errors
+        assert marker not in proc.stdout.decode("utf-8") + errors
 
     def test_credentialed_url_in_an_undecodable_file(self, tmp_path: Path, xdg: Path) -> None:
         """The credential finding carries no host, under the printable file name."""
