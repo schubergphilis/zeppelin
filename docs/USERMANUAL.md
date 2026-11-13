@@ -1800,7 +1800,7 @@ sha256sum gitleaks_8.29.0_linux_x64.tar.gz
 5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
 6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
 7. Downloads gitleaks, checks the tarball against `gitleaks-sha256`, and only then extracts it
-8. Runs `zeppelin scan . --non-interactive`, adding `--no-cache` unless `scan-args` holds `--changed-since` (a diff scan, which never uses the cache) or a cache flag of its own: a `.zeppelin-cache.json` in the checkout must not decide a CI result.
+8. Runs `zeppelin scan . --non-interactive`, adding `--no-cache` unless `scan-args` holds `--changed-since` (a diff scan, which never uses the cache) or a cache flag of its own: a `.zeppelin-cache.json` in the checkout must not decide a CI result. The action never restores a scan cache, so with `--cache-readonly` in `scan-args` the only cache read is one committed to the checkout; the step then prints a warning that the result depends on that file. `--refresh-cache` serves no cached results, so it gets no warning
 9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
 
 Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.

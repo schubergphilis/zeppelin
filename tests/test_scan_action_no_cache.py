@@ -97,18 +97,21 @@ def test_diff_scan_gets_no_cache_flag(scan_args, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("scan_args", "flag"),
+    ("scan_args", "flag", "warns"),
     [
-        ("--no-cache", "--no-cache"),
-        ("--refresh-cache", "--refresh-cache"),
-        ("--cache-readonly", "--cache-readonly"),
-        ('"--cache-readonly"', "--cache-readonly"),
-        ("--verbose \\\n  --cache-readonly", "--cache-readonly"),
+        ("--no-cache", "--no-cache", False),
+        ("--refresh-cache", "--refresh-cache", False),
+        ("--cache-readonly", "--cache-readonly", True),
+        ('"--cache-readonly"', "--cache-readonly", True),
+        ("--verbose \\\n  --cache-readonly", "--cache-readonly", True),
     ],
     ids=["no-cache", "refresh", "readonly", "quoted-readonly", "continued-readonly"],
 )
-def test_callers_cache_flag_is_respected(scan_args, flag, tmp_path):
-    args = _args(_run_scan_step(scan_args, tmp_path))
+def test_callers_cache_flag_is_respected(scan_args, flag, warns, tmp_path):
+    run = _run_scan_step(scan_args, tmp_path)
+    args = _args(run)
+    assert args.count(flag) == 1
     assert [a for a in args if a in ("--no-cache", "--cache-readonly", "--refresh-cache")] == [
         flag
     ]
+    assert (WARNING in run.stdout) is warns

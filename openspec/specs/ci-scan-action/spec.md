@@ -169,6 +169,22 @@ The action SHALL add `--no-cache` unless `scan-args` holds `--changed-since` or 
 - WHEN the scan action runs
 - THEN `--no-cache` is added, as bash runs only `--verbose`
 
+### Requirement: committed-cache-warning
+
+When `scan-args` holds `--cache-readonly`, the action SHALL respect it and SHALL print one `::warning::` that the result depends on the `.zeppelin-cache.json` in the checkout: the action never restores a scan cache, so that flag can only read a committed one. `--no-cache` and `--refresh-cache` SHALL get no warning, as neither serves cached results.
+
+#### Scenario: read-only cache flag warns
+
+- GIVEN `scan-args` of `--cache-readonly` and a committed cache claiming no findings for a file holding a secret
+- WHEN the scan action runs
+- THEN the step prints the warning and the scan replays the committed cache
+
+#### Scenario: refresh cache flag does not warn
+
+- GIVEN `scan-args` of `--refresh-cache`
+- WHEN the scan action runs
+- THEN no warning is printed and every file is rescanned
+
 ### Requirement: optional-result-json-emission
 
 When a `result-json-path` input is provided, the scan invocation SHALL write a result-json payload to that path, using `--summary-json-out <path>` per `cli-interface/summary-json-out`. The file SHALL satisfy the result-json format's "no finding-level detail" invariant. The scan exit code SHALL propagate unchanged whether or not result-json is emitted.
