@@ -950,8 +950,15 @@ class GitleaksPlugin:
                 )
 
             findings = self._parse_report(report_path, base, returncode=result.returncode)
-            if base != root and any(Path(f.file_path).is_absolute() for f in findings):
-                raise _report_error("gitleaks reported a file outside the scanned tree")
+            if base != root:
+                if any(Path(f.file_path).is_absolute() for f in findings):
+                    raise _report_error("gitleaks reported a file outside the scanned tree")
+                # gitleaks' fingerprint starts with the walked path: show the root's.
+                linked, real = str(base) + os.sep, _report_spelling(str(root)) + os.sep
+                for finding in findings:
+                    fingerprint = finding.metadata.get("fingerprint")
+                    if isinstance(fingerprint, str) and fingerprint.startswith(linked):
+                        finding.metadata["fingerprint"] = real + fingerprint[len(linked) :]
             return findings
 
     def _verify_history_walk(self, root: Path) -> None:

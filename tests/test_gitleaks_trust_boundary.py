@@ -491,7 +491,12 @@ class TestIgnoreFileUnreachableThroughALink:
         (repo / "sub").mkdir()
         (repo / "sub" / "app.py").write_text(_encoded_line(), encoding="utf-8")
         context = ScanContext(root=repo, files=[Path("sub/app.py")])
-        assert {f.file_path for f in GitleaksPlugin().scan(context)} == {"sub/app.py"}
+        findings = GitleaksPlugin().scan(context)
+        assert {f.file_path for f in findings} == {"sub/app.py"}
+        # The printed fingerprint names the root, not the random link: stable across runs.
+        assert {f.metadata["fingerprint"] for f in findings} == {
+            f"{repo}/sub/app.py:{f.rule_id}:1" for f in findings
+        }
 
     def test_links_inside_the_tree_are_still_not_followed(self, tmp_path):
         outside = tmp_path / "outside"
