@@ -34,6 +34,7 @@ from zeppelin.config import (
     ThresholdConfig,
     ZeppelinConfig,
     ZeppelinConfigError,
+    load_inherited_config,
     save_repo_config,
 )
 from zeppelin.plugins.base import ConfigOption, discover_plugins, registry
@@ -1691,10 +1692,31 @@ class SettingsScreen(ZeppelinScreen):
         self._mark_dirty()
         self._render_global_panel()
 
-    def _on_plugin_string_edited(self, plugin_name: str, opt: ConfigOption, value: str) -> None:
+    def _reset_plugin_option(self, plugin_name: str, opt: ConfigOption) -> None:
+        """Set *opt* back to its built-in default, or to the inherited value if that is unset.
+
+        A ``None`` default has no TOML form, so a repository file can only
+        express it by not setting the key, which lets an inherited (org) value
+        apply. The screen then holds that inherited value, as a reload would.
+        """
         pconf = self.config.plugin_configs.setdefault(plugin_name, {})
-        if value == opt.default:
-            pconf.pop(opt.key, None)
+        pconf.pop(opt.key, None)
+        if opt.default is not None:
+            return
+        try:
+            inherited = load_inherited_config(getattr(self.app, "_org_config_dir", None))
+        except ZeppelinConfigError:
+            return
+        value = inherited.plugin_config(plugin_name).get(opt.key)
+        if value is not None:
+            pconf[opt.key] = value
+
+    def _on_plugin_string_edited(
+        self, plugin_name: str, opt: ConfigOption, value: str | None
+    ) -> None:
+        pconf = self.config.plugin_configs.setdefault(plugin_name, {})
+        if value is None or value == opt.default:
+            self._reset_plugin_option(plugin_name, opt)
         else:
             pconf[opt.key] = value
         self._mark_dirty()
@@ -1704,8 +1726,8 @@ class SettingsScreen(ZeppelinScreen):
         self, plugin_name: str, opt: ConfigOption, value: int | float | None
     ) -> None:
         pconf = self.config.plugin_configs.setdefault(plugin_name, {})
-        if _is_default_value(value, opt.default):
-            pconf.pop(opt.key, None)
+        if value is None or _is_default_value(value, opt.default):
+            self._reset_plugin_option(plugin_name, opt)
         else:
             pconf[opt.key] = value
         self._mark_dirty()
@@ -1829,11 +1851,19 @@ class SettingsScreen(ZeppelinScreen):
             self.notify(f"Failed to save: {exc}", severity="error")
             return
 
+        # What a reload would record: an added entry an inherited layer already
+        # provides was not written, so it is not the repository's.
+        resynced = any(
+            self.config.repo_list_entries.get(k) != v for k, v in saved.repo_list_entries.items()
+        )
+        self.config.repo_list_entries.update(saved.repo_list_entries)
         self._dirty = False
         self._original_config = copy.deepcopy(self.config)
         # Flip the Footer back from "Save*" to "Save".
         self.refresh_bindings()
         self._notify_saved(saved)
+        if resynced:
+            self._render_selected_panel()
 
         # Update the app's config so re-scans use the new settings. The
         # Zeppelin app re-applies its command-line overrides on top, so they
@@ -1876,6 +1906,11 @@ class SettingsScreen(ZeppelinScreen):
             lines.append(
                 f"Not added to {file_name}, already inherited and still applied: "
                 + ", ".join(saved.added_inherited)
+            )
+        if saved.org_overrides:
+            lines.append(
+                f"Now overrides the org configuration in {file_name}: "
+                + ", ".join(saved.org_overrides)
             )
         if saved.uncleared:
             warn = True

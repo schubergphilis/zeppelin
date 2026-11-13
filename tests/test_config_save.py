@@ -164,7 +164,7 @@ class TestSaveFailsWithoutTouchingTheFile:
 
     def test_value_toml_cannot_represent(self, tmp_path):
         repo, config = self._repo(tmp_path)
-        config.plugin_configs["structured_pii"]["pii_dataset_threshold"] = None
+        config.plugin_configs["structured_pii"]["pii_dataset_threshold"] = {1, 2}
 
         with pytest.raises(TypeError):
             save_repo_config(repo, config, _schemas())
@@ -303,6 +303,74 @@ class TestRepoTechnicalTerms:
 
         assert _read(repo) == {"plugins": {"presidio_pii": {"technical_terms": ["new"]}}}
         assert saved.added_inherited == ["presidio_pii.technical_terms: orgterm"]
+
+
+class TestReviewFollowUps:
+    def test_none_option_value_is_left_out_under_an_org_value(self, tmp_path):
+        """A ``None`` default cannot be written; the key is left out and the org value applies."""
+        from zeppelin.plugins.base import ConfigOption
+
+        repo, org = _layers(
+            tmp_path, "[tui]\nhide_low_trust = true\n", "[plugins.acme_plugin]\ncount = 5\n"
+        )
+        config = load_config(repo, org_config_dir=org)
+        config.plugin_configs["acme_plugin"]["count"] = None
+        schemas = {
+            "acme_plugin": [ConfigOption(key="count", type="int", default=None, description="")]
+        }
+
+        save_repo_config(repo, config, schemas, org_config_dir=org)
+        save_repo_config(repo, config, schemas, org_config_dir=org)
+
+        assert _read(repo) == {"tui": {"hide_low_trust": True}}
+        assert load_config(repo, org_config_dir=org).plugin_config("acme_plugin") == {"count": 5}
+
+    def test_term_appended_to_the_merged_list_is_written(self, tmp_path):
+        """An effective technical term in no layer is the caller's addition and is not lost."""
+        config = load_config(tmp_path)
+        config.plugin_configs["presidio_pii"]["technical_terms"].append("libterm")
+
+        save_repo_config(tmp_path, config, _schemas())
+
+        assert _read(tmp_path) == {"plugins": {"presidio_pii": {"technical_terms": ["libterm"]}}}
+        reloaded = load_config(tmp_path)
+        assert reloaded.plugin_configs == config.plugin_configs
+
+    def test_result_has_the_repo_entries_a_reload_records(self, tmp_path):
+        repo, org = _layers(tmp_path, "")
+        original = load_config(repo, org_config_dir=org)
+        config = load_config(repo, org_config_dir=org)
+        config.repo_list_entries[("presidio_pii", "technical_terms")] = ["orgterm"]
+
+        saved = save_repo_config(repo, config, _schemas(), org_config_dir=org, original=original)
+
+        assert saved.added_inherited == ["presidio_pii.technical_terms: orgterm"]
+        assert saved.repo_list_entries == load_config(repo, org_config_dir=org).repo_list_entries
+
+    def test_reports_a_value_that_now_overrides_the_org(self, tmp_path):
+        repo, org = _layers(tmp_path, "")
+        config = load_config(repo, org_config_dir=org)
+        config.thresholds.low = 0.4
+
+        saved = save_repo_config(repo, config, _schemas(), org_config_dir=org)
+        again = save_repo_config(
+            repo, load_config(repo, org_config_dir=org), _schemas(), org_config_dir=org
+        )
+
+        changed = load_config(repo, org_config_dir=org)
+        changed.thresholds.low = 0.45
+        changed_again = save_repo_config(repo, changed, _schemas(), org_config_dir=org)
+
+        assert saved.org_overrides == ["thresholds.low = 0.4 (org: 0.5)"]
+        assert again.org_overrides == []
+        assert changed_again.org_overrides == []
+
+    def test_no_org_layer_reports_no_org_override(self, tmp_path):
+        repo, _ = _layers(tmp_path, "", org_toml=None)
+        config = load_config(repo)
+        config.thresholds.low = 0.3
+
+        assert save_repo_config(repo, config, _schemas()).org_overrides == []
 
 
 _RLIMIT_SAVE = """

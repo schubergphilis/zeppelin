@@ -886,7 +886,7 @@ unchanged — this helper governs only invocations with two or more targets.
 
 ### Requirement: repo-config-save
 
-`zeppelin.config.save_repo_config` SHALL write the repository-layer values of an edited configuration to `<project root>/.zeppelin.toml` without importing the TUI framework. It SHALL serialise the whole document before touching the file and replace the file atomically. If reading the existing file, loading the org layer, serialising or writing fails, it SHALL raise and leave the existing file and its directory unchanged.
+`zeppelin.config.save_repo_config` SHALL write the repository-layer values of an edited configuration to `<project root>/.zeppelin.toml` without importing the TUI framework. It SHALL serialise the whole document before touching the file and replace the file atomically. If reading the existing file, loading the org layer, serialising or writing fails, it SHALL raise and leave the existing file and its directory unchanged; for a hard-linked file, written in place, it SHALL write the old bytes back (best effort). A `None` option value SHALL NOT be written. A technical term in the effective list that no layer provides SHALL be written as a repository entry.
 
 #### Scenario: save without Textual
 
@@ -899,6 +899,18 @@ unchanged — this helper governs only invocations with two or more targets.
 - **GIVEN** an existing repository `.zeppelin.toml` with hand-written content
 - **WHEN** a save fails while writing the temporary file, at `fsync`, at copying the mode, or at the final replace
 - **THEN** the error is raised, the file holds its old bytes, and no temporary file is left in the directory
+
+#### Scenario: a hard-linked file whose in-place write fails
+
+- **GIVEN** a repository `.zeppelin.toml` with a second hard link
+- **WHEN** the in-place write fails part-way (for example the file-size limit is reached)
+- **THEN** the error is raised and both names hold the old bytes
+
+#### Scenario: a term appended to the effective list
+
+- **GIVEN** a configuration loaded with `load_config` whose effective `technical_terms` list gained a term no layer provides
+- **WHEN** it is saved
+- **THEN** the repository file lists that term
 
 ### Requirement: repo-technical-terms-tracked
 

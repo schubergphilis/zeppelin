@@ -1275,7 +1275,12 @@ def _config_to_toml_dict(
     - Overriding values (global scalars, thresholds, context adjustment,
       ``plugins.enabled``, plugin options): see ``_override_belongs_to_repo``.
     - Additive lists (``exclude_paths`` and the plugin fields in
-      ``_ADDITIVE_LIST_FIELDS``): see ``_repo_list_entries``.
+      ``_ADDITIVE_LIST_FIELDS``): see ``_repo_list_entries``. For a field in
+      ``config.repo_list_entries`` (``presidio_pii.technical_terms``) the
+      repository's entries are those tracked entries plus any entry of the
+      merged list that no inherited layer provides.
+    - A ``None`` option value (other than "all detectors") is never written:
+      TOML has no null, so the key is left out and the inherited value applies.
 
     Only keys this screen manages are returned; ``_merge_into_existing``
     carries the rest of the existing file over.
@@ -1361,10 +1366,19 @@ def _config_to_toml_dict(
             if (plugin_name, key) in _ADDITIVE_LIST_FIELDS and isinstance(current, list):
                 covered = covered_hints if (plugin_name, key) in _HINT_SHORTHAND_TARGETS else set()
                 # A tracked field's repository entries are known; the merged
-                # list cannot tell a repo entry from an inherited one.
+                # list cannot tell a repo entry from an inherited one. An
+                # effective entry in no layer can only be the caller's own
+                # addition, so it is written too rather than lost.
                 own = config.repo_list_entries.get((plugin_name, key))
+                if own is not None:
+                    inherited_set = set(_string_list(inherited_value))
+                    own_set = set(own)
+                    current = [
+                        *own,
+                        *(e for e in current if e not in own_set and e not in inherited_set),
+                    ]
                 entries = _repo_list_entries(
-                    current if own is None else own,
+                    current,
                     _string_list(inherited_value),
                     _string_list(file_value),
                     covered,
@@ -1375,6 +1389,9 @@ def _config_to_toml_dict(
             opt = schema.get(key)
             if current is None and opt is not None and opt.type == "detectors":
                 current = _detectors_all_value(opt, file_value)
+            if current is None and (opt is None or opt.type != "detectors"):
+                # TOML has no null: the only way to say "unset" is no key.
+                continue
             if _override_belongs_to_repo(current, inherited_value, file_value):
                 if current is None and opt is not None and opt.type == "detectors":
                     # ``None`` means "all detectors" and cannot be written to
@@ -1562,6 +1579,44 @@ def _order_like(doc: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]
     return ordered
 
 
+def _overriding_values(doc: dict[str, Any]) -> dict[str, Any]:
+    """Every overriding (non-additive) value in a ``.zeppelin.toml`` document, by dotted key."""
+    out: dict[str, Any] = {
+        k: doc[k] for k in ("scan_history", "use_default_excludes", "cache") if k in doc
+    }
+    for table in ("thresholds", "context_adjustment"):
+        for key, value in _table(doc.get(table)).items():
+            out[f"{table}.{key}"] = value
+    for name, value in _table(doc.get("plugins")).items():
+        if name == "enabled":
+            out["plugins.enabled"] = sorted(value) if isinstance(value, list) else value
+        elif isinstance(value, dict):
+            for key, option in value.items():
+                if (name, key) not in _ADDITIVE_LIST_FIELDS:
+                    out[f"plugins.{name}.{key}"] = option
+    return out
+
+
+def _new_org_overrides(
+    existing: dict[str, Any], doc: dict[str, Any], org_raw: dict[str, Any]
+) -> list[str]:
+    """Keys that override the org file's value after this save and did not before.
+
+    A repository value overrides the org value for the same key; when a save
+    starts such an override the user is told, because the org value stops
+    applying to this repository. Changing an existing override is not
+    reported again.
+    """
+    import json
+
+    before, after, org = (_overriding_values(d) for d in (existing, doc, org_raw))
+    return [
+        f"{key} = {json.dumps(value)} (org: {json.dumps(org[key])})"
+        for key, value in after.items()
+        if key in org and value != org[key] and (key not in before or before[key] == org[key])
+    ]
+
+
 def _removed_repo_overrides(existing: dict[str, Any], doc: dict[str, Any]) -> list[str]:
     """Overriding keys the repository file sets that the new content *doc* drops.
 
@@ -1668,6 +1723,12 @@ class RepoConfigSave:
     from_shorthand: list[str]
     # Whether the save compared against an org layer, not only built-in defaults.
     has_org: bool
+    # Keys this save made differ from the org file's value, as
+    # ``"<key> = <value> (org: <value>)"`` (``_new_org_overrides``).
+    org_overrides: list[str] = field(default_factory=list)
+    # The repository entries written for each field in ``repo_list_entries``,
+    # what a reload records; a caller keeping the config should adopt them.
+    repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
 
 def save_repo_config(
@@ -1712,6 +1773,10 @@ def save_repo_config(
     doc = _order_like(_merge_into_existing(existing, managed, plugin_schemas), existing)
     _write_settings_file(path, tomli_w.dumps(doc).encode("utf-8"))
 
+    org_raw: dict[str, Any] = {}
+    if org_config_dir is not None and _has_org_layer(org_config_dir):
+        org_raw = _load_toml_file(org_config_dir / ".zeppelin.toml", "org config ") or {}
+    written_plugins = _table(doc.get("plugins"))
     uncleared, from_shorthand = _uncleared_inherited_entries(config, inherited, existing)
     return RepoConfigSave(
         path=path,
@@ -1722,4 +1787,9 @@ def save_repo_config(
         uncleared=uncleared,
         from_shorthand=from_shorthand,
         has_org=_has_org_layer(org_config_dir),
+        org_overrides=_new_org_overrides(existing, doc, org_raw),
+        repo_list_entries={
+            (name, key): list(_string_list(_table(written_plugins.get(name)).get(key)))
+            for name, key in _REPO_TRACKED_LIST_FIELDS
+        },
     )

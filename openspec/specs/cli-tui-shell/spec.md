@@ -418,7 +418,7 @@ If the existing repository `.zeppelin.toml` cannot be read or parsed at save tim
 
 ### Requirement: settings-save-atomic-write
 
-The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. When `.zeppelin.toml` is a symlink, the file it points to SHALL be updated and the link kept. An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place so every name sees the new content.
+The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. When `.zeppelin.toml` is a symlink, the file it points to SHALL be updated and the link kept. An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place so every name sees the new content; if that write fails part-way, the old bytes SHALL be written back (best effort).
 
 #### Scenario: symlinked repository file
 
@@ -434,7 +434,7 @@ The new file content SHALL be fully serialised before the repository file is tou
 
 ### Requirement: settings-save-reports-dropped-values
 
-When a save removes an overriding key the repository file set, it SHALL name each removed key and say its value is now inherited. If the session loaded no org layer, it SHALL also say that an org configuration used elsewhere may set a different value, without stating one. An added list entry not written because an inherited layer provides it SHALL be named. All details of one save SHALL be in one notification.
+When a save removes an overriding key the repository file set, it SHALL name each removed key and say its value is now inherited. If the session loaded no org layer, it SHALL also say that an org configuration used elsewhere may set a different value, without stating one. An added list entry not written because an inherited layer provides it SHALL be named, and so SHALL a key whose saved value starts overriding the org file's value. All details of one save SHALL be in one notification.
 
 #### Scenario: reset to the default in a session without the org layer
 
@@ -460,6 +460,13 @@ When a save removes an overriding key the repository file set, it SHALL name eac
 - **GIVEN** the org layer sets `exclude_paths = ["org-vendor/**"]`
 - **WHEN** the user adds `org-vendor/**` to the exclude paths and saves
 - **THEN** the repository file does not gain the entry, and the save notification names `exclude_paths: org-vendor/**` as already inherited and still applied
+
+#### Scenario: a save that starts overriding an org value
+
+- **GIVEN** the org layer sets `[plugins.structured_pii] name_confidence = 0.5` and the repository file does not
+- **WHEN** the user clears that input (reset to the built-in default 0.7) and saves
+- **THEN** the repository file sets `name_confidence = 0.7`
+- **AND** the save notification names `plugins.structured_pii.name_confidence = 0.7 (org: 0.5)` as now overriding the org configuration
 
 #### Scenario: several details in one save
 
@@ -562,7 +569,7 @@ Editing `presidio_pii.technical_terms` in `SettingsScreen` SHALL change only the
 
 ### Requirement: settings-empty-input-resets-to-default
 
-Confirming an empty inline input for a threshold or a plugin `int`, `float` or `str` option SHALL reset the value to its built-in default, which the screen SHALL show as the default. The input SHALL say that an empty value means the default. An empty input SHALL NOT store `None` or an empty string, and a later save SHALL succeed.
+Confirming an empty inline input for a threshold or a plugin `int`, `float` or `str` option SHALL reset the value to its built-in default, which the screen SHALL show as the default. A built-in default of `None` has no TOML form; the reset SHALL then take the inherited value, as a reload would. The input SHALL say that an empty value means the default. An empty input SHALL NOT store `None` or an empty string, and a later save SHALL succeed.
 
 #### Scenario: clearing a numeric plugin option
 
