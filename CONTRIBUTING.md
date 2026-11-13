@@ -59,7 +59,7 @@ The expectation is tied to the gitleaks and spaCy model versions pinned in `.git
 ## Pull requests
 
 - Work on a branch named `<type>/<short-description>`, for example `feat/iban-detector` or `fix/config-validation`. Do not commit to `main`.
-- The PR title must follow [Conventional Commits](https://www.conventionalcommits.org/) such as `fix(scanner): handle empty files`. CI rejects other titles.
+- The PR title must follow [Conventional Commits](https://www.conventionalcommits.org/) such as `fix(scanner): handle empty files`. CI rejects other titles. The release drafter takes the version bump and the release-note entry from the titles of merged pull requests, not from commit subjects, which CI does not check. This works the same for merge, squash, and rebase merges; a commit pushed to `main` without a pull request is classified by its subject.
 - Keep commits focused: one logical change each.
 - New behaviour goes through an OpenSpec change under `openspec/` (proposal, design, tasks, implementation). Bug fixes need no change, but must update the relevant spec in `openspec/specs/` if they alter specified behaviour. Specs use a flat layout: `openspec/specs/<capability>/spec.md`.
 - Update the docs when user-visible behaviour changes: `docs/QUICKSTART.md`, `docs/USERMANUAL.md`, and `docs/design/ARCHITECTURE.md` as relevant.
