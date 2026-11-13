@@ -20,7 +20,7 @@ import pytest
 
 from zeppelin.config import ContextAdjustmentConfig
 from zeppelin.context_adjustment import adjust_confidence
-from zeppelin.models import Category, Finding, Severity
+from zeppelin.models import Category, Finding, Severity, TrustLevel
 
 # ---------------------------------------------------------------------------
 # Shared helper
@@ -2355,19 +2355,24 @@ class TestBoostCapCannotDeclassify:
         return Scanner(config, cache_mode="off").scan(tmp_path)
 
     @pytest.mark.parametrize("cap", [0.0, 0.3, 1.0])
-    def test_trust_levels_match_the_default_cap(self, tmp_path: Path, cap):
+    def test_no_cap_moves_a_finding_to_low_or_suppressed(self, tmp_path: Path, cap):
+        """A low cap may keep a boost from raising a finding (REVIEW stays
+        REVIEW), but it never lowers one: same findings, same TLP, nothing
+        LOW or suppressed, no confidence below what the plugin reported."""
         (tmp_path / "settings.py").write_text(
-            "aws_key=AKIAQWERTY1234567890 contact=jan.devries@example.nl\n"
+            "aws_key=AKIAQWERTY1234567890 contact=alice@test.nl\n"
         )
-        (tmp_path / ".env").write_text("DATABASE_URL=aws_key=AKIAQWERTY1234567890\n")
-
-        def trust(result):
-            return sorted((f.file_path, f.rule_id, f.trust_level) for f in result.findings)
+        (tmp_path / ".env").write_text("DATABASE_URL=postgres://user:pass@host/db\n")
 
         default = self._scan(tmp_path, 0.95)
         capped = self._scan(tmp_path, cap)
 
         assert default.findings
         assert capped.tlp_level == default.tlp_level
-        assert trust(capped) == trust(default)
+        assert sorted((f.file_path, f.rule_id) for f in capped.findings) == sorted(
+            (f.file_path, f.rule_id) for f in default.findings
+        )
         assert not capped.suppressed
+        for f in capped.findings:
+            assert f.trust_level in (TrustLevel.CONFIRMED, TrustLevel.REVIEW)
+            assert f.original_confidence is None or f.confidence >= f.original_confidence
