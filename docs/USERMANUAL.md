@@ -2945,6 +2945,10 @@ AI coding agents like [Claude Code](https://docs.anthropic.com/en/docs/claude-co
 
 The hooks are project-scoped — they apply only to the repository where you install them, not globally.
 
+> **Start Claude Code in the directory that holds `.claude/settings.json`** (normally the repository root). Claude Code reads the shared project settings only from the directory it is started in. Started from a subdirectory, it does not load them, so **neither hook runs** and `@file` content and file reads reach the API unscanned, with no error. `onFailure` cannot catch this, because no hook is configured in that session.
+>
+> To cover sessions started anywhere, install the hooks in your user settings (`~/.claude/settings.json`) or, organisation-wide, in managed settings (`/etc/claude-code/managed-settings.json` on Linux, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS). Copy the scripts to a fixed location such as `~/.claude/hooks/` and use that absolute path in `command` instead of `${CLAUDE_PROJECT_DIR}`. The hooks then run in every project on the machine.
+
 **Requirements:** Claude Code v2.1.295 or later (for `onFailure`, see below), and `python3` and `zeppelin` on the `PATH` of the shell Claude Code runs hooks in.
 
 **Step 1: Copy the hook scripts**
@@ -2968,7 +2972,7 @@ cp docs/examples/claude-code/settings.json .claude/settings.json
 
 See [`docs/examples/claude-code/settings.json`](../examples/claude-code/settings.json) for the full configuration. Each hook entry sets:
 
-- **`"command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/..."`** — an absolute path to the script, so the hook also starts when Claude Code runs from a subdirectory of the project. The quotes keep a project path with spaces intact.
+- **`"command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/..."`** — an absolute path to the script. `CLAUDE_PROJECT_DIR` is the directory the session was started in, so the hook still starts after the working directory changes during the session. The quotes keep a project path with spaces intact.
 - **`"onFailure": "block"`** — if a hook cannot start (script missing or not executable), times out, or exits with an unexpected code, Claude Code blocks the prompt or the read instead of letting it through. This field needs Claude Code v2.1.295 or later; older versions let the action proceed when a hook fails.
 - **`"timeout": 120`** on the prompt gate — Claude Code's default for `UserPromptSubmit` hooks is 30 seconds, which a prompt with several `@file` references can exceed on the first scan of a session. With `onFailure` set, a timeout blocks the prompt.
 
@@ -3048,7 +3052,7 @@ Keep the `command -v zeppelin` check in the scripts: it is what blocks the actio
 - the hook input cannot be parsed, or a scan exits with an unexpected code or unreadable output;
 - the hook itself crashes, cannot start, or times out (the last two through `"onFailure": "block"` in the settings).
 
-This ensures a misconfigured setup never silently degrades to "no scanning."
+Once the hooks are loaded, a broken setup therefore never silently degrades to "no scanning". The one silent gap is a session in which the hooks are not loaded at all: Claude Code started outside the directory that holds `.claude/settings.json` (see [Setup](#setup)).
 
 ### Customization
 
@@ -3060,7 +3064,7 @@ This ensures a misconfigured setup never silently degrades to "no scanning."
 zeppelin scan "$FILE_PATH" --format json --non-interactive --disable-plugin gitleaks
 ```
 
-**Use for the whole team vs. personal** — `.claude/settings.json` is project-scoped and shared via git. If you want hooks only for yourself (not the team), use `.claude/settings.local.json` instead — it is gitignored by Claude Code.
+**Use for the whole team vs. personal** — `.claude/settings.json` is project-scoped and shared via git. If you want hooks only for yourself (not the team), use `.claude/settings.local.json` instead — it is gitignored by Claude Code. Claude Code also reads that file from the repository root when started in a subdirectory, but `${CLAUDE_PROJECT_DIR}` is then the subdirectory, so the script is not found and `onFailure` blocks every prompt and read. Start at the repository root, or use an absolute script path there.
 
 ### Limitations
 

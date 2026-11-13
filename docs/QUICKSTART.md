@@ -177,7 +177,9 @@ chmod +x .claude/hooks/zeppelin-*.sh
 cp docs/examples/claude-code/settings.json .claude/settings.json
 ```
 
-   The example settings start the scripts through `"${CLAUDE_PROJECT_DIR}"`, so they work from any subdirectory, and set `"onFailure": "block"` so a hook that cannot start or times out blocks instead of letting content through. `onFailure` needs Claude Code v2.1.295 or later. Both hooks fail closed: without `python3` or `zeppelin` on the PATH they block.
+   The example settings set `"onFailure": "block"`, so a hook that cannot start or times out blocks instead of letting content through. `onFailure` needs Claude Code v2.1.295 or later. Both hooks fail closed: without `python3` or `zeppelin` on the PATH they block.
+
+   **Start Claude Code in the repository root** (the directory that holds `.claude/settings.json`). Started from a subdirectory, Claude Code does not load these settings and neither hook runs, with no warning. To cover every start directory, install the hooks in your user settings instead (see the User Manual).
 
 3. Commit `.claude/` to share hooks with your team. See [USERMANUAL.md](USERMANUAL.md#17-claude-code-integration) for details and troubleshooting.
 
