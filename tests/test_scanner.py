@@ -346,6 +346,33 @@ class TestDeduplication:
         scanner = Scanner(ZeppelinConfig())
         return scanner._deduplicate(findings)
 
+    def test_higher_confidence_non_secret_does_not_hide_a_secret(self):
+        """SPEC pipeline-deduplication/exact-id-dedup: a secret is never hidden"""
+        secret = Finding(
+            rule_id="github-pat",
+            category=Category.SECRET,
+            severity=Severity.HIGH,
+            confidence=0.9,
+            file_path="f.py",
+            line_number=1,
+            match="tok",
+            plugin="gitleaks",
+        )
+        pii = Finding(
+            rule_id="github-pat",
+            category=Category.PII,
+            severity=Severity.LOW,
+            confidence=1.0,
+            file_path="f.py",
+            line_number=1,
+            match="tok",
+            plugin="regex_pii",
+        )
+        assert self._dedup([secret, pii]) == [secret, pii]
+        # A lower-confidence non-secret adds nothing and is still dropped.
+        pii.confidence = 0.8
+        assert self._dedup([pii, secret]) == [secret]
+
     def test_removes_duplicates_keeps_highest_confidence(self):
         """SPEC pipeline-deduplication/exact-id-dedup: duplicate ID keeps highest confidence"""
         f1 = Finding(
@@ -825,6 +852,41 @@ class TestCrossPluginDedup:
     def _dedup(self, findings):
         scanner = Scanner(ZeppelinConfig())
         return scanner._deduplicate_cross_plugin(findings)
+
+    def test_higher_confidence_non_secret_does_not_hide_a_secret(self):
+        """SPEC pipeline-deduplication/cross-plugin-dedup: a secret is never hidden"""
+        secret = Finding(
+            rule_id="generic-api-key",
+            category=Category.SECRET,
+            severity=Severity.HIGH,
+            confidence=0.7,
+            file_path="app.py",
+            line_number=10,
+            match="a@b.com",
+            plugin="gitleaks",
+        )
+        pii = Finding(
+            rule_id="email",
+            category=Category.PII,
+            severity=Severity.MEDIUM,
+            confidence=0.95,
+            file_path="app.py",
+            line_number=10,
+            match="a@b.com",
+            plugin="regex_pii",
+        )
+        other = Finding(
+            rule_id="EMAIL_ADDRESS",
+            category=Category.PII,
+            severity=Severity.MEDIUM,
+            confidence=0.9,
+            file_path="app.py",
+            line_number=10,
+            match="a@b.com",
+            plugin="presidio",
+        )
+        result = self._dedup([pii, secret, other])
+        assert sorted(f.plugin for f in result) == ["gitleaks", "regex_pii"]
 
     def test_same_file_line_category_keeps_highest_confidence(self):
         """Same email from two plugins keeps best.
