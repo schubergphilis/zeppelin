@@ -4,6 +4,7 @@ Spec: openspec/specs/shared-config/spec.md
 """
 
 import dataclasses
+import os
 import re
 import subprocess
 import tempfile
@@ -2765,6 +2766,127 @@ class TestPluginOptionValidation:
         assert len(texts) > 10
         for label, text in texts:
             try:
-                _apply_toml(ZeppelinConfig(), tomllib.loads(text), source_path=Path(label))
+                cfg = ZeppelinConfig()
+                _apply_toml(cfg, tomllib.loads(text), source_path=Path(label))
+                cfg.thresholds.validate()
             except ZeppelinConfigError as e:
                 pytest.fail(f"{label}: {e}")
+
+
+class TestConfigFileReadFailures:
+    """Spec: toml-parsing — a file that cannot be read is an error, never skipped."""
+
+    @staticmethod
+    def _config_path(tmp_path: Path, layer: str) -> Path:
+        (tmp_path / "repo").mkdir(exist_ok=True)
+        (tmp_path / layer).mkdir(exist_ok=True)
+        return tmp_path / layer / ".zeppelin.toml"
+
+    @staticmethod
+    def _load(tmp_path: Path, layer: str) -> ZeppelinConfig:
+        org = tmp_path / "org" if layer == "org" else None
+        return load_config(tmp_path / "repo", org_config_dir=org)
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        "make",
+        [
+            pytest.param(lambda p: p.write_bytes(b'exclude_paths = ["caf\xe9"]\n'), id="not-utf8"),
+            pytest.param(lambda p: p.mkdir(), id="directory"),
+            pytest.param(lambda p: p.symlink_to(p.parent / "missing.toml"), id="dangling-link"),
+        ],
+    )
+    def test_unloadable_file_raises_naming_the_file(self, tmp_path, layer, make):
+        path = self._config_path(tmp_path, layer)
+        make(path)
+        with pytest.raises(ZeppelinConfigError) as exc_info:
+            self._load(tmp_path, layer)
+        assert str(path) in str(exc_info.value)
+
+    @_LAYERS
+    def test_unreadable_file_raises_naming_the_file(self, tmp_path, layer):
+        path = self._config_path(tmp_path, layer)
+        path.write_text("scan_history = true\n")
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("running with privileges that ignore file modes")
+            with pytest.raises(ZeppelinConfigError) as exc_info:
+                self._load(tmp_path, layer)
+        finally:
+            path.chmod(0o644)
+        assert str(path) in str(exc_info.value)
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        ("toml", "key"),
+        [
+            ("[thresholds]\nhigh = " + "9" * 401 + "\n", "high"),
+            ("[context_adjustment]\nboost_cap = " + "9" * 401 + "\n", "boost_cap"),
+            ("[plugins.presidio_pii]\nmin_score = " + "9" * 401 + "\n", "min_score"),
+        ],
+    )
+    def test_integer_too_large_for_a_float_is_a_config_error(self, tmp_path, layer, toml, key):
+        _assert_rejected(tmp_path, layer, toml, key)
+
+    def test_unexpected_validation_error_becomes_a_config_error(self, tmp_path, monkeypatch):
+        def boom(*args, **kwargs):
+            raise ValueError("unexpected")
+
+        monkeypatch.setattr("zeppelin.config._apply_toml", boom)
+        _assert_rejected(tmp_path, "repo", "scan_history = true\n", "unexpected")
+
+
+_CA_NUMBER_FIELDS = [
+    f.name for f in dataclasses.fields(ContextAdjustmentConfig) if f.type is not bool
+]
+
+
+class TestNumericRanges:
+    """Spec: config-value-types — numbers are finite and within their meaningful range."""
+
+    @_LAYERS
+    @pytest.mark.parametrize("field_name", _CA_NUMBER_FIELDS)
+    @pytest.mark.parametrize("bad", ["-0.01", "1.01", "-5", "nan", "inf", "-inf"])
+    def test_context_adjustment_number_outside_0_1_is_rejected(
+        self, tmp_path, layer, field_name, bad
+    ):
+        _assert_rejected(
+            tmp_path, layer, f"[context_adjustment]\n{field_name} = {bad}\n", field_name
+        )
+
+    @pytest.mark.parametrize("field_name", _CA_NUMBER_FIELDS)
+    @pytest.mark.parametrize("good", [0, 0.0, 0.5, 1, 1.0])
+    def test_context_adjustment_bounds_are_inclusive(self, tmp_path, field_name, good):
+        cfg = _load_layer(tmp_path, "repo", f"[context_adjustment]\n{field_name} = {good}\n")
+        assert getattr(cfg.context_adjustment, field_name) == float(good)
+
+    @_LAYERS
+    @pytest.mark.parametrize("key", ["high", "medium", "low"])
+    @pytest.mark.parametrize("bad", ["nan", "inf", "-inf"])
+    def test_non_finite_threshold_is_rejected(self, tmp_path, layer, key, bad):
+        _assert_rejected(
+            tmp_path, layer, f"[thresholds]\n{key} = {bad}\n", key, "expected a finite number"
+        )
+
+    @pytest.mark.parametrize("bad", ["inf", "-inf"])
+    def test_non_finite_plugin_float_is_rejected(self, tmp_path, bad):
+        _assert_rejected(
+            tmp_path, "repo", f"[plugins.gitleaks]\nmin_confidence = {bad}\n", "a finite number"
+        )
+
+
+class TestParserLimits:
+    """Spec: toml-parsing — limits inside the TOML parser are configuration errors."""
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        "toml",
+        [
+            pytest.param("foo = 1" + "0" * 5000 + "\n", id="int-over-digit-limit"),
+            pytest.param("x = " + "[" * 5000 + "]" * 5000 + "\n", id="nested-arrays"),
+            pytest.param("x = " + "{a = " * 3000 + "1" + "}" * 3000 + "\n", id="nested-tables"),
+        ],
+    )
+    def test_parser_limit_raises_naming_the_file(self, tmp_path, layer, toml):
+        _assert_rejected(tmp_path, layer, toml)

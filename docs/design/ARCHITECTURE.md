@@ -773,7 +773,7 @@ Increases confidence when two findings with different `(category, rule_id)` pair
 | Adjacent line (distance ±1) | +0.06 |
 | Nearby (distance ±2) | +0.04 |
 
-Boosts are additive and capped at 0.95. Only findings with a `line_number` participate. The same `(category, rule_id)` pair is counted at most once per finding, at its closest distance.
+Boosts are additive and capped at 0.95 (`boost_cap`). The cap limits how far a boost raises a confidence and never lowers one: a boosted confidence is `max(old, min(round(old + boost, 4), boost_cap))`, so a finding already at or above the cap keeps its confidence (only float noise below 1e-9 is rounded away). This holds for the file-type boosts as well. Only findings with a `line_number` participate. The same `(category, rule_id)` pair is counted at most once per finding, at its closest distance.
 
 Co-occurrence boosting runs after file-type adjustment so that it operates on already-adjusted confidence values. A finding boosted by a `.env` key name participates in co-occurrence at its new (higher) confidence.
 
@@ -1055,8 +1055,10 @@ final technical_terms = (shipped ∪ {"customercodename"} ∪ {"mytool"}) − {"
 
 - If `--org-config` points to a directory that does not contain `.zeppelin.toml`, the org layer is silently skipped.
 - If the org `.zeppelin.toml` contains invalid TOML, a configuration error is raised with the file path.
+- Anything at either layer's `.zeppelin.toml` path that cannot be read as a TOML file (no permission, a directory, a dangling symlink, bytes that are not UTF-8) is a configuration error naming the file, not a missing layer. Any other `ValueError` / `TypeError` / `OverflowError` / `OSError` raised while a loaded file is applied is also turned into a configuration error, so loading never ends in a crash (exit 1).
 - Every layer (org and repo) is validated as it is loaded, before it is merged. Each recognised key must have its documented type: `exclude_paths`, `[plugins] enabled` and `false_positive_hints` are lists of strings, `scan_history`, `use_default_excludes` and the `[context_adjustment]` `*_enabled` keys are booleans, the `[thresholds]` and the other `[context_adjustment]` keys are numbers, `cache` is one of its three strings, and `[plugins]`, `[plugins.<name>]`, `[thresholds]`, `[context_adjustment]` and `[tui]` are tables. Values are never coerced: `"false"` is not a boolean and `"vendor/**"` is not a list (iterating it would yield one pattern per character).
 - `[plugins.<name>]` options are checked against the plugin's `config_schema()`: the declared type (`int` rejects floats and booleans, `float` accepts integers), `min` / `max`, `choices` for `str`, and for `detectors` that every name is one of the plugin's detectors. A key the schema does not declare is an error, like an unknown `[tui]` key. A plugin that is not registered (unknown name, or its module failed to import) or declares no schema is not checked. The gitleaks plugin's legacy `confidence` key is accepted as an alias of `min_confidence`.
+- Numbers must be finite. Every numeric `[context_adjustment]` key (boosts, lowering factors, `boost_cap`) must lie in [0.0, 1.0].
 - Unknown top-level keys and unknown keys in `[thresholds]` and `[context_adjustment]` are ignored.
 - Each error is a `ZeppelinConfigError` naming the key and the file. The CLI reports it as `Configuration error: ...` on stderr and exits **255** — like a fatal plugin error, nothing was scanned, so no TLP exit code is emitted.
 

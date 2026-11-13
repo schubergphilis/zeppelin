@@ -30,6 +30,8 @@ The system SHALL load and parse a `.zeppelin.toml` file from the project root di
 
 The system SHALL raise a configuration error with the file path and parse failure details when the TOML file is syntactically invalid.
 
+The system SHALL raise a configuration error with the file path when anything at the `.zeppelin.toml` path of either layer cannot be read as a TOML file (directory, dangling symlink, no permission, not UTF-8).
+
 #### Scenario: valid TOML is loaded
 
 - GIVEN a project directory containing a syntactically valid `.zeppelin.toml`
@@ -41,6 +43,12 @@ The system SHALL raise a configuration error with the file path and parse failur
 - GIVEN a project directory containing a `.zeppelin.toml` with invalid TOML syntax
 - WHEN configuration is loaded
 - THEN a configuration error is raised with a message containing the file path
+
+#### Scenario: unreadable file raises error
+
+- GIVEN a project directory whose `.zeppelin.toml` is not readable, is a directory, or is not valid UTF-8
+- WHEN configuration is loaded
+- THEN a configuration error is raised with a message containing the file path, and the layer is not skipped
 
 ### Requirement: layered-merge
 
@@ -384,6 +392,22 @@ The system SHALL type-check each recognised key of every `.zeppelin.toml` layer 
 - GIVEN a `.zeppelin.toml` with `[context_adjustment] boost_cap = 1`
 - WHEN configuration is loaded
 - THEN `boost_cap` is `1.0`
+
+### Requirement: config-number-ranges
+
+The system SHALL reject a `nan` or infinite value for every numeric key, and a numeric `[context_adjustment]` key (boost, lowering factor, `boost_cap`) outside [0.0, 1.0], with a configuration error naming the key and the file.
+
+#### Scenario: negative boost cap is rejected
+
+- GIVEN a `.zeppelin.toml` with `[context_adjustment] boost_cap = -5`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `boost_cap`
+
+#### Scenario: non-finite number is rejected
+
+- GIVEN a `.zeppelin.toml` with `[thresholds] high = inf` or `[context_adjustment] boost_same_line = nan`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and the key
 
 ### Requirement: plugin-option-validation
 

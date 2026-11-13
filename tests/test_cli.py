@@ -4,6 +4,7 @@ Bound to: openspec/specs/cli-interface/spec.md
 """
 
 import json
+import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -161,9 +162,30 @@ class TestConfigErrorExitCode:
             'exclude_paths = "vendor/**"\n',
             '[plugins.infrastructure]\nflag_common_defaults = "false"\n',
             "this is not toml\n",
+            b'exclude_paths = ["caf\xe9"]\n',
+            None,
+            "[thresholds]\nhigh = " + "9" * 401 + "\n",
         ],
-        ids=["tui-type", "top-level-type", "plugin-option", "invalid-toml"],
+        ids=[
+            "tui-type",
+            "top-level-type",
+            "plugin-option",
+            "invalid-toml",
+            "not-utf8",
+            "directory",
+            "int-too-large",
+        ],
     )
+
+    @staticmethod
+    def _write(path, toml):
+        """None makes the config path a directory; bytes are written undecoded."""
+        if toml is None:
+            path.mkdir()
+        elif isinstance(toml, bytes):
+            path.write_bytes(toml)
+        else:
+            path.write_text(toml)
 
     @staticmethod
     def _invoke(runner, tmp_path, command: str, layer: str, toml: str):
@@ -171,11 +193,11 @@ class TestConfigErrorExitCode:
         repo.mkdir()
         args = [command, str(repo)]
         if layer == "repo":
-            (repo / ".zeppelin.toml").write_text(toml)
+            TestConfigErrorExitCode._write(repo / ".zeppelin.toml", toml)
         else:
             org = tmp_path / "org"
             org.mkdir()
-            (org / ".zeppelin.toml").write_text(toml)
+            TestConfigErrorExitCode._write(org / ".zeppelin.toml", toml)
             args += ["--org-config", str(org)]
         if command == "baseline":
             args += ["--reason", "Initial baseline"]
@@ -205,6 +227,27 @@ class TestConfigErrorExitCode:
         assert ".zeppelin.toml" in result.output
         assert "Traceback" not in result.output
         fake_app_module.ZeppelinApp.assert_not_called()
+
+    @pytest.mark.parametrize("layer", ["repo", "org"])
+    def test_unreadable_config_exits_255(self, runner, tmp_path, layer):
+        config_dir = tmp_path / ("repo" if layer == "repo" else "org")
+        config_dir.mkdir()
+        path = config_dir / ".zeppelin.toml"
+        path.write_text("scan_history = true\n")
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("running with privileges that ignore file modes")
+            args = ["scan", str(tmp_path / "repo")]
+            if layer == "org":
+                (tmp_path / "repo").mkdir()
+                args += ["--org-config", str(config_dir)]
+            with patch("zeppelin.cli.Scanner", _mock_scanner(_result(TLPLevel.GREEN))):
+                result = runner.invoke(main, args)
+        finally:
+            path.chmod(0o644)
+        assert result.exit_code == 255, result.output
+        assert str(path) in result.output
 
     def test_valid_config_is_not_an_error(self, runner, tmp_path):
         result, _ = self._invoke(runner, tmp_path, "scan", "org", "scan_history = false\n")
