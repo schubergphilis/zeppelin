@@ -31,6 +31,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import stat
 from collections.abc import Iterator
@@ -46,6 +47,8 @@ logger = logging.getLogger(__name__)
 
 _CACHE_VERSION = 2
 CACHE_FILENAME = ".zeppelin-cache.json"
+# Temporary file of an atomic write; one survives only a killed process.
+CACHE_TEMP_PATTERN = f"{CACHE_FILENAME}.*.tmp"
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -163,18 +166,17 @@ class ScanCache:
         with some of its findings missing.
         """
         cache = ScanCache()
+        # The file is untrusted: no content may crash the scan (deep nesting
+        # raises RecursionError, a huge file MemoryError), so anything that
+        # goes wrong discards the whole cache and every file is rescanned.
         try:
             data = _read_regular_file(cache_path)
-        except OSError:
-            logger.warning("Could not read cache file %s — starting fresh", cache_path)
-            return cache
-        if data is None:
-            return cache
-        try:
+            if data is None:
+                return cache
             raw = json.loads(data.decode("utf-8"))
-        except ValueError:
+        except Exception:
             logger.warning("Could not read cache file %s — starting fresh", cache_path)
-            return cache
+            return ScanCache()
 
         if not isinstance(raw, dict) or raw.get("version") != _CACHE_VERSION:
             logger.info("Cache version mismatch — starting fresh")
@@ -190,7 +192,10 @@ class ScanCache:
                 rejected += 1
                 continue
             for plugin_name, entry_data in plugins.items():
-                entry = _entry_from_dict(file_path, plugin_name, entry_data)
+                try:
+                    entry = _entry_from_dict(file_path, plugin_name, entry_data)
+                except Exception:
+                    entry = None
                 if entry is None:
                     rejected += 1
                     continue
@@ -316,6 +321,22 @@ def _write_private_file(path: Path, data: bytes) -> None:
             with suppress(OSError):
                 os.unlink(tmp, dir_fd=dir_fd)
             raise
+        _remove_stale_temp_files(path, dir_fd)
+
+
+def _remove_stale_temp_files(path: Path, dir_fd: int | None) -> None:
+    """Delete regular files left by an earlier write that was killed mid-way."""
+    pattern = re.compile(re.escape(path.name) + r"\.[0-9a-f]{16}\.tmp")
+    try:
+        with os.scandir(dir_fd if dir_fd is not None else path.parent) as it:
+            names = [e.name for e in it if pattern.fullmatch(e.name)]
+    except OSError:
+        return
+    for name in names:
+        target = _name(path.parent, name, dir_fd)
+        with suppress(OSError):
+            if stat.S_ISREG(os.stat(target, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+                os.unlink(target, dir_fd=dir_fd)
 
 
 def compute_file_hash(root: Path, relative_path: Path) -> str | None:
