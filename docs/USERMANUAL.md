@@ -952,7 +952,7 @@ The flags apply to that one command only. In the TUI (`zeppelin interactive` / `
 min_confidence = 0.5       # Floor for computed confidence (default: 0.1)
 binary = "/opt/gitleaks"   # Path to binary if not on PATH
 extra_args = ["--config", ".gitleaks.toml"]  # Pass extra arguments to gitleaks
-timeout = 600              # Seconds each gitleaks run may take (default: 300)
+timeout = 600              # Seconds each gitleaks run may take (1-604800, default: 300)
 
 # Values to suppress (case-insensitive, quotes stripped).
 # When a finding's matched value — after stripping surrounding quotes and
@@ -1078,13 +1078,13 @@ With `scan_history = true` (see [Full example](#full-example)), gitleaks runs tw
 - When the scan root is a subdirectory of the repository, only history findings under that subdirectory are kept, with paths relative to it.
 - History is scanned only by a plain `zeppelin scan [PATH]` (and the TUI). Diff scans (`--changed-since`), scans of several paths and single-file scans cover the working tree only.
 - A scan root with no `.git` in it or in any parent directory has no history: Zeppelin logs a warning and scans the working tree only. So does a repository without commits.
-- Any other git problem fails the scan (exit 255) instead of reporting a result without history: git not installed, git refusing the repository, a `.git` file pointing at a missing directory, or gitleaks' own history walk reporting a git error. A common case in CI containers is git refusing a checkout owned by another user ("dubious ownership"); the error then names the `git config --global --add safe.directory <path>` command that fixes it.
+- Any other git problem fails the scan (exit 255) instead of reporting a result without history: git not installed, git refusing the repository, a `.git` file pointing at a missing directory, or a history git cannot read in full (a missing or corrupt object or packfile, a partial clone whose remote is gone). gitleaks itself reports such a history as clean, so Zeppelin runs the same `git log` walk gitleaks runs before the history run and fails if git does. A common case in CI containers is git refusing a checkout owned by another user ("dubious ownership"); the error then names the `git config --global --add safe.directory <path>` command that fixes it.
 - Only the history in the clone is scanned. A CI checkout with `fetch-depth: 1` contains one commit; fetch with `fetch-depth: 0` when you enable `scan_history` in CI.
 - Only gitleaks scans history; the other plugins see the working tree only.
 - The history of a nested repository or a submodule is not scanned from the outer repository's root (their current files are); scan it from its own root.
 - gitleaks reads the changes `git log` shows for each commit, and by default git shows none for a merge commit. A secret introduced only in a merge commit's own changes (while resolving a conflict, for example) is therefore not seen by the history walk.
 
-The history run reads every commit, so a scan of a large or long-lived repository takes noticeably longer, and each of the two gitleaks runs has its own timeout (300 seconds by default; raise it with `timeout` under `[plugins.gitleaks]`).
+The history run reads every commit, and the check described above reads them once more with git (about a third to half of gitleaks' own history time), so a scan of a large or long-lived repository takes noticeably longer, and each of the two gitleaks runs has its own timeout (300 seconds by default; raise it with `timeout` under `[plugins.gitleaks]`).
 
 ---
 
