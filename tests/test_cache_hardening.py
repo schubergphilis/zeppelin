@@ -282,7 +282,7 @@ class TestForgedCache:
         )
 
     @pytest.mark.parametrize("rule_id", ["email", "github-pat"])
-    def test_forged_finding_cannot_replace_a_secret_from_an_uncached_plugin(
+    def test_forged_non_secret_cannot_replace_a_secret_at_the_same_place(
         self, tmp_path, plugins, rule_id
     ):
         repo = _repo(tmp_path / "repo")

@@ -82,7 +82,7 @@ The system SHALL store a finding's raw `match`, and SHALL store its description 
 
 The cache SHALL be treated as untrusted input: validation cannot detect a well-formed entry that claims a file has fewer or no findings. The system SHALL keep a RED finding from a plugin that does not use the cache even when a cached finding at the same place has a higher confidence. Documentation SHALL describe committing the cache as possible but not recommended.
 
-#### Scenario: forged finding cannot hide an uncached secret
+#### Scenario: forged non-secret finding cannot replace a secret at the same place
 
 - GIVEN an uncached plugin that reports a secret at `app.py:2`
 - AND a cache entry of another plugin reporting the same match there as PII with confidence 1.0

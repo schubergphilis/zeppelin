@@ -489,7 +489,7 @@ The system SHALL store a finding's raw `match`, and SHALL store its description 
 
 Whoever can write the cache SHALL be assumed able to change the result: an entry can claim no, fewer or weaker findings or another rule, and can relabel or hide what an uncached detector reports at the same place. Documentation SHALL say so, SHALL tell CI and any run whose result is relied on to use `--no-cache`, and SHALL describe committing the cache as not recommended.
 
-#### Scenario: forged finding cannot hide an uncached secret
+#### Scenario: forged non-secret finding cannot replace a secret at the same place
 
 - GIVEN an uncached plugin that reports a secret at `app.py:2`
 - AND a cache entry of another plugin reporting the same match there as PII with confidence 1.0
