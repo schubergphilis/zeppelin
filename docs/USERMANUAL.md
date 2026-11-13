@@ -1685,10 +1685,15 @@ Configuration error: Invalid value for exclude_paths in /repo/.zeppelin.toml: ex
 | `exclude_paths`, `false_positive_hints`, `[plugins] enabled` | a list of strings |
 | `scan_history`, `use_default_excludes` | `true` or `false` |
 | `cache` | `"auto"`, `"read-only"` or `"off"` |
-| `[thresholds]` keys, `[context_adjustment]` keys other than `*_enabled` | a number |
+| `[thresholds]` `high` / `medium` / `low` | a finite number from 0.0 to 1.0, ordered `high > medium > low` |
+| `[context_adjustment]` boosts (`boost_same_line`, `boost_adjacent`, `boost_nearby`, `env_boost_*`, `csv_boost_pii`, `json_yaml_boost_*`, `ini_boost_*`, `credential_file_boost_*`) | a finite number from 0.0 to 1.0 |
+| `[context_adjustment]` lowering factors (`structured_lowering_factor`, `csv_lowering_factor`) | a finite number from 0.0 to 1.0 |
+| `[context_adjustment]` `boost_cap` | a finite number from 0.0 to 1.0, and at least `[thresholds] medium` |
 | `[context_adjustment]` `structured_lowering_enabled`, `test_context_enabled`, `file_type_adjustment_enabled` | `true` or `false` |
 | `[plugins]`, `[plugins.<name>]`, `[thresholds]`, `[context_adjustment]`, `[tui]` | a table |
 | `[tui]` keys | see above; unknown keys are an error |
+
+No number may be `nan`, `inf` or `-inf`. The `[context_adjustment]` ranges follow from what the values do: a boost is added to a confidence, so a negative boost would lower it; a lowering factor multiplies a confidence, so a factor above 1 would raise it; and `boost_cap` is the most a boost may raise a confidence to. Because a boost also lowers a finding that is already above the cap to the cap, a cap below the medium threshold could push a finding out of the TLP classification (`boost_cap = 0.3` turned a RED repository GREEN), so the cap must be at least `[thresholds] medium`. That check runs on the merged configuration, so an org-level cap is checked against a repo-level threshold.
 
 Plugin options under `[plugins.<name>]` are checked against the options the plugin declares (the ones listed in [§7](#7-plugins) and on the TUI settings screen): the type, the allowed range (for example `min_score` between 0.0 and 1.0, `max_file_size` not negative) and, for `enabled_detectors`, that every name is one of the plugin's detectors. An option the plugin does not declare is an error, so a misspelt key such as `flag_common_default` is reported instead of silently doing nothing. Integers are accepted where a number is expected; `max_file_size` and the other integer options do not accept `1.5` or `true`. The gitleaks plugin still accepts its old `confidence` key as another name for `min_confidence`. Options for a plugin name Zeppelin does not know (or whose module could not be loaded) are not checked.
 

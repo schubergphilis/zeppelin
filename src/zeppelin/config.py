@@ -6,6 +6,7 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 
 import copy
 import logging
+import math
 import os
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
@@ -491,7 +492,26 @@ def load_config(
         _apply_toml_file(config, raw, layer="repo", source_path=config_path)
 
     config.thresholds.validate()
+    _validate_boost_cap(config)
     return config
+
+
+def _validate_boost_cap(config: ZeppelinConfig) -> None:
+    """Reject a boost cap that could drop a finding out of classification.
+
+    A boost sets confidence to ``min(old + boost, boost_cap)``, so a finding
+    already above the cap is lowered to it. At or above the medium threshold
+    such a finding still counts toward the TLP level; below it, a boost could
+    turn a RED repository GREEN.
+    """
+    cap = config.context_adjustment.boost_cap
+    medium = config.thresholds.medium
+    if cap < medium:
+        raise ZeppelinConfigError(
+            f"[context_adjustment] boost_cap ({cap}) must be at least "
+            f"[thresholds] medium ({medium}): a boost lowers a finding above the "
+            f"cap to the cap, which must not drop it below the review threshold"
+        )
 
 
 def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
@@ -934,7 +954,10 @@ def _apply_toml(
             if adj_field.type is bool:
                 value = _require_bool(ca[adj_field.name], label, source_path)
             else:
-                value = _require_number(ca[adj_field.name], label, source_path)
+                # Every number is a boost added to, a cap on, or a factor
+                # multiplied into a confidence, so only [0, 1] is meaningful:
+                # a negative boost or a factor above 1 inverts its purpose.
+                value = _require_number(ca[adj_field.name], label, source_path, low=0.0, high=1.0)
             setattr(adj, adj_field.name, value)
 
     # [tui] table — strict-key validation: unknown keys or wrong types raise.
@@ -988,15 +1011,28 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
-def _require_number(value: Any, label: str, source_path: Path | None) -> float:
+def _require_number(
+    value: Any,
+    label: str,
+    source_path: Path | None,
+    *,
+    low: float | None = None,
+    high: float | None = None,
+) -> float:
+    """A finite number, optionally within ``[low, high]``, as a float."""
     if not _is_number(value):
         raise _invalid(label, source_path, "a number", type(value).__name__)
     try:
-        return float(value)
+        number = float(value)
     except OverflowError:
         raise _invalid(
             label, source_path, "a number", "an integer too large for a float"
         ) from None
+    if not math.isfinite(number):
+        raise _invalid(label, source_path, "a finite number", repr(value))
+    if (low is not None and number < low) or (high is not None and number > high):
+        raise _invalid(label, source_path, f"a number between {low} and {high}", repr(value))
+    return number
 
 
 def _require_str_list(value: Any, label: str, source_path: Path | None) -> list[str]:
