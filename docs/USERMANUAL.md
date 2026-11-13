@@ -1674,7 +1674,7 @@ The `[tui]` section participates in the standard layered merge: an org-level `.z
 
 ### Validation
 
-Every `.zeppelin.toml` — the repository's and the one in an `--org-config` directory — is checked when it is loaded. A value of the wrong type is an error, never converted: `scan_history = "false"` is a string, not a boolean, and `exclude_paths = "vendor/**"` is a string, not a list (read as a list it would become one exclude pattern per character). The error names the file and the key, and every command exits **255** without scanning:
+Every `.zeppelin.toml` — the repository's and the one in an `--org-config` directory — is checked when it is loaded. A value of the wrong type is an error, never converted: `scan_history = "false"` is a string, not a boolean, and `exclude_paths = "vendor/**"` is a string, not a list (read as a list it would become one exclude pattern per character). The error names the file and the key, and every command exits **255** without scanning. The same applies to a `.zeppelin.toml` that exists but cannot be read — no permission, a directory or dangling symlink at that path, or bytes that are not UTF-8 — instead of the layer being skipped:
 
 ```
 Configuration error: Invalid value for exclude_paths in /repo/.zeppelin.toml: expected a list of strings, got str

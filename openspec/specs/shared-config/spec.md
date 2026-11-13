@@ -30,6 +30,8 @@ The system SHALL load and parse a `.zeppelin.toml` file from the project root di
 
 The system SHALL raise a configuration error with the file path and parse failure details when the TOML file is syntactically invalid.
 
+The system SHALL raise a configuration error with the file path when anything at the `.zeppelin.toml` path of either layer cannot be read as a TOML file (directory, dangling symlink, no permission, not UTF-8).
+
 #### Scenario: valid TOML is loaded
 
 - GIVEN a project directory containing a syntactically valid `.zeppelin.toml`
@@ -41,6 +43,12 @@ The system SHALL raise a configuration error with the file path and parse failur
 - GIVEN a project directory containing a `.zeppelin.toml` with invalid TOML syntax
 - WHEN configuration is loaded
 - THEN a configuration error is raised with a message containing the file path
+
+#### Scenario: unreadable file raises error
+
+- GIVEN a project directory whose `.zeppelin.toml` is not readable, is a directory, or is not valid UTF-8
+- WHEN configuration is loaded
+- THEN a configuration error is raised with a message containing the file path, and the layer is not skipped
 
 ### Requirement: layered-merge
 

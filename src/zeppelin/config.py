@@ -480,18 +480,15 @@ def load_config(
     When org_config_dir is a directory that exists but contains no
     `.zeppelin.toml`, the org layer is silently skipped (a warning is logged).
 
-    Raises ZeppelinConfigError if either TOML file is syntactically invalid.
+    Raises ZeppelinConfigError if either file cannot be read, decoded, or
+    parsed, or holds an invalid value.
     """
     config = load_inherited_config(org_config_dir)
 
     config_path = project_root / ".zeppelin.toml"
-    if config_path.is_file():
-        try:
-            with open(config_path, "rb") as f:
-                raw = tomllib.load(f)
-        except tomllib.TOMLDecodeError as e:
-            raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
-        _apply_toml(config, raw, layer="repo", source_path=config_path)
+    raw = _load_toml_file(config_path, "")
+    if raw is not None:
+        _apply_toml_file(config, raw, layer="repo", source_path=config_path)
 
     config.thresholds.validate()
     return config
@@ -509,7 +506,8 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
     what makes an org-level threshold set consistent, and ``load_config``
     validates the merged result.
 
-    Raises ZeppelinConfigError if the org TOML file is syntactically invalid.
+    Raises ZeppelinConfigError if the org file cannot be read, decoded, or
+    parsed, or holds an invalid value.
     """
     config = ZeppelinConfig()
 
@@ -526,15 +524,48 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
             )
         else:
             org_path = org_config_dir / ".zeppelin.toml"
-            if org_path.is_file():
-                try:
-                    with open(org_path, "rb") as f:
-                        org_raw = tomllib.load(f)
-                except tomllib.TOMLDecodeError as e:
-                    raise ZeppelinConfigError(f"Failed to parse org config {org_path}: {e}") from e
-                _apply_toml(config, org_raw, layer="org", source_path=org_path)
+            org_raw = _load_toml_file(org_path, "org config ")
+            if org_raw is not None:
+                _apply_toml_file(config, org_raw, layer="org", source_path=org_path)
 
     return config
+
+
+def _load_toml_file(path: Path, kind: str) -> dict[str, Any] | None:
+    """Parse the ``.zeppelin.toml`` at *path*, or None when there is none.
+
+    Anything at the path that cannot be read as a TOML file (a directory, a
+    dangling symlink, no permission, bytes that are not UTF-8) is a
+    configuration error rather than an absent file: skipping it would scan
+    with a layer silently missing.
+    """
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
+    except UnicodeDecodeError as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: not valid UTF-8 ({e})") from e
+    except OSError as e:
+        raise ZeppelinConfigError(f"Failed to read {kind}{path}: {e.strerror or e}") from e
+
+
+def _apply_toml_file(
+    config: ZeppelinConfig,
+    raw: dict[str, Any],
+    *,
+    layer: Literal["org", "repo"],
+    source_path: Path,
+) -> None:
+    """``_apply_toml`` for a loaded file: no unexpected error escapes as a crash."""
+    try:
+        _apply_toml(config, raw, layer=layer, source_path=source_path)
+    except ZeppelinConfigError:
+        raise
+    except (ValueError, TypeError, OverflowError, OSError) as e:
+        raise ZeppelinConfigError(f"Invalid configuration in {source_path}: {e}") from e
 
 
 # ---------------------------------------------------------------------------
@@ -960,7 +991,12 @@ def _is_number(value: Any) -> bool:
 def _require_number(value: Any, label: str, source_path: Path | None) -> float:
     if not _is_number(value):
         raise _invalid(label, source_path, "a number", type(value).__name__)
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError:
+        raise _invalid(
+            label, source_path, "a number", "an integer too large for a float"
+        ) from None
 
 
 def _require_str_list(value: Any, label: str, source_path: Path | None) -> list[str]:
@@ -1016,6 +1052,8 @@ def _check_plugin_option(
             expected = "an integer" if option.type == "int" else "a number"
             if not _is_number(value) or (option.type == "int" and not isinstance(value, int)):
                 raise _invalid(label, source_path, expected, type(value).__name__)
+            if option.type == "float":
+                _require_number(value, label, source_path)
             # Written as "not >=" so that NaN fails both bounds.
             if option.min is not None and not value >= option.min:
                 raise _invalid(label, source_path, f"{expected} >= {option.min}", repr(value))

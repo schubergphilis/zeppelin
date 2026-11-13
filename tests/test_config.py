@@ -4,6 +4,7 @@ Spec: openspec/specs/shared-config/spec.md
 """
 
 import dataclasses
+import os
 import re
 import subprocess
 import tempfile
@@ -2768,3 +2769,67 @@ class TestPluginOptionValidation:
                 _apply_toml(ZeppelinConfig(), tomllib.loads(text), source_path=Path(label))
             except ZeppelinConfigError as e:
                 pytest.fail(f"{label}: {e}")
+
+
+class TestConfigFileReadFailures:
+    """Spec: toml-parsing — a file that cannot be read is an error, never skipped."""
+
+    @staticmethod
+    def _config_path(tmp_path: Path, layer: str) -> Path:
+        (tmp_path / "repo").mkdir(exist_ok=True)
+        (tmp_path / layer).mkdir(exist_ok=True)
+        return tmp_path / layer / ".zeppelin.toml"
+
+    @staticmethod
+    def _load(tmp_path: Path, layer: str) -> ZeppelinConfig:
+        org = tmp_path / "org" if layer == "org" else None
+        return load_config(tmp_path / "repo", org_config_dir=org)
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        "make",
+        [
+            pytest.param(lambda p: p.write_bytes(b'exclude_paths = ["caf\xe9"]\n'), id="not-utf8"),
+            pytest.param(lambda p: p.mkdir(), id="directory"),
+            pytest.param(lambda p: p.symlink_to(p.parent / "missing.toml"), id="dangling-link"),
+        ],
+    )
+    def test_unloadable_file_raises_naming_the_file(self, tmp_path, layer, make):
+        path = self._config_path(tmp_path, layer)
+        make(path)
+        with pytest.raises(ZeppelinConfigError) as exc_info:
+            self._load(tmp_path, layer)
+        assert str(path) in str(exc_info.value)
+
+    @_LAYERS
+    def test_unreadable_file_raises_naming_the_file(self, tmp_path, layer):
+        path = self._config_path(tmp_path, layer)
+        path.write_text("scan_history = true\n")
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("running with privileges that ignore file modes")
+            with pytest.raises(ZeppelinConfigError) as exc_info:
+                self._load(tmp_path, layer)
+        finally:
+            path.chmod(0o644)
+        assert str(path) in str(exc_info.value)
+
+    @_LAYERS
+    @pytest.mark.parametrize(
+        ("toml", "key"),
+        [
+            ("[thresholds]\nhigh = " + "9" * 401 + "\n", "high"),
+            ("[context_adjustment]\nboost_cap = " + "9" * 401 + "\n", "boost_cap"),
+            ("[plugins.presidio_pii]\nmin_score = " + "9" * 401 + "\n", "min_score"),
+        ],
+    )
+    def test_integer_too_large_for_a_float_is_a_config_error(self, tmp_path, layer, toml, key):
+        _assert_rejected(tmp_path, layer, toml, key)
+
+    def test_unexpected_validation_error_becomes_a_config_error(self, tmp_path, monkeypatch):
+        def boom(*args, **kwargs):
+            raise ValueError("unexpected")
+
+        monkeypatch.setattr("zeppelin.config._apply_toml", boom)
+        _assert_rejected(tmp_path, "repo", "scan_history = true\n", "unexpected")
