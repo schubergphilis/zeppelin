@@ -6,6 +6,7 @@ allow-list resolution, confidence filtering, and TLP classification.
 
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from pathlib import Path
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.cache import CACHE_FILENAME, ScanCache, compute_config_hash, compute_file_hash
 from zeppelin.config import ZeppelinConfig
+from zeppelin.fileutil import is_regular_file
 from zeppelin.models import (
     Category,
     Finding,
@@ -165,6 +167,10 @@ class Scanner:
                 read, no cache write, no plugin load — so a caller can report
                 it as a usage error with nothing left on disk.
         """
+        # A symlink named as the scan target is not followed unless it points
+        # to a directory; it is framed by its own location, not its target's.
+        named_root = root
+        root_is_file_link = _is_link_to_non_directory(root)
         root = root.resolve()
 
         scan_start = time.perf_counter()
@@ -208,34 +214,44 @@ class Scanner:
         # eviction would wipe entries a later full scan still needs — even when
         # the target list happens to name the scan root itself).
         explicit_file_set = single_file_mode or changed_files is not None or targets is not None
-        if single_file_mode:
+        if single_file_mode and root_is_file_link:
+            logger.warning(
+                "Not scanning %s: it is a symbolic link, and symbolic links are not followed",
+                printable_path(named_root),
+            )
+            link_parent = named_root.absolute().parent.resolve()
+            root = project_root.resolve() if project_root is not None else link_parent
+            files = []
+        elif single_file_mode:
             single_file = root
             root = project_root.resolve() if project_root is not None else single_file.parent
             files = [single_file.relative_to(root)]
         elif changed_files is not None:
             # Diff mode: filter the supplied repo-relative paths the same way
             # _discover_files filters a walk — drop excluded paths, then keep
-            # only existing regular files (S_ISREG), so symlinks/FIFOs/special/
-            # missing paths never reach the readers.
+            # only regular files that are not symlinks and do not lie behind a
+            # symlinked directory, so nothing outside the tree, no FIFO, special
+            # or missing path reaches the readers.
             patterns = self._build_exclude_patterns()
             # sorted() to match _discover_files' deterministic ordering (git
             # diff output order is otherwise carried through unchanged).
             files = sorted(
                 rel
                 for rel in changed_files
-                if not self._is_excluded(rel.as_posix(), patterns) and (root / rel).is_file()
+                if not self._is_excluded(rel.as_posix(), patterns)
+                and _regular_file_in_tree(root, rel)
             )
         elif targets is not None:
             # Explicit-target mode. Named regular files enter the set directly
             # (no exclude filtering, mirroring single-file mode); named
             # directories are walked with excludes applied. Anything that is
-            # neither (FIFO, socket, device, dangling symlink) is dropped.
+            # neither (FIFO, socket, device, symlink) is dropped.
             named_files: set[Path] = set()
             target_dirs: list[Path] = []
             for target in resolved_targets:
                 if target.is_dir():
                     target_dirs.append(target)
-                elif target.is_file():
+                elif is_regular_file(target):
                     named_files.add(target.relative_to(root))
             walked: set[Path] = set()
             # Discovery runs — and is reported — only when a directory was
@@ -341,10 +357,20 @@ class Scanner:
         the caller resolves a root that contains all of its targets — so it
         raises rather than being silently dropped, which would shrink the scan
         set without telling anyone. The scan root itself is a legal target.
+
+        A target that is itself a symlink to anything but a directory is not
+        followed: it is left out with a warning, wherever it points.
         """
         resolved: list[Path] = []
         for target in targets:
-            candidate = (target if target.is_absolute() else root / target).resolve()
+            named = target if target.is_absolute() else root / target
+            if _is_link_to_non_directory(named):
+                logger.warning(
+                    "Not scanning %s: it is a symbolic link, and symbolic links are not followed",
+                    printable_path(target),
+                )
+                continue
+            candidate = named.resolve()
             if candidate != root and root not in candidate.parents:
                 raise TargetOutsideRootError(
                     f"target {printable_path(target)} is outside the scan root "
@@ -378,24 +404,34 @@ class Scanner:
 
             # Prune subtrees that are provably wholly excluded so os.walk does
             # not descend into them. Mutating dirnames in place is required.
-            dirnames[:] = [
-                d
-                for d in dirnames
-                if not self._dir_prunable(f"{base}/{d}" if base else d, patterns)
-            ]
+            # os.walk never descends a directory symlink either; dropping those
+            # here as well is only so the skip can be logged.
+            kept_dirs: list[str] = []
+            for d in dirnames:
+                rel_d = f"{base}/{d}" if base else d
+                if self._dir_prunable(rel_d, patterns):
+                    continue
+                if os.path.islink(os.path.join(dirpath, d)):
+                    logger.debug("Skipping symbolic link: %s", escape_undecodable(rel_d))
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
 
             for name in filenames:
                 relative = f"{base}/{name}" if base else name
                 if self._is_excluded(relative, patterns):
                     continue
-                # os.walk lists every non-directory entry, including dangling
-                # symlinks, FIFOs, sockets, and device files. The old rglob loop
-                # kept regular files only (path.is_file() is S_ISREG-only), so
-                # match that to preserve the byte-identical file set — and to
-                # keep read_text() from later blocking forever on a FIFO's
-                # open("rb"). is_excluded is checked first so we stat only the
-                # surviving (non-excluded) files.
-                if not (Path(dirpath) / name).is_file():
+                # Regular files only, checked without following symlinks: a
+                # symlink may point outside the tree (or at an excluded file
+                # such as .git/config), and a FIFO would block the reader.
+                try:
+                    mode = os.lstat(os.path.join(dirpath, name)).st_mode
+                except OSError:
+                    continue
+                if stat.S_ISLNK(mode):
+                    logger.debug("Skipping symbolic link: %s", escape_undecodable(relative))
+                    continue
+                if not stat.S_ISREG(mode):
                     continue
                 files.append(Path(relative))
         return sorted(files)
@@ -887,3 +923,26 @@ def _worst_tlp(a: TLPLevel, b: TLPLevel) -> TLPLevel:
     """Return the worst (most restrictive) TLP level."""
     order = {TLPLevel.GREEN: 0, TLPLevel.AMBER: 1, TLPLevel.RED: 2}
     return a if order[a] >= order[b] else b
+
+
+def _is_link_to_non_directory(path: Path) -> bool:
+    """Whether *path* is a symlink whose target is not a directory (or is missing)."""
+    return path.is_symlink() and not path.is_dir()
+
+
+def _regular_file_in_tree(root: Path, rel: Path) -> bool:
+    """Whether ``root / rel`` is a regular file reached without following any symlink.
+
+    *root* must already be resolved. Both the file itself and every directory
+    between it and *root* are checked, since a symlinked directory leads out of
+    the tree as surely as a symlinked file.
+    """
+    path = root / rel
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        return False
+    if stat.S_ISLNK(mode) or (stat.S_ISREG(mode) and path.parent.resolve() != path.parent):
+        logger.debug("Skipping symbolic link: %s", printable_path(rel))
+        return False
+    return stat.S_ISREG(mode)

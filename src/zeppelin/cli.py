@@ -147,12 +147,28 @@ def _normalise_scan_paths(paths: tuple[Path, ...]) -> list[Path]:
 
     The "no argument" default lands here rather than on the Click argument
     because ``nargs=-1`` cannot carry a ``default``.
+
+    A PATH that is a symbolic link is followed only when it points to a
+    directory. Any other symlink is left out with a warning, and naming only
+    such paths is a usage error rather than a scan of nothing reported GREEN.
     """
     normalised: list[Path] = []
     for path in paths or (Path("."),):
+        if path.is_symlink() and not path.is_dir():
+            click.echo(
+                f"Warning: not scanning {printable_path(path)}: it is a symbolic link, "
+                "and symbolic links are not followed. Name the file it points to instead.",
+                err=True,
+            )
+            continue
         resolved = path.resolve()
         if resolved not in normalised:
             normalised.append(resolved)
+    if not normalised:
+        raise click.UsageError(
+            "nothing to scan: every PATH is a symbolic link, and only a symbolic link "
+            "to a directory is followed."
+        )
     return normalised
 
 
@@ -360,6 +376,7 @@ def scan(
     directories are walked with exclude patterns applied. Two or more paths
     must belong to one Zeppelin project; the scan is framed on that project
     root but covers only the named targets. Defaults to the current directory.
+    A symbolic link is not followed unless it is a PATH that names a directory.
     """
     scan_paths = _normalise_scan_paths(paths)
 
