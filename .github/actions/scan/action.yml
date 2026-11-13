@@ -255,7 +255,7 @@ runs:
           SUMMARY_ARGS=(--summary-json-out "${{ inputs.result-json-path }}")
         fi
         CACHE_ARGS=(--no-cache)
-        read -ra SCAN_WORDS <<< "$INPUT_SCAN_ARGS"
+        read -ra SCAN_WORDS <<< "${INPUT_SCAN_ARGS//$'\n'/ }"
         for arg in "${SCAN_WORDS[@]}"; do
           case "$arg" in
             --changed-since | --changed-since=* | --no-cache | --cache-readonly | --refresh-cache)
