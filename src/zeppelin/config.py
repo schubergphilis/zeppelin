@@ -1683,16 +1683,10 @@ def save_repo_config(
     path = project_root / ".zeppelin.toml"
     # Refuse rather than treat an unparseable file as empty: that would
     # overwrite its content.
-    existing: dict[str, Any] = {}
-    if path.is_file():
-        try:
-            with open(path, "rb") as f:
-                existing = tomllib.load(f)
-        except (OSError, ValueError) as exc:
-            # ValueError covers TOMLDecodeError and UnicodeDecodeError.
-            raise ZeppelinConfigError(
-                f"{path.name} could not be read ({exc}). Fix the file, then save again."
-            ) from exc
+    try:
+        existing = _load_toml_file(path, "") or {}
+    except ZeppelinConfigError as exc:
+        raise ZeppelinConfigError(f"{exc}. Fix the file, then save again.") from exc
 
     inherited = load_inherited_config(org_config_dir)
     managed = _config_to_toml_dict(config, plugin_schemas, inherited=inherited, existing=existing)

@@ -408,11 +408,11 @@ When the user removes an inherited entry from an additive list, the save SHALL w
 
 ### Requirement: settings-save-refuses-unreadable-file
 
-If the existing repository `.zeppelin.toml` cannot be read or parsed at save time (including content that is not valid UTF-8), the save SHALL be refused with an error message and the file SHALL be left untouched.
+If the existing repository `.zeppelin.toml` cannot be read or parsed at save time (including content that is not valid UTF-8 or is nested deeper than the parser allows), the save SHALL be refused with the same configuration error the loader reports and the file SHALL be left untouched.
 
 #### Scenario: unparseable repository file is not overwritten
 
-- **GIVEN** the repository `.zeppelin.toml` became unparseable (invalid TOML or invalid UTF-8) while the settings screen was open
+- **GIVEN** the repository `.zeppelin.toml` became unparseable (invalid TOML, invalid UTF-8, or arrays nested 5000 deep) while the settings screen was open
 - **WHEN** the user saves
 - **THEN** an error is shown, the file content is unchanged, and the screen keeps its unsaved changes
 

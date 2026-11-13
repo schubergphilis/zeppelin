@@ -9983,6 +9983,26 @@ class TestSaveWritesRepoLayerOnly:
         assert screen._dirty
         assert any(sev == "error" and "Not saved" in msg for msg, sev in notifications)
 
+    def test_deeply_nested_repo_file_is_a_configuration_error(self, tmp_path):
+        """Nesting past the recursion limit is refused like any unparseable file."""
+        repo, org = _write_layers(tmp_path, self._REPO)
+        nested = b"x = " + b"[" * 5000 + b"]" * 5000 + b"\n"
+
+        def _edit(screen):
+            screen.config.cache = "off"
+            screen._mark_dirty()
+
+        def _break_file():
+            (repo / ".zeppelin.toml").write_bytes(nested)
+
+        notifications, screen = _save_via_screen(repo, org, edit=_edit, before_save=_break_file)
+        assert (repo / ".zeppelin.toml").read_bytes() == nested
+        assert screen._dirty
+        errors = [msg for msg, sev in notifications if sev == "error"]
+        assert len(errors) == 1, notifications
+        assert errors[0].startswith("Not saved: Failed to parse ")
+        assert "Fix the file, then save again." in errors[0]
+
     def test_removing_inherited_list_entry_warns(self, tmp_path):
         """An org exclude cannot be removed by the repo file; say so instead of pretending."""
         repo, org = _write_layers(tmp_path, self._REPO)

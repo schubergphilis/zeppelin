@@ -105,17 +105,29 @@ class TestSaveRepoConfig:
 
         assert _read(repo) == {"scan_history": True}
 
-    @pytest.mark.parametrize("content", [b"not = [valid\n", b"exclude_paths = ['\xff']\n"])
-    def test_unreadable_file_is_refused_and_untouched(self, tmp_path, content):
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(b"not = [valid\n", id="invalid-toml"),
+            pytest.param(b"exclude_paths = ['\xff']\n", id="invalid-utf8"),
+            # tomllib raises RecursionError, outside TOMLDecodeError.
+            pytest.param(b"x = " + b"[" * 5000 + b"]" * 5000 + b"\n", id="nested-5000-deep"),
+        ],
+    )
+    def test_unreadable_file_is_refused_with_the_loader_error(self, tmp_path, content):
         repo = tmp_path / "repo"
         repo.mkdir()
         (repo / ".zeppelin.toml").write_bytes(content)
         config = load_config(tmp_path)
+        with pytest.raises(ZeppelinConfigError) as loaded:
+            load_config(repo)
 
-        with pytest.raises(ZeppelinConfigError, match="could not be read"):
+        with pytest.raises(ZeppelinConfigError) as saved:
             save_repo_config(repo, config, _schemas())
 
+        assert str(saved.value) == f"{loaded.value}. Fix the file, then save again."
         assert (repo / ".zeppelin.toml").read_bytes() == content
+        assert [p.name for p in repo.iterdir()] == [".zeppelin.toml"]
 
     def test_invalid_org_config_is_refused(self, tmp_path):
         repo, org = _layers(tmp_path, 'exclude_paths = ["build/**"]\n')
