@@ -229,11 +229,17 @@ runs:
     # masked findings table. Redirecting stdout instead would put the summary in
     # the file and nothing in the job log, so a result-json run would be the only
     # kind of run that logs no findings at all.
+    #
+    # A full scan passes --no-cache: a .zeppelin-cache.json in the checkout is
+    # written by whoever can commit, so it must not decide the result. A diff
+    # scan already runs without the cache (and rejects cache flags), and a
+    # cache flag in scan-args is the caller's own choice.
     - name: Run Zeppelin scan # zeppelin: allow(person-name, reason="tool name, not a person")
       shell: bash
       env:
         INPUT_PRESIDIO: ${{ inputs.presidio }}
         INPUT_GITLEAKS: ${{ inputs.gitleaks }}
+        INPUT_SCAN_ARGS: ${{ inputs.scan-args }}
       run: |
         DISABLE_ARGS=""
         if [ "$INPUT_PRESIDIO" != "true" ]; then
@@ -248,7 +254,16 @@ runs:
         if [ -n "${{ inputs.result-json-path }}" ]; then
           SUMMARY_ARGS=(--summary-json-out "${{ inputs.result-json-path }}")
         fi
-        zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
+        CACHE_ARGS=(--no-cache)
+        read -ra SCAN_WORDS <<< "$INPUT_SCAN_ARGS"
+        for arg in "${SCAN_WORDS[@]}"; do
+          case "$arg" in
+            --changed-since | --changed-since=* | --no-cache | --cache-readonly | --refresh-cache)
+              CACHE_ARGS=()
+              ;;
+          esac
+        done
+        zeppelin scan . --non-interactive "${SUMMARY_ARGS[@]}" "${CACHE_ARGS[@]}" $DISABLE_ARGS ${{ inputs.scan-args }}
 
     # always() so a RED/AMBER scan (non-zero exit) still saves the cache, but
     # only after the heavy install succeeded: a venv half-built by a failed
