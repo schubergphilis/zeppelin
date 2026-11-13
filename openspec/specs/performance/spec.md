@@ -2,7 +2,9 @@
 
 ## Purpose
 Non-functional performance guarantees of the scan pipeline: per-plugin and total wall-clock timing are measured and surfaced (logs + diagnostic `ScanResult` fields) without altering findings; binary files within the size limit are rejected without being fully read into memory; and per-finding line numbers are resolved from a precomputed offset index (O(log n) lookup, one allocation per file) rather than an O(file_size) prefix copy per match.
+
 ## Requirements
+
 ### Requirement: per-plugin-timing
 
 The scanner SHALL measure the wall-clock duration of each plugin's `scan()` invocation using a monotonic clock (`time.perf_counter`) and surface those durations without altering scan behavior.
@@ -119,7 +121,7 @@ A directory is **provably wholly excluded** — and therefore prunable — only 
 - a middle-`**` pattern with a concrete suffix (e.g. `a/**/c`), which matches `a/c` but not `a/c/d`;
 - a literal file pattern (e.g. `.zeppelin-cache.json`), which matches a same-named path but not paths beneath it.
 
-This optimization MUST NOT change which files plugins ultimately see (`ScanContext.files`), the exclude-pattern semantics, `DEFAULT_EXCLUDES`, `use_default_excludes`, or the deterministic sorted output order. Symlinked directories SHALL be treated as they are today (the walk does not follow directory symlinks). Discovery SHALL include **regular files only** — non-regular entries (dangling symlinks, FIFOs, sockets, device files) MUST be excluded, matching the prior `is_file()` (S_ISREG) filter. This is both a byte-identical requirement and a safety requirement: a FIFO admitted into the file set would later block the scan indefinitely when a plugin opens it for reading. A symlink that resolves to a regular file is itself a regular file and SHALL be kept. Single-file scan mode does not invoke discovery and is unaffected.
+This optimization MUST NOT change which files plugins ultimately see (`ScanContext.files`), the exclude-pattern semantics, `DEFAULT_EXCLUDES`, `use_default_excludes`, or the deterministic sorted output order. The walk SHALL NOT follow directory symlinks. Discovery SHALL include **regular files only**, determined without following symlinks (`lstat`, `S_ISREG`): non-regular entries (symlinks of any kind, FIFOs, sockets, device files) MUST be excluded. This is a safety requirement: a FIFO admitted into the file set would later block the scan indefinitely when a plugin opens it for reading, and a symlink can lead out of the tree or into an excluded file (see `symlinks-not-followed` in `pipeline-scanning`). A symlink that resolves to a regular file is NOT kept; this reverses the earlier rule that kept it. Single-file scan mode does not invoke discovery and is unaffected.
 
 #### Scenario: excluded subtree is never descended
 
@@ -154,7 +156,7 @@ This optimization MUST NOT change which files plugins ultimately see (`ScanConte
 #### Scenario: non-regular files are excluded
 
 - **WHEN** the tree contains a regular file, a symlink to a regular file, a dangling symlink, and a FIFO
-- **THEN** the regular file and the symlink-to-regular-file are retained, while the dangling symlink and the FIFO are excluded — identical to the prior `is_file()` filter, and avoiding a later read that would block on the FIFO
+- **THEN** only the regular file is retained; the symlink to a regular file, the dangling symlink and the FIFO are excluded, avoiding a read through the link and a later read that would block on the FIFO
 
 #### Scenario: output order is deterministic and stable
 
@@ -195,4 +197,3 @@ In single-file scan mode, file discovery does not run, so `phase_timings` SHALL 
 
 - **WHEN** the same repository is scanned with phase-timing instrumentation active
 - **THEN** the findings — their count, content, and order — are identical to a scan performed without measuring phase time
-

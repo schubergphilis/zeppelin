@@ -465,9 +465,11 @@ configured and default exclude patterns, so a supplied path that matches an
 exclude pattern is dropped from the scan.
 
 When scanning a caller-supplied file set, the pipeline SHALL filter the set to
-existing regular files (the same `S_ISREG` filter full discovery applies), so a
-supplied path that is a symlink, FIFO, socket, device file, or missing path is
-dropped and never reaches the readers.
+existing regular files, checked without following symlinks (the same `lstat`
+`S_ISREG` filter full discovery applies), so a supplied path that is a symlink
+(including one to a regular file), FIFO, socket, device file, or missing path
+is dropped and never reaches the readers. A supplied path that lies behind a
+symlinked directory SHALL be dropped as well.
 
 When scanning a caller-supplied file set, the pipeline SHALL NOT evict cache
 entries for files outside that set, because the supplied set is not the full
@@ -500,6 +502,12 @@ carry zero, one, or many paths, and the scan root remains the repository root.
 - THEN `app.py` is scanned
 - AND `link` is not scanned
 
+#### Scenario: symlink to a regular file and a path behind a symlinked directory are dropped
+
+- GIVEN a caller-supplied changed-file set containing `app.py`, `other.txt` (a symlink to a regular file outside the repository) and `linked/more.txt` (where `linked` is a symlink to a directory)
+- WHEN the pipeline runs
+- THEN only `app.py` is scanned
+
 #### Scenario: empty supplied set scans nothing
 
 - GIVEN a caller-supplied changed-file set that is empty
@@ -527,7 +535,10 @@ its targets.
   subtree pruning applied exactly as `file-discovery` specifies.
 
 A supplied target that is neither a regular file nor a directory (a FIFO,
-socket, device file, or dangling symlink) SHALL NOT be scanned.
+socket, device file, or dangling symlink) SHALL NOT be scanned. A supplied
+target that is itself a symlink SHALL be followed only when it points to a
+directory; a symlink to anything else SHALL NOT be scanned and SHALL be
+reported as a warning.
 
 **No exclude filtering for named files.** A file the caller named explicitly
 SHALL be scanned even when it matches a configured or default exclude pattern.
@@ -612,6 +623,13 @@ single-file and changed-file-set mode.
 - WHEN the pipeline runs
 - THEN `app.py` is scanned and the FIFO is not read
 
+#### Scenario: a symlink to a file among the targets is not followed
+
+- GIVEN supplied targets `README.md` and `alias.py`, a symlink to `src/app.py`
+- WHEN the pipeline runs
+- THEN only `README.md` is scanned
+- AND a warning names `alias.py`
+
 #### Scenario: explicit targets do not evict unrelated cache entries
 
 - GIVEN a cache populated with entries for `a.py` and `b.py`
@@ -642,3 +660,46 @@ The system SHALL discover and scan a file whose name is not valid UTF-8, never s
 - WHEN file discovery runs
 - THEN the file is in the file list
 - AND with `exclude_paths=["schl\\xfcssel.jks"]` (the name as reports print it) it is excluded
+
+### Requirement: symlinks-not-followed
+
+The pipeline SHALL NOT follow or read any symbolic link inside the scanned tree, whether it points to a file or a directory, inside or outside the scan root. A link is skipped in every mode: discovery, `changed-file-set-mode` and `explicit-target-set-mode`. A file reached by a link that lies inside the tree is scanned under its real path only. Broken links, link loops and links to special files SHALL NOT fail the scan.
+
+#### Rule: visibility
+
+Each skipped link SHALL be logged at debug level (shown with `--verbose`) as `Skipping symbolic link: <path>`, the convention for other skipped files; nothing is added to default output. A link inside an excluded tree is not logged.
+
+#### Rule: single-file scan root
+
+A scan root that is a symlink to a directory SHALL be resolved and scanned as that directory. A scan root that is a symlink to anything else SHALL NOT be scanned: the scan covers no files, a warning names the link, and the scan is framed by the link's own directory, not its target's.
+
+#### Scenario: link to a file outside the repository is not read
+
+- GIVEN a repository holding `notes.txt`, a symlink to a file outside the repository that contains a credential
+- WHEN the repository is scanned
+- THEN no finding is reported for `notes.txt`
+- AND the result is GREEN
+
+#### Scenario: link to an excluded file does not bypass the exclude
+
+- GIVEN a repository holding `gitcfg`, a symlink to `.git/config`
+- WHEN the repository is scanned
+- THEN neither `gitcfg` nor `.git/config` is in the scanned file set
+
+#### Scenario: link to a file inside the repository
+
+- GIVEN a repository holding `src/app.py` and `alias.py`, a symlink to it
+- WHEN the repository is scanned
+- THEN the scanned file set contains `src/app.py` once and not `alias.py`
+
+#### Scenario: broken links and loops
+
+- GIVEN a repository holding a dangling symlink, two symlinks pointing at each other, a symlink to a FIFO and a symlink to its own root directory
+- WHEN the repository is scanned
+- THEN the scan completes and none of them is in the scanned file set
+
+#### Scenario: symlinked scan root directory
+
+- GIVEN a symlink to a repository directory
+- WHEN the symlink is scanned
+- THEN the repository's regular files are scanned and reported
