@@ -80,7 +80,7 @@ class ScannerPlugin(Protocol):
         ...
 ```
 
-`ScanContext` carries `root` (absolute), `files` (root-relative paths after exclude filtering), `scan_history` and `exclude_patterns` (the exclude globs, defaults included, behind `files`). The scanner sets `scan_history` only when it walked the root itself: a diff, single-file or explicit-target scan covers a chosen file set and never scans history. `exclude_patterns` lets a plugin filter paths that are not on disk, such as the files of past commits.
+`ScanContext` carries `root` (absolute), `files` (root-relative paths after exclude filtering), `scan_history` and `exclude_patterns` (the exclude globs, defaults included, behind `files`). The scanner sets `scan_history` when it walked the root itself, and for a diff scan with `history_range` = `<base>..HEAD`, so the history of the diff's own commits is scanned; a single-file or explicit-target scan never scans history. `exclude_patterns` lets a plugin filter paths that are not on disk, such as the files of past commits.
 
 ### Plugin Config Schema
 

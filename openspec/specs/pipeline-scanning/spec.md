@@ -645,7 +645,7 @@ The system SHALL discover and scan a file whose name is not valid UTF-8, never s
 
 ### Requirement: history-only-in-full-scans
 
-The scanner SHALL set `ScanContext.scan_history` to the configured `scan_history` only when it walked the scan root itself. A diff scan, a single-file scan and an explicit-target scan cover a chosen file set and SHALL get `scan_history` False. Every scan SHALL pass its exclude patterns, defaults included, as `ScanContext.exclude_patterns`.
+The scanner SHALL pass the configured `scan_history` when it walked the scan root itself, and for a diff scan given its base ref, with `ScanContext.history_range` set to `<base>..HEAD`. A single-file or explicit-target scan, or a diff scan without a base, SHALL get `scan_history` False. Every scan SHALL pass its exclude patterns, defaults included, as `ScanContext.exclude_patterns`.
 
 #### Scenario: full walk
 
@@ -656,5 +656,11 @@ The scanner SHALL set `ScanContext.scan_history` to the configured `scan_history
 #### Scenario: diff, single-file and explicit-target scans
 
 - GIVEN `scan_history = true`
-- WHEN the scan is given changed files, a single file, or explicit targets
+- WHEN the scan is given a single file, explicit targets, or changed files without a base ref
 - THEN plugins get scan_history False
+
+#### Scenario: diff scan with a base ref
+
+- GIVEN `scan_history = true`
+- WHEN the scan is given changed files and the base ref `origin/main`
+- THEN plugins get scan_history True and history_range `origin/main..HEAD`
