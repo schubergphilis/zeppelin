@@ -231,6 +231,32 @@ class TestRaisesOnExecutionFailure:
         msg = str(exc_info.value).lower()
         assert "timeout" in msg or "timed out" in msg or "300" in msg
 
+    # SPEC plugins-gitleaks/plugin-configuration: timeout
+    def test_configured_timeout_is_used_and_named(self, tmp_path):
+        plugin = GitleaksPlugin()
+        plugin.configure({"timeout": 42})
+        seen: list[float] = []
+
+        def fake_run(cmd, **kwargs):
+            if "version" in cmd:
+                result = MagicMock(returncode=0, stdout="v8.30.0", stderr="")
+                return result
+            seen.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(cmd="gitleaks", timeout=kwargs["timeout"])
+
+        with (
+            patch(_PATCH_WHICH, return_value=_BINARY),
+            patch(_PATCH_RUN, side_effect=fake_run),
+            pytest.raises(PluginExecutionError) as exc_info,
+        ):
+            plugin.scan(ScanContext(root=tmp_path))
+
+        assert seen == [42]
+        message = str(exc_info.value)
+        assert "timed out after 42s" in message
+        assert "timeout option of the gitleaks plugin" in message
+        assert "extra_args" not in message
+
     # SPEC plugins-gitleaks/cli-invocation: unexpected subprocess error raises PluginExecutionError
     def test_oserror_raises_plugin_execution_error(self, tmp_path):
         plugin = GitleaksPlugin()
@@ -1168,6 +1194,8 @@ class TestConfigSchema:
         assert "min_confidence" in keys
         assert "extra_args" in keys
         assert "suppress_placeholder_values" in keys
+        timeout = next(opt for opt in schema if opt.key == "timeout")
+        assert (timeout.type, timeout.default, timeout.min) == ("int", 300, 1)
 
     # SPEC plugins-gitleaks/plugin-configuration: non-list suppress value rejected
     def test_non_list_suppress_value_logs_warning_and_keeps_defaults(self):

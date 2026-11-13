@@ -5543,12 +5543,12 @@ class TestConfigSchema:
                         f"{name}/{opt.key}: min={opt.min} must be < max={opt.max}"
                     )
 
-    def test_registry_get_schema_gitleaks_returns_four_items(self):
-        """gitleaks schema is known to have exactly 4 options."""
+    def test_registry_get_schema_gitleaks_returns_five_items(self):
+        """gitleaks schema is known to have exactly 5 options."""
         from zeppelin.plugins.base import registry
 
         schema = registry.get_schema("gitleaks")
-        assert len(schema) == 4
+        assert len(schema) == 5
 
     def test_registry_get_schema_nonexistent_returns_empty(self):
         """Requesting schema for an unknown plugin must return []."""
@@ -5594,6 +5594,13 @@ class TestConfigSchema:
         schema = {opt.key: opt for opt in GitleaksPlugin.config_schema()}
         instance = GitleaksPlugin()
         assert schema["extra_args"].default == instance._extra_args
+
+    def test_gitleaks_schema_timeout_default(self):
+        """gitleaks timeout schema default must match __init__ default."""
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        schema = {opt.key: opt for opt in GitleaksPlugin.config_schema()}
+        assert schema["timeout"].default == GitleaksPlugin()._timeout
 
     def test_regex_pii_schema_max_file_size_default(self):
         """regex_pii max_file_size schema default must match __init__ default."""

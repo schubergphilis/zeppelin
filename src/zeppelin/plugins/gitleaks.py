@@ -81,6 +81,8 @@ _DISABLE_HINT = (
 
 _LOST_BYTE = "\ufffd"
 
+_DEFAULT_TIMEOUT = 300
+
 # Metadata flag on a finding gitleaks reported under a name several files
 # share, when the secret could not be pinned to one of them (see
 # _LossyNameResolver); the value names the reason.
@@ -521,6 +523,7 @@ class GitleaksPlugin:
         min_confidence Minimum confidence floor for all findings (default: 0.1).
                        Also accepts ``confidence`` for backward compatibility.
         extra_args     Additional CLI arguments passed to ``gitleaks detect``
+        timeout        Seconds each gitleaks run may take (default: 300)
         suppress_placeholder_values
                        List of placeholder strings to suppress (case-insensitive).
                        Findings whose matched value — after stripping surrounding
@@ -546,6 +549,7 @@ class GitleaksPlugin:
     def __init__(self) -> None:
         self._binary: str = "gitleaks"
         self._min_confidence: float = 0.1
+        self._timeout: int = _DEFAULT_TIMEOUT
         self._extra_args: list[str] = []
         self._suppress_placeholder_values: frozenset[str] = frozenset(
             v.upper() for v in _DEFAULT_PLACEHOLDER_VALUES
@@ -567,6 +571,13 @@ class GitleaksPlugin:
                 description="Minimum confidence floor for findings",
                 min=0.0,
                 max=1.0,
+            ),
+            ConfigOption(
+                key="timeout",
+                type="int",
+                default=_DEFAULT_TIMEOUT,
+                description="Seconds each gitleaks run may take before the scan fails",
+                min=1,
             ),
             ConfigOption(
                 key="extra_args",
@@ -602,6 +613,7 @@ class GitleaksPlugin:
             self._min_confidence = float(config["min_confidence"])
         elif "confidence" in config:
             self._min_confidence = float(config["confidence"])
+        self._timeout = int(config.get("timeout", _DEFAULT_TIMEOUT))
         extra = config.get("extra_args", [])
         self._extra_args = list(extra) if isinstance(extra, (list, tuple)) else []
 
@@ -685,14 +697,15 @@ class GitleaksPlugin:
                     cmd,
                     capture_output=True,
                     text=True,
-                    timeout=300,
+                    timeout=self._timeout,
                     check=False,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise PluginExecutionError(
                     "gitleaks",
-                    f"gitleaks timed out after 300s scanning the {target}; the secret "
-                    f"scan did not complete. Raise the timeout via extra_args, or {_DISABLE_HINT}",
+                    f"gitleaks timed out after {self._timeout}s scanning the {target}; the "
+                    "secret scan did not complete. Raise the timeout option of the gitleaks "
+                    f"plugin, or {_DISABLE_HINT}",
                 ) from exc
             except Exception as exc:
                 raise PluginExecutionError(
