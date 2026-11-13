@@ -432,8 +432,9 @@ class TestPluginVersion:
     # valid UTF-8 is mapped back to that file instead of being filtered out.
     # 0.3.0: scan_history adds a history run to the working-tree run, and a
     # report that cannot be read in full fails the scan.
-    def test_version_is_0_3_0(self):
-        assert GitleaksPlugin().version == "0.3.0"
+    # 0.3.1: a diff scan with scan_history scans the history of its range.
+    def test_version_is_0_3_1(self):
+        assert GitleaksPlugin().version == "0.3.1"
 
 
 class TestConvert:

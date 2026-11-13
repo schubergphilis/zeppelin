@@ -562,7 +562,7 @@ class GitleaksPlugin:
     """
 
     name = "gitleaks"
-    version = "0.3.0"
+    version = "0.3.1"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
     # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
@@ -699,11 +699,14 @@ class GitleaksPlugin:
             return findings
         return findings + self._history_findings(binary, context, findings)
 
-    def _run_gitleaks(self, binary: str, root: Path, *, history: bool) -> list[Finding]:
+    def _run_gitleaks(
+        self, binary: str, root: Path, *, history: bool, args: list[str] | None = None
+    ) -> list[Finding]:
         """Run one ``gitleaks detect`` over *root* and return its parsed report.
 
         ``history=False`` scans the files on disk (``--no-git``); ``True``
-        scans the commits of the git repository *root* lies in.
+        scans the commits of the git repository *root* lies in. *args*
+        replaces the configured ``extra_args``.
         """
         target = "git history" if history else "working tree"
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -720,7 +723,7 @@ class GitleaksPlugin:
             ]
             if not history:
                 cmd.append("--no-git")
-            cmd.extend(self._extra_args)
+            cmd.extend(self._extra_args if args is None else args)
 
             try:
                 result = subprocess.run(
@@ -764,7 +767,7 @@ class GitleaksPlugin:
 
             return self._parse_report(report_path, root, returncode=result.returncode)
 
-    def _verify_history_walk(self, root: Path) -> None:
+    def _verify_history_walk(self, root: Path, args: list[str]) -> None:
         """Run gitleaks' own git history walk and require it to succeed.
 
         gitleaks turns a git failure during its walk (a missing or corrupt
@@ -773,7 +776,7 @@ class GitleaksPlugin:
         with the output discarded costs about half of gitleaks' own history
         run and catches exactly those failures.
         """
-        cmd = ["git", "-C", str(root), "log", "-p", "-U0", *_history_log_opts(self._extra_args)]
+        cmd = ["git", "-C", str(root), "log", "-p", "-U0", *_history_log_opts(args)]
         try:
             proc = subprocess.run(
                 cmd,
@@ -852,8 +855,12 @@ class GitleaksPlugin:
         }
         kept: list[Finding] = []
         outside = excluded = duplicate = 0
-        self._verify_history_walk(context.root)
-        for finding in self._run_gitleaks(binary, context.root, history=True):
+        args = list(self._extra_args)
+        if context.history_range:
+            # Placed last so it is the --log-opts gitleaks and the walk check use.
+            args.append(f"--log-opts={context.history_range}")
+        self._verify_history_walk(context.root, args)
+        for finding in self._run_gitleaks(binary, context.root, history=True, args=args):
             path = finding.file_path
             if prefix:
                 if not path.startswith(prefix):
