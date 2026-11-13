@@ -24,7 +24,7 @@ The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the 
 
 The error message SHALL name the exit code and which run failed (working tree or git history), and SHALL NOT contain any of gitleaks' stderr or stdout: at debug and trace log levels gitleaks writes matched values there (for example `finding=<value>` on a skipped low-entropy match). Instead the message SHALL name the `gitleaks detect --source <root>` command (with `--no-git` for the working-tree run) for the user to re-run by hand with the configured `extra_args`.
 
-The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess times out (300-second timeout).
+The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess times out (the `timeout` option, 300 seconds by default, for each run). The message SHALL name the timeout and the option that raises it.
 
 The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess raises an unexpected error (e.g., the binary is present but not executable).
 
@@ -85,9 +85,9 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 
 #### Scenario: timeout raises
 
-- GIVEN gitleaks does not complete within 300 seconds
+- GIVEN gitleaks does not complete within the configured timeout (300 seconds by default)
 - WHEN scan() is called
-- THEN `PluginExecutionError` is raised with plugin name "gitleaks" and a timeout message
+- THEN `PluginExecutionError` is raised with plugin name "gitleaks" and a message naming the timeout and the plugin's `timeout` option
 
 #### Scenario: unexpected subprocess error raises
 
@@ -101,7 +101,7 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 - WHEN scan() is called
 - THEN gitleaks detect is invoked once, with --no-git
 
-#### Scenario: --no-git flag absent when history enabled
+#### Scenario: history run added when history enabled
 
 - GIVEN context.scan_history is True
 - WHEN scan() is called
@@ -143,7 +143,7 @@ The system SHALL set Finding.plugin to "gitleaks".
 
 The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when a report item is malformed: an item gitleaks wrote is a finding, and skipping it could turn the scan GREEN. No item of the report is returned in that case and no fallback finding is made.
 
-An item is malformed when it is not a JSON object or when a field the conversion reads has the wrong JSON type. RuleID and File SHALL be strings; StartLine an integer or null; Entropy a number; Commit, Secret, Match, Description and Fingerprint strings or null. A boolean is not a number. An absent field takes its default (RuleID "unknown", File "", Entropy 0.0, the others empty); null is accepted only where listed and means the same as absent. Such an item SHALL be rejected at conversion, so no later step (placeholder check, logging, output) sees it.
+An item is malformed when it is not a JSON object or when a field the conversion reads has the wrong JSON type. RuleID and File SHALL be non-empty strings (absent or empty is malformed: a finding without a rule or a file cannot be placed in scope or shown); StartLine an integer or null; Entropy a number; Commit, Secret, Match, Description and Fingerprint strings or null. A boolean is not a number. Any other absent field takes its default (Entropy 0.0, the others empty); null is accepted only where listed and means the same as absent. Such an item SHALL be rejected at conversion, so no later step (placeholder check, logging, output) sees it.
 
 The error message SHALL contain no value taken from the item. An item that fails conversion is malformed, so none of its fields can be trusted to hold what its name says: RuleID, File and StartLine may carry the secret or commit author data just like Secret, Match, Author, Email or Message. The message SHALL consist only of the item's position in the report, the exception type, and the JSON type name (or "absent") of each field in a fixed list of known gitleaks field names (RuleID, File, StartLine, Commit, Secret, Match, Description, Entropy, Fingerprint); for an item that is not a JSON object, only its type name; followed by fixed text. It SHALL NOT contain any field value, whole or truncated, escaped or not, any of the item's own keys, or the exception message, and the exception SHALL NOT be chained to the conversion exception.
 
@@ -185,18 +185,24 @@ Parses the JSON report written by gitleaks detect and converts each entry into a
 - WHEN the finding is converted
 - THEN Finding.commit is "abc123def456"
 
-#### Scenario: malformed item skipped
+#### Scenario: malformed item fails the scan
 
 - GIVEN a report containing [null, {valid finding}]
 - WHEN the report is parsed
-- THEN the item is not skipped: `PluginExecutionError` is raised naming index 0, and no finding is returned
+- THEN `PluginExecutionError` is raised naming index 0, and no finding is returned
 
-#### Scenario: item with a wrong-typed field skipped, others kept
+#### Scenario: item with a wrong-typed field fails the scan
 
 - GIVEN a report with a valid item, then an item that is valid except that one field has the wrong JSON type (for example Secret ["x"], RuleID 7, StartLine "12", Entropy true, File null), then a valid item
 - WHEN the report is parsed
-- THEN the item is not skipped and the others are not kept: `PluginExecutionError` is raised with the content-free message naming index 1
+- THEN `PluginExecutionError` is raised with the content-free message naming index 1, and the valid items are not returned either
 - AND `zeppelin scan` exits 255
+
+#### Scenario: item without a file or a rule fails the scan
+
+- GIVEN gitleaks exits 1 with a report item whose File or RuleID is absent or empty
+- WHEN scan() is called, for the working-tree run or the history run
+- THEN `PluginExecutionError` is raised and `zeppelin scan` exits 255
 
 #### Scenario: null in an optional field
 
@@ -204,14 +210,14 @@ Parses the JSON report written by gitleaks detect and converts each entry into a
 - WHEN the item is converted
 - THEN a Finding is returned with that field at its default (line None, commit None, empty text; a null Secret falls back to Match)
 
-#### Scenario: conversion warning contains no value from the item
+#### Scenario: conversion error contains no value from the item
 
 - GIVEN a report whose item at index 3 has a distinct marker string in every field (RuleID, File, StartLine, Secret, Match, Author, Email, Message and all others, plus an unknown key whose name is itself a marker) and Entropy null
 - WHEN the item fails conversion
 - THEN the error names index 3, the exception type, and the type of each known field (for example RuleID=str, StartLine=str, Entropy=NoneType)
 - AND no marker appears in the error, in the log, or in the output of `zeppelin scan`
 
-#### Scenario: malformed identifying fields cannot carry content into the warning
+#### Scenario: malformed identifying fields cannot carry content into the error
 
 - GIVEN a report item that fails conversion whose RuleID, File or StartLine holds a marker as a string, as a number, inside a list, or as the key of an object
 - WHEN the error is raised
@@ -458,6 +464,8 @@ The system SHALL prefer "min_confidence" over "confidence" when both are present
 
 The system SHALL accept an "extra_args" option (list[str], default []) for additional CLI arguments.
 
+The system SHALL accept a "timeout" option (int, default 300, minimum 1): the seconds each gitleaks run may take.
+
 The system SHALL accept a "suppress_placeholder_values" option (list[str]) that replaces the default blocklist when set.
 
 The system SHALL log a warning and retain defaults when suppress_placeholder_values is not a list.
@@ -684,7 +692,7 @@ Filtering of the working-tree run SHALL never drop a report item whose lossy nam
 
 ### Requirement: history-scan
 
-gitleaks reports history paths relative to the repository top level. The system SHALL rebase them onto the scan root and drop findings outside it, then drop findings whose path matches `context.exclude_patterns`. It SHALL NOT drop a finding because its file is not in `context.files` or not on disk. A lossy name SHALL be kept as reported. With no git work tree it SHALL log a warning and skip the history run.
+gitleaks reports history paths relative to the repository top level. The system SHALL rebase them onto the scan root and drop findings outside it, then drop findings whose path matches `context.exclude_patterns`. It SHALL NOT drop a finding because its file is not in `context.files` or not on disk. A lossy name SHALL be kept as reported. Which repositories have no history is in `history-git-failures`.
 
 #### Scenario: secret in a deleted file is reported
 
@@ -703,12 +711,6 @@ gitleaks reports history paths relative to the repository top level. The system 
 - GIVEN the scan root is `service/` and deleted files `service/gone.env` and `other/gone.env` held tokens
 - WHEN scan() is called with scan_history True
 - THEN one history finding is returned, for `gone.env`
-
-#### Scenario: scan root outside a git repository
-
-- GIVEN scan_history True and a scan root that is not in a git work tree
-- WHEN scan() is called
-- THEN the working-tree findings are returned and a warning says there is no history to scan
 
 ### Requirement: history-deduplication
 
@@ -735,3 +737,53 @@ A history finding SHALL keep gitleaks' commit SHA in `Finding.commit`, and its d
 - GIVEN `scan_history = true` and a token only in a deleted `old/.env`
 - WHEN `zeppelin scan --non-interactive` runs
 - THEN it exits 2 and the line for `old/.env:1` reads `github-pat [history]`, with the match redacted
+
+### Requirement: history-git-failures
+
+Only a root with no `.git` in it or any parent (decided without running git), or a repository without commits, SHALL have no history: a warning or info line and the working-tree findings. Any git failure (git missing, git refusing the repository, a broken gitdir) and a gitleaks history walk that logs a git error or scans no commits SHALL raise `PluginExecutionError` naming what failed, never echoing gitleaks' log.
+
+#### Scenario: scan root outside a git repository
+
+- GIVEN scan_history True and no `.git` in the scan root or any parent
+- WHEN scan() is called
+- THEN the working-tree findings are returned and a warning says there is no history to scan
+
+#### Scenario: git refuses a repository owned by another user
+
+- GIVEN scan_history True and git reporting dubious ownership for the repository
+- WHEN `zeppelin scan` runs
+- THEN it exits 255 with a message that the history was not scanned and that names `safe.directory`
+
+#### Scenario: git not installed, or the gitdir unreachable
+
+- GIVEN scan_history True, a `.git` in the scan root, and no git on PATH or a `.git` file whose gitdir does not exist
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised
+
+#### Scenario: gitleaks' own git walk fails
+
+- GIVEN the preflight succeeds but gitleaks logs an error under `[git]` and exits 0 with an empty report
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised, not an empty result
+
+### Requirement: history-not-judged-by-working-tree
+
+A history finding's line number is that of a past commit. An inline allow comment (same line or the line above) SHALL NOT accept a finding with a commit; `.zeppelin-allow` entries by path, match or rule still SHALL. Context adjustments that read the file (structured lowering, file-type handlers that read lines, CSV column assignment) SHALL skip it, and co-occurrence SHALL only pair findings of the same commit.
+
+#### Scenario: inline allow in today's file
+
+- GIVEN `inl.py:2` held a token in one commit and holds a dummy with `# zeppelin: allow(github-pat, ...)` today
+- WHEN `zeppelin scan` runs with `scan_history = true`
+- THEN the history finding for `inl.py:2` is active and the scan is RED
+
+#### Scenario: allow file entry accepts a history finding
+
+- GIVEN a `.zeppelin-allow` entry with rule_id `github-pat` and path `old/.env`
+- WHEN a history finding for `old/.env` is checked
+- THEN it is allowed
+
+#### Scenario: today's key name does not boost a history finding
+
+- GIVEN `.env` line 1 is `DB_PASSWORD=...` today and a history finding reports `.env:1`
+- WHEN context adjustment runs
+- THEN the history finding's confidence is unchanged
