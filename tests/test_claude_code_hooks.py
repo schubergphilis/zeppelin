@@ -17,6 +17,7 @@ returns its decision in `hookSpecificOutput`.
 
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -243,6 +244,28 @@ def test_home_relative_reference(hook):
     hook.write("secret.env", RED_MARKER)
     # HOME is the project's parent directory in these tests.
     assert _prompt_blocked(hook.prompt("explain @~/project/secret.env"))
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "./missing/../secret.env",
+        "./" * 3000 + "secret.env",
+        "sub/../" * 700 + "secret.env",
+    ],
+)
+def test_reference_is_normalised_before_lookup(hook, ref):
+    path = hook.write("secret.env", RED_MARKER)
+    assert _prompt_blocked(hook.prompt(f"explain @{ref}"))
+    assert hook.scanned() == [path]
+
+
+def test_tilde_user_prefix_is_read_literally(hook):
+    # Claude Code expands only ~ and ~/, so @~name/... is a path below the cwd.
+    user = pwd.getpwuid(os.getuid()).pw_name
+    path = hook.write(f"~{user}/secret.env", RED_MARKER)
+    assert _prompt_blocked(hook.prompt(f"explain @~{user}/secret.env"))
+    assert hook.scanned() == [path]
 
 
 def test_any_one_sensitive_reference_blocks(hook):

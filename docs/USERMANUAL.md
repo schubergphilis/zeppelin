@@ -3006,6 +3006,8 @@ References are resolved the way Claude Code resolves them, so every form that at
 | `@"my notes.txt"` | `my notes.txt` (quoted path with spaces) |
 | `@app.env#L1-5` | `app.env` (line range dropped) |
 | `@~/project/app.env`, `@/abs/path/app.env` | home-relative and absolute paths |
+| `@./config/../app.env` | `app.env` (`.` and `..` resolved lexically, as Claude Code does) |
+| `@~name/app.env` | `~name/app.env` below the working directory (only `~` and `~/` mean the home directory) |
 
 A reference that still does not match a file is retried with shorter forms (for example `@app.env's` scans `app.env`). Email addresses such as `jan@devries.nl` are not references. Directory references are not scanned: Claude Code attaches a file listing for them, not file content.
 

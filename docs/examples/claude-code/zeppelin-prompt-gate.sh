@@ -81,8 +81,8 @@ def candidates(ref, quoted):
     # Claude Code drops trailing non-word characters, then a #L suffix.
     yield strip_line_range(strip_trailing_non_word(ref))
     yield ref
-    # Fallback beyond the client: shorter forms cut at punctuation, bounded
-    # because no path is longer than PATH_MAX.
+    # Fallback beyond the client: shorter forms cut at punctuation, only
+    # within the first PATH_MAX characters to bound the work.
     head = ref[:PATH_MAX]
     trimmed = 0
     for cut in range(len(head) - 1, 0, -1):
@@ -100,19 +100,29 @@ def is_file(path):
         return False
 
 
+def options(candidate, cwd):
+    # Claude Code expands only ~ and ~/ and normalises lexically; ~name stays literal.
+    if candidate == "~" or candidate.startswith("~/"):
+        yield os.path.expanduser("~") + candidate[1:]
+    yield os.path.join(cwd, candidate)
+    yield candidate
+
+
 def resolve(ref, quoted, cwd):
     for candidate in candidates(ref, quoted):
-        if not candidate or len(candidate.encode(errors="replace")) > PATH_MAX:
+        if not candidate:
             continue
-        path = Path(candidate)
-        try:
-            path = path.expanduser()
-        except RuntimeError:
-            pass
-        for option in (cwd / path, path):
-            if is_file(option):
-                return option.resolve()
-    return None
+        found = []
+        for option in options(candidate, cwd):
+            for form in (os.path.normpath(option), option):
+                if len(form.encode(errors="replace")) > PATH_MAX:
+                    continue
+                path = Path(form)
+                if is_file(path) and path.resolve() not in found:
+                    found.append(path.resolve())
+        if found:
+            return found
+    return []
 
 
 def main():
@@ -127,9 +137,9 @@ def main():
 
     files = []
     for ref, quoted in refs:
-        path = resolve(ref, quoted, cwd)
-        if path is not None and path.name != ".zeppelin-allow" and path not in files:
-            files.append(path)
+        for path in resolve(ref, quoted, cwd):
+            if path.name != ".zeppelin-allow" and path not in files:
+                files.append(path)
 
     blocked = []
     for path in files:
