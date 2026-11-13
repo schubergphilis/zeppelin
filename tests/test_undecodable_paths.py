@@ -539,9 +539,10 @@ class TestGitleaksNameMapping:
         "binary": b"\x00\x01" + _HOLDER_LINE,
         "empty": b"",
     }
-    # A symbolic link to a file holding the value, and a FIFO, have no body.
+    # A symbolic link to a file holding the value, and a FIFO, have no body;
+    # neither is read, so neither confirms the secret.
     _KINDS = (*_BODIES, "symlink", "fifo")
-    _HOLDING = frozenset({"line1", "line3", "inline-ignore", "two-line", "binary", "symlink"})
+    _HOLDING = frozenset({"line1", "line3", "inline-ignore", "two-line", "binary"})
 
     @pytest.mark.parametrize("seed", range(250))
     def test_item_with_an_in_scope_candidate_always_yields_a_finding(

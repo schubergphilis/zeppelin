@@ -54,6 +54,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
+from zeppelin.fileutil import open_regular
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.pathutil import escape_undecodable
 from zeppelin.plugins.base import (
@@ -109,17 +110,14 @@ def _holds_secret(path: Path, secret: bytes, line: int | None) -> _Held:
     (the text reader gives up on both). A secret gitleaks decoded from an
     encoding (base64, say) is not in the raw bytes and is not confirmed.
 
-    Anything that is not a regular file — a FIFO, socket or device, directly
-    or behind a symlink — cannot be confirmed and is never opened for reading
-    in a way that could block: the type is checked first, the open is
-    non-blocking, and the type is checked again on the open descriptor.
+    Anything that is not a regular file — a symlink, FIFO, socket or device —
+    cannot be confirmed and is never read: the file is opened with the shared
+    no-follow reader (``fileutil.open_regular``), which never blocks.
     """
-    try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            return _Held()
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+    fh = open_regular(path)
+    if fh is None:
         return _Held()
+    fd = fh.fileno()
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
@@ -142,7 +140,7 @@ def _holds_secret(path: Path, secret: bytes, line: int | None) -> _Held:
     except (OSError, ValueError):
         return _Held()
     finally:
-        os.close(fd)
+        fh.close()
 
 
 class _LossyNameResolver:
