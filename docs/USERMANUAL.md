@@ -1380,7 +1380,7 @@ zeppelin clean --refresh-cache   # full scan, fresh results overwrite the cache
 
 Reach for `--refresh-cache` when a stale-removal result looks wrong because you suspect the cache is misleading you — for example, results cached before a plugin's detection logic changed. `--no-cache` also forces a full scan, but it never writes the cache back, so the same misleading entries are still served to the next ordinary `zeppelin scan`. `--refresh-cache` repairs the cache in the same run that judges staleness, rather than requiring a separate priming scan that might not resolve to the same root or configuration.
 
-**`--dry-run` never writes the cache.** A preview has to leave the working tree alone, and `.zeppelin-cache.json` is part of it — teams commit that file, so a preview that rewrote it would dirty a tracked file and fail a CI step gated on `git diff --exit-code`. Under `--dry-run`, `clean` reads the cache but does not write it, and `--dry-run --refresh-cache` reads nothing either, so it keeps refresh's "do not trust the cache" behaviour without the write. That also means **`--dry-run --refresh-cache` does not repair a poisoned cache** — run `zeppelin clean --refresh-cache` for real, or `zeppelin scan --refresh-cache`, when repair is what you want. A configured `cache = "off"` is never upgraded for a preview, so the dry run reads exactly what the real run would.
+**`--dry-run` never writes the cache.** A preview has to leave the working tree alone, and `.zeppelin-cache.json` is part of it — where a team has committed that file (possible, though not recommended), a preview that rewrote it would dirty a tracked file and fail a CI step gated on `git diff --exit-code`. Under `--dry-run`, `clean` reads the cache but does not write it, and `--dry-run --refresh-cache` reads nothing either, so it keeps refresh's "do not trust the cache" behaviour without the write. That also means **`--dry-run --refresh-cache` does not repair a poisoned cache** — run `zeppelin clean --refresh-cache` for real, or `zeppelin scan --refresh-cache`, when repair is what you want. A configured `cache = "off"` is never upgraded for a preview, so the dry run reads exactly what the real run would.
 
 ### When stale removal is skipped
 
@@ -1785,7 +1785,7 @@ All inputs are optional — defaults give you full scanning out of the box.
 5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
 6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
 7. Installs gitleaks
-8. Runs `zeppelin scan . --non-interactive`
+8. Runs `zeppelin scan . --non-interactive`, adding `--no-cache` unless `scan-args` holds `--changed-since` (a diff scan, which never uses the cache) or a cache flag of its own: a `.zeppelin-cache.json` in the checkout must not decide a CI result
 9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
 
 Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
@@ -1818,7 +1818,7 @@ Upload findings to GitHub's Security tab:
 ### Failing only on RED (allowing AMBER)
 
 ```bash
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 EXIT=$?
 if [ $EXIT -eq 2 ]; then
   echo "Scan returned RED — aborting pipeline"
@@ -1835,11 +1835,7 @@ zeppelin:
   image: python:3.13
   script:
     - pip install .
-    - zeppelin scan . --non-interactive
-  cache:
-    key: zeppelin-cache
-    paths:
-      - .zeppelin-cache.json
+    - zeppelin scan . --non-interactive --no-cache
 ```
 
 ### 12.2 Organization-wide
@@ -2245,52 +2241,23 @@ cache = "auto"       # default — read and write
 
 ### The cache file
 
-The cache is stored in `.zeppelin-cache.json` at the repository root. It is excluded from scanning by default, so it will never appear as a finding.
+The cache is stored in `.zeppelin-cache.json` at the repository root. It is excluded from scanning by default, so it will never appear as a finding. Add it to `.gitignore`, together with the temporary file a write uses (`.zeppelin-cache.json.*.tmp`, normally gone within the same second):
 
-The cache file uses relative paths and is safe to commit to git. Committing it lets CI/CD benefit from work done in a developer's local scan without needing to restore a pipeline artifact.
-
-**Whether to commit `.zeppelin-cache.json`** is a team decision:
-
-- **Commit it**: CI/CD gets the full benefit of incremental scanning with zero pipeline setup. The tradeoff is that the file changes on every scan and adds noise to commits.
-- **Use a pipeline artifact cache**: Keep `.zeppelin-cache.json` in `.gitignore` and restore it via your CI/CD platform's artifact caching. Cleaner git history, but requires pipeline configuration.
-- **Neither**: The cache is rebuilt from scratch on every CI/CD run. Useful for auditing — guarantees CI always re-scans everything.
-
-### CI/CD workflow with pipeline artifact cache
-
-#### GitHub Actions
-
-```yaml
-- name: Restore scan cache
-  uses: actions/cache@v4
-  with:
-    path: .zeppelin-cache.json
-    key: zeppelin-${{ hashFiles('**/*.py', '**/*.toml', '**/*.env') }}
-    restore-keys: |
-      zeppelin-
-
-- name: Scan repository
-  run: zeppelin scan . --non-interactive
-
-- name: Save scan cache
-  if: always()
-  uses: actions/cache/save@v4
-  with:
-    path: .zeppelin-cache.json
-    key: zeppelin-${{ hashFiles('**/*.py', '**/*.toml', '**/*.env') }}
+```gitignore
+.zeppelin-cache.json
+.zeppelin-cache.json.*.tmp
 ```
 
-#### GitLab CI
+**The cache file holds unmasked findings.** To replay a finding, the cache needs its raw match: finding ids, allow-list entries and unmasking in the TUI all depend on it. Everything else is reduced to what a report prints (descriptions and metadata pass through the same redaction as every output format; the surrounding source lines are not stored). Treat the file like the secrets it lists: it is written with mode `0600`, and it should not leave the machine it was written on.
 
-```yaml
-zeppelin:
-  script:
-    - pip install .
-    - zeppelin scan . --non-interactive
-  cache:
-    key: zeppelin-cache
-    paths:
-      - .zeppelin-cache.json
-```
+**Committing the cache is possible but not recommended.** It used to be suggested as a way to speed up CI/CD; pull requests are now scanned diff-only (`--changed-since`), which needs no cache. Two reasons not to commit it:
+
+- *It is untrusted input.* Anyone who can commit can write the file, and a cache entry that says "this file has no findings" is replayed without rescanning the file — that is what a cache is for. Zeppelin validates every entry when it loads the cache, and rejects an entry it could not have written itself (a malformed field, a finding attributed to another file or plugin, a confidence outside 0–1, metadata or a description that is not what a report would print), rescanning that file instead. That stops a cache from crashing a scan or inventing values, but no check can tell a forged "no findings" entry from a real one without rescanning the file. A result read from a committed cache is only as trustworthy as everyone who can commit to the repository. Detectors that never use the cache (gitleaks) are not affected, and a cached finding can never hide a secret they report at the same place.
+- *It holds unmasked findings* (see above), so committing it publishes every secret it lists to everyone who can read the repository and its history.
+
+For the same reasons, full scans in CI/CD should pass `--no-cache` (the composite GitHub Action does). Diff scans already run without the cache.
+
+**Zeppelin never follows a link at the cache path.** If `.zeppelin-cache.json` is a symlink (or anything other than a regular file), it is neither read nor written: the scan warns and runs without the cache. A write goes to a temporary file in the same directory, which is then renamed into place, so a hard link at that path, or a symlink put there while the scan runs, is replaced rather than written through. A cache file in the format of an older Zeppelin version is discarded and rebuilt on the next `auto` scan.
 
 ### Plugin opt-out
 
@@ -2406,7 +2373,7 @@ Alternatively, accept the broad scan — AI agents see all files, so broad scann
 
 ### "The scan is slow on a large repository"
 
-1. The scan cache handles this automatically after the first run — only changed files are re-scanned. See [Section 13](#13-scan-cache).
+1. Locally, the scan cache handles this after the first run — only changed files are re-scanned. See [Section 13](#13-scan-cache). In CI/CD, scan pull requests diff-only with `--changed-since`.
 2. Ensure `.venv/`, `node_modules/`, and build outputs are excluded (they are by default).
 3. Add large generated directories to `exclude_paths` in `.zeppelin.toml`.
 4. Disable plugins you do not need: `--disable-plugin presidio_pii` (the NER plugin is the slowest on first run).
@@ -2414,7 +2381,7 @@ Alternatively, accept the broad scan — AI agents see all files, so broad scann
 ### "I need AMBER to also fail CI"
 
 ```bash
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 EXIT=$?
 if [ $EXIT -ne 0 ]; then
   echo "Scan returned non-GREEN result (exit $EXIT)"
@@ -2425,7 +2392,7 @@ fi
 Or simply:
 
 ```bash
-zeppelin scan . --non-interactive  # any non-zero exit fails the pipeline
+zeppelin scan . --non-interactive --no-cache  # any non-zero exit fails the pipeline
 ```
 
 ### "Can I use Zeppelin as a library?"
@@ -3143,7 +3110,7 @@ In practice, `presidio_pii` is almost always the dominant cost. It runs Microsof
 
 ### Remedies for slow scans (especially in CI/CD)
 
-**Commit `.zeppelin-cache.json` to the repository.** This is the most effective remedy for CI/CD. On the first run after a commit, only new or changed files are scanned; the rest are cache hits. Subsequent runs reuse the committed cache, so the CI/CD job only pays for files that actually changed. See [Section 13](#13-scan-cache) for the trade-offs between committing the cache file versus using a pipeline artifact cache.
+**Scan pull requests diff-only.** `--changed-since <base>` scans only the files a pull request changed, which is what keeps CI/CD fast; the reusable workflow does this for pull requests. Full scans in CI/CD run with `--no-cache`. Committing `.zeppelin-cache.json` to speed them up is not recommended: the file holds unmasked findings and is untrusted input, see [The cache file](#the-cache-file). Locally, the cache makes every scan after the first incremental.
 
 **Understand cache invalidation.** A cached entry is reused only when three things are unchanged: the file content (SHA-256 hash), the plugin's `version` string, and the plugin configuration. When a Zeppelin upgrade bumps plugin versions, the cache for those plugins is invalidated and the next run re-scans everything. This is correct behavior — new detection logic must run against all files — but it means the run immediately after an upgrade will be slower. Subsequent runs return to incremental speed.
 

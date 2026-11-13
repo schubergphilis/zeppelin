@@ -186,7 +186,7 @@ cp docs/examples/claude-code/settings.json .claude/settings.json
 zeppelin scan .
 
 # Plain text for CI/CD pipelines
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 
 # JSON for machine consumption
 zeppelin scan . --format json
@@ -195,7 +195,7 @@ zeppelin scan . --format json
 zeppelin scan . --format sarif > results.sarif
 
 # CI/CD: masked findings in the job log AND a summary file for a dashboard
-zeppelin scan . --non-interactive --summary-json-out zeppelin-result.json
+zeppelin scan . --non-interactive --no-cache --summary-json-out zeppelin-result.json
 ```
 
 `--summary-json-out` writes the repository-level summary (no finding detail) to a file, so stdout stays free for the findings table. It works with any `--format`, and exits 255 if the path cannot be written.

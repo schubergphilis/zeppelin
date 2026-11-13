@@ -450,7 +450,7 @@ The `result-json` payload includes a top-level `scan_mode` field (`"full"`, `"di
 [CSV column assignment]          Assign csv_column_index to findings in CSV files
          |
          v
-[Cross-plugin deduplication]     Same (file, line, match, csv_column) → keep highest confidence
+[Cross-plugin deduplication]     Same (file, line, match, csv_column) → keep highest confidence (never hiding a RED finding)
          |
          v
 [Context-aware confidence]       Four passes: structured lowering → file-type adjustment →
@@ -726,6 +726,8 @@ Business header examples: `order_id`, `transaction_id`, `amount`, `price`, `time
 
 **CSV column-aware dedup** — a pipeline step (`_assign_csv_columns`) runs before cross-plugin dedup to assign a `csv_column_index` to each finding in CSV files. The cross-plugin dedup key is `(file_path, line_number, match, csv_column_index)`, grouping by the matched text rather than by category. This means different PII types on the same line (e.g., a BSN, an IBAN, and an email in a SQL INSERT) each survive as distinct findings — only exact duplicate matches from overlapping plugins are collapsed. Non-CSV files are unaffected (`csv_column_index` is `None`).
 
+Both dedup passes keep the highest-confidence finding of a group, with one exception: a finding never hides one of a higher natural TLP level. When a non-secret outranks a secret at the same place (another plugin's PII finding, or a forged cache entry), the best RED finding is kept beside it, so deduplication can never turn a RED result into an AMBER one.
+
 **Multi-column match priority** — when a value appears in multiple CSV columns, the highest-impact column is used for adjustment: PII > business > unclassified. This prevents incorrect lowering when a value appears in both a PII column and a business column.
 
 Confidence adjustment by column type:
@@ -856,11 +858,15 @@ The scanner checks `supports_cache` via `getattr(plugin, "supports_cache", True)
 
 ### Cache file
 
-The cache is stored in `.zeppelin-cache.json` at the repository root. It is a JSON file with a version field and a nested structure of `file_path -> plugin_name -> {file_hash, plugin_version, findings}`.
+The cache is stored in `.zeppelin-cache.json` at the repository root. It is a JSON file with a version field (currently 2) and a nested structure of `file_path -> plugin_name -> {file_hash, plugin_version, config_hash, findings}`. A file with another version is discarded and rebuilt.
 
 `.zeppelin-cache.json` is excluded from scanning by default (it is added to the default exclude list alongside `.git/` and `.venv/`).
 
-The cache file can be committed to git so that CI/CD pipelines benefit from a developer's local scan. Alternatively, use a pipeline artifact cache (GitHub Actions `actions/cache`, GitLab CI `cache:`) to restore it between runs without committing it. Both patterns are valid — see the User Manual for CI/CD workflow examples.
+**What a cached finding holds.** The raw `match` (finding ids, allow-list matching and TUI unmasking need it), the classification and location fields, and the description and metadata *as every report prints them* (`zeppelin.redaction`): undeclared metadata keys become `[redacted-key-N]` placeholders and the raw match is masked in the description. `context` is not stored. Replay is therefore indistinguishable in every output from a fresh scan, but the file still holds every finding's raw match, so it is written with mode `0600`.
+
+**File safety.** The file lives in the scanned tree, so its path may be a planted symlink. It is read and written only relative to a descriptor of the scan root opened with `O_NOFOLLOW`; a cache path that is not a regular file is neither read nor written. A write goes to a new `0600` temporary file in the same directory (`O_CREAT | O_EXCL | O_NOFOLLOW`), which is renamed over the cache path, so a link at that path is replaced, never written through, also if it appears mid-scan. Platforms without `dir_fd` support fall back to the same checks on paths.
+
+**Trust.** The cache is untrusted input: anyone who can commit can write it. Loading rejects (and rescans the file of) any entry the scanner could not have written: a missing or extra field, a value of the wrong type, an unknown category or severity, a confidence outside 0–1 or not finite, a line number below 1, a finding whose `file_path` or `plugin` differs from the entry's key, or a description or metadata that is not a fixed point of the report projection. What validation cannot catch is a well-formed entry that claims a file has no findings (or fewer): proving that wrong means rescanning, which is what the cache avoids. Detectors with `supports_cache = False` are unaffected, and deduplication keeps their RED findings even against a higher-confidence cached finding at the same place. Committing the cache is therefore not recommended, and full CI/CD scans run with `--no-cache` (the composite action adds it).
 
 ### Plugin versioning and cache correctness
 
