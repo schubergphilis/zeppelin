@@ -487,7 +487,12 @@ def scan(
         if targets is None:
             # Byte-identical to the pre-multi-path call, down to the argument
             # list: the single-argument invocation never touches `targets`.
-            result = scanner.scan(scan_root, project_root=config_root, changed_files=diff_files)
+            result = scanner.scan(
+                scan_root,
+                project_root=config_root,
+                changed_files=diff_files,
+                history_base=changed_since,
+            )
         else:
             # Explicit-target mode is mutually exclusive with diff mode (the
             # arity check above rejects `--changed-since` with two paths), so

@@ -132,6 +132,7 @@ class Scanner:
         progress_callback: Callable[[str], None] | None = None,
         changed_files: list[Path] | None = None,
         targets: list[Path] | None = None,
+        history_base: str | None = None,
     ) -> ScanResult:
         """Run the full scanning pipeline against a repository root or single file.
 
@@ -146,6 +147,8 @@ class Scanner:
                 apply, so an excluded or non-regular path is dropped. An empty
                 or fully-dropped set scans nothing → GREEN. The scan root stays
                 the repo ``root`` (distinct from single-file mode).
+            history_base: The base ref of a diff scan. With ``scan_history``
+                the history scan then covers ``<history_base>..HEAD`` only.
             targets: When provided, file discovery is bypassed and the scan is
                 constrained to the file set these user-named targets expand to
                 (explicit-target mode, multi-path ``zeppelin scan``). Elements
@@ -255,13 +258,16 @@ class Scanner:
             with _phase("discovery"):
                 files = self._discover_files(root)
 
-        # History is scanned only when the scan walked the root itself: a diff,
-        # single-file or explicit-target scan covers a chosen file set.
+        # History is scanned when the scan walked the root itself, or for a
+        # diff scan over its own commits; a single-file or explicit-target scan
+        # covers a chosen file set.
+        diff_history = changed_files is not None and history_base is not None
         context = ScanContext(
             root=root,
             files=files,
-            scan_history=self._config.scan_history and not explicit_file_set,
+            scan_history=self._config.scan_history and (not explicit_file_set or diff_history),
             exclude_patterns=self._build_exclude_patterns(),
+            history_range=f"{history_base}..HEAD" if diff_history else None,
         )
 
         _progress("Loading plugins...")

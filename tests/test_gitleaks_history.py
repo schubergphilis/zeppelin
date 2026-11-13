@@ -213,7 +213,7 @@ def _secret(path: str, value: str, *, commit: str | None = None, rule: str = "gi
 def _fake_runs(working: list[Finding], history_findings: list[Finding]):
     """Stand-in for ``_run_gitleaks``: fixed reports for the two runs."""
 
-    def run(self, binary, root, *, history):
+    def run(self, binary, root, *, history, args=None):
         return list(history_findings if history else working)
 
     return run
@@ -327,9 +327,19 @@ class TestScannerSetsHistoryForFullWalksOnly:
         assert "vendor/**" in context.exclude_patterns
         assert ".git/**" in context.exclude_patterns
 
-    def test_diff_scan_does_not_scan_history(self, tmp_path):
+    def test_diff_scan_without_a_base_does_not_scan_history(self, tmp_path):
         context = self._contexts(tmp_path, changed_files=[Path("a.py")])[0]
         assert context.scan_history is False
+
+    def test_diff_scan_scans_the_history_of_its_range(self, tmp_path):
+        context = self._contexts(
+            tmp_path, changed_files=[Path("a.py")], history_base="origin/main"
+        )[0]
+        assert context.scan_history is True
+        assert context.history_range == "origin/main..HEAD"
+
+    def test_full_walk_has_no_history_range(self, tmp_path):
+        assert self._contexts(tmp_path)[0].history_range is None
 
     def test_explicit_targets_do_not_scan_history(self, tmp_path):
         context = self._contexts(tmp_path, targets=[tmp_path / "a.py"])[0]
@@ -725,6 +735,125 @@ class TestHealthyRepositoriesScanNormally:
             monkeypatch.setenv("ZEPPELIN_GITLEAKS_EXTRA_ARGS", f"--config '{rules}'")
         found = sorted(f"{f.file_path}@history" if f.commit else f.file_path for f in _scan(root))
         assert found == sorted(expected)
+
+
+def _diff_scan(root: Path, base: str, *, extra_args: list[str] | None = None) -> list[Finding]:
+    """A diff scan of *root* since *base* through the scanner, gitleaks only."""
+    config = ZeppelinConfig(plugins_enabled=["gitleaks"], scan_history=True)
+    if extra_args is not None:
+        config.plugin_configs["gitleaks"] = {"extra_args": extra_args}
+    from zeppelin import gitutil
+
+    changed = gitutil.changed_files(root, base)
+    result = Scanner(config, cache_mode="off").scan(root, changed_files=changed, history_base=base)
+    return result.findings + result.suppressed
+
+
+@needs_gitleaks
+class TestDiffScanHistory:
+    """SPEC plugins-gitleaks/history-in-diff-scans: a diff scan with
+    scan_history scans the history of its own commits, base..HEAD."""
+
+    def _pr(self, tmp_path) -> tuple[Path, str]:
+        repo = _repo(tmp_path / "repo")
+        _write(repo, "base.env", _env("in-base"))
+        _write(repo, "app.py", "print(1)\n")
+        _commit(repo, "base")
+        _git(repo, "rm", "-q", "base.env")
+        base = _commit(repo, "base cleanup")
+        _write(repo, "app.py", f"print(1)\nTOKEN = '{_token('in-pr')}'\n")
+        _commit(repo, "add a secret")
+        _write(repo, "app.py", "print(2)\n")
+        _write(repo, "gone.env", _env("added-and-removed"))
+        _commit(repo, "remove it, add another")
+        _git(repo, "rm", "-q", "gone.env")
+        _commit(repo, "remove the other")
+        return repo, base
+
+    def test_secrets_added_and_removed_within_the_range_are_reported(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        repo, base = self._pr(tmp_path)
+        found = sorted(
+            (f.file_path, f.match, f.commit is not None) for f in _diff_scan(repo, base)
+        )
+        assert found == [
+            ("app.py", _token("in-pr"), True),
+            ("gone.env", _token("added-and-removed"), True),
+        ]
+
+    def test_user_log_opts_cannot_widen_the_range(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        repo, base = self._pr(tmp_path)
+        found = {f.match for f in _diff_scan(repo, base, extra_args=["--log-opts=--all"])}
+        assert _token("in-base") not in found
+        assert _token("in-pr") in found
+
+    def test_full_scan_still_covers_all_history(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        repo, _ = self._pr(tmp_path)
+        assert _token("in-base") in {f.match for f in _scan(repo)}
+
+
+@needs_gitleaks
+def test_shallow_clone_warns_that_history_is_incomplete(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    origin = _history_secret_repo(tmp_path / "origin")
+    _write(origin, "app.py", "print('ok')\n")
+    _commit(origin, "app")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{origin}", str(clone))
+    with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
+        assert _scan(clone) == []
+    warnings = [r.getMessage() for r in caplog.records if "shallow clone" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "fetch-depth: 0" in warnings[0]
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
+        _scan(origin)
+    assert "shallow clone" not in caplog.text
+
+
+@needs_gitleaks
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
+def test_cli_diff_scan_reports_history_of_the_range(tmp_path):
+    """End to end: `zeppelin scan --changed-since <base>` with scan_history
+    reports a secret added and removed within the range, marked [history]."""
+    import zeppelin
+
+    repo = _repo(tmp_path / "repo")
+    _write(repo, "app.py", "print(1)\n")
+    (repo / ".zeppelin.toml").write_text(
+        'scan_history = true\n[plugins]\nenabled = ["gitleaks"]\n'
+    )
+    base = _commit(repo, "base")
+    _write(repo, "app.py", f"print(1)\nTOKEN = '{_token('cli-pr')}'\n")
+    _commit(repo, "add")
+    _write(repo, "app.py", "print(2)\n")
+    _commit(repo, "remove")
+
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+    src_dir = str(Path(zeppelin.__file__).resolve().parent.parent)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src_dir, env.get("PYTHONPATH")) if p)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from zeppelin.cli import _cli_entry; _cli_entry()",
+            "scan",
+            str(repo),
+            "--changed-since",
+            base,
+            "--non-interactive",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 2, proc.stderr + proc.stdout
+    assert "github-pat [history] app.py:2" in proc.stdout
 
 
 class TestHistoryFindingNotJudgedByTodaysFile:

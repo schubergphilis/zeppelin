@@ -245,6 +245,8 @@ class ScanContext:
     scan_history: bool = False  # Also scan git history (set by the scanner for full walks only)
     # The exclude globs behind ``files``, for paths that are not on disk (git history).
     exclude_patterns: list[str] = field(default_factory=list)
+    # Git revision range the history scan covers (a diff scan's commits); None means all.
+    history_range: str | None = None
 
 
 @dataclass(slots=True)

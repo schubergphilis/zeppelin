@@ -913,3 +913,24 @@ A history finding's line number is that of a past commit. An inline allow commen
 - GIVEN `.env` line 1 is `DB_PASSWORD=...` today and a history finding reports `.env:1`
 - WHEN context adjustment runs
 - THEN the history finding's confidence is unchanged
+
+### Requirement: history-in-diff-scans
+
+When `context.history_range` is set, the history run and the walk check SHALL cover only that range, passed as the last `--log-opts` so a `--log-opts` in `extra_args` cannot widen it. Its findings are filtered, de-duplicated and marked `[history]` as in a full scan, and are not limited to the diff's changed files.
+
+#### Scenario: secret added and removed within a pull request
+
+- GIVEN commits after `base` that add a token to `app.py` and remove it, and add and delete `gone.env` holding another
+- WHEN `zeppelin scan --changed-since base` runs with `scan_history = true`
+- THEN both tokens are reported, marked `[history]`, and a token committed before `base` is not
+
+### Requirement: history-shallow-clone-warning
+
+When the repository is a shallow clone (`git rev-parse --is-shallow-repository`), the history scan SHALL still run and SHALL log one warning that it covers only the commits the clone holds, recommending a full fetch (`fetch-depth: 0`). The scan SHALL NOT fail for it.
+
+#### Scenario: depth-1 clone
+
+- GIVEN a `--depth 1` clone of a repository whose older commit held a token
+- WHEN scan() is called with scan_history True
+- THEN no history finding is returned and exactly one warning names the shallow clone and `fetch-depth: 0`
+

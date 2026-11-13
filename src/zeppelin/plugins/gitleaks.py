@@ -856,11 +856,14 @@ class GitleaksPlugin:
             return findings
         return findings + self._history_findings(binary, context, findings)
 
-    def _run_gitleaks(self, binary: str, root: Path, *, history: bool) -> list[Finding]:
+    def _run_gitleaks(
+        self, binary: str, root: Path, *, history: bool, args: list[str] | None = None
+    ) -> list[Finding]:
         """Run one ``gitleaks detect`` and return its parsed report.
 
         ``history=False`` scans the files on disk (``--no-git``); ``True``
-        scans the commits of the git repository *root* lies in.
+        scans the commits of the git repository *root* lies in. *args*
+        replaces the effective ``extra_args``.
 
         No suppression from the scanned repository applies: ``gitleaks:allow``
         is ignored, the working directory's ``.gitleaksignore`` is not read,
@@ -912,7 +915,7 @@ class GitleaksPlugin:
                 cmd.extend(["--config", str(rules)])
             if not history:
                 cmd.append("--no-git")
-            cmd.extend(self._run_args)
+            cmd.extend(self._run_args if args is None else args)
 
             try:
                 result = subprocess.run(
@@ -973,7 +976,7 @@ class GitleaksPlugin:
                         finding.metadata["fingerprint"] = real + fingerprint[len(linked) :]
             return findings
 
-    def _verify_history_walk(self, root: Path) -> None:
+    def _verify_history_walk(self, root: Path, args: list[str]) -> None:
         """Run gitleaks' own git history walk and require it to succeed.
 
         gitleaks turns a git failure during its walk (a missing or corrupt
@@ -983,7 +986,7 @@ class GitleaksPlugin:
         run and catches exactly those failures.
         """
         git = _git_command(root)
-        cmd = [git, "-C", str(root), "log", "-p", "-U0", *_history_log_opts(self._run_args)]
+        cmd = [git, "-C", str(root), "log", "-p", "-U0", *_history_log_opts(args)]
         env = _gitleaks_env(self._git_dir(root))
         try:
             proc = subprocess.run(
@@ -1037,6 +1040,13 @@ class GitleaksPlugin:
         if _run_git(root, "rev-list", "--all", "--count").strip() == "0":
             logger.info("The git repository has no commits yet: no history to scan")
             return None
+        if _run_git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+            logger.warning(
+                "%s is a shallow clone: the history scan covers only the commits it "
+                "holds. Fetch the full history (actions/checkout: fetch-depth: 0) to "
+                "scan all of it",
+                escape_undecodable(str(root)),
+            )
         return top
 
     def _history_findings(
@@ -1072,8 +1082,12 @@ class GitleaksPlugin:
         }
         kept: list[Finding] = []
         outside = excluded = duplicate = 0
-        self._verify_history_walk(context.root)
-        for finding in self._run_gitleaks(binary, context.root, history=True):
+        args = list(self._run_args)
+        if context.history_range:
+            # Placed last so it is the --log-opts gitleaks and the walk check use.
+            args.append(f"--log-opts={context.history_range}")
+        self._verify_history_walk(context.root, args)
+        for finding in self._run_gitleaks(binary, context.root, history=True, args=args):
             path = finding.file_path
             if prefix:
                 if not path.startswith(prefix):

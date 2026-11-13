@@ -441,7 +441,8 @@ class TestPluginVersion:
     # convention in CLAUDE.md. 0.2.2: a finding in a file whose name is not
     # valid UTF-8 is mapped back to that file instead of being filtered out.
     # 0.3.0: scan_history adds a history run to the working-tree run, and a
-    # report that cannot be read in full fails the scan. 0.4.0: gitleaks'
+    # report that cannot be read in full fails the scan. 0.3.1: a diff scan
+    # with scan_history scans the history of its range. 0.4.0: gitleaks'
     # own suppressions in the scanned repository no longer apply.
     def test_version_is_0_4_0(self):
         assert GitleaksPlugin().version == "0.4.0"
