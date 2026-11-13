@@ -312,6 +312,45 @@ def find_project_root(scan_target: Path) -> Path:
     return _walk_up_for_marker(resolved.parent, PROJECT_ROOT_MARKERS) or resolved.parent
 
 
+def resolve_clean_root(path: Path) -> Path:
+    """Resolve the project root that ``clean`` anchors to.
+
+    Inside a git working tree: the nearest ancestor of *path* holding a
+    ``.zeppelin.toml``, searching no higher than the git top level, else the
+    top level itself. Outside one: *path* itself, never walking upward.
+
+    ``.zeppelin.toml`` outranks the git top level because ``load_config`` reads
+    ``<root>/.zeppelin.toml`` and nothing else, so anchoring a
+    subdirectory-rooted project at the git root would load the wrong config and
+    put finding paths in a different frame from that subdirectory's allow
+    entries — deleting all of them as stale. The walk stops at the top level
+    because an unbounded one would let a ``~/.zeppelin.toml`` become the root
+    and rewrite the allow files of every repository below it.
+
+    Deliberately not ``find_project_root``: that returns a directory target
+    unchanged, and it counts ``.zeppelin-allow`` as a marker — a subdirectory
+    holding an allow file is the case this resolution exists to correct.
+    """
+    start = path.resolve()
+    if not gitutil.is_git_repo(start):
+        return start
+    toplevel = gitutil.git_toplevel(start)
+    if toplevel is None:
+        return start
+
+    top = Path(toplevel).resolve()
+    current = start
+    while current != top:
+        if (current / ".zeppelin.toml").is_file():
+            return current
+        if current.parent == current:
+            # start is not under top (an unusual worktree layout); the bounded
+            # walk ran out without reaching it.
+            return top
+        current = current.parent
+    return top
+
+
 def resolve_scan_root(paths: Sequence[Path]) -> Path:
     """Resolve the single directory that frames a multi-target scan.
 
