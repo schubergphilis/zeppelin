@@ -41,6 +41,11 @@ def _token(label: str) -> str:
     return "ghp_" + hashlib.sha256(label.encode()).hexdigest()[:36]
 
 
+def _env(label: str) -> str:
+    """A ``.env`` line assigning the synthetic token for *label*."""
+    return f"GITHUB_TOKEN={_token(label)}\n"
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -95,12 +100,12 @@ def _summary(findings: list[Finding]) -> list[tuple[str, str, bool]]:
 class TestHistoryWithRealGitleaks:
     def test_deleted_file_and_uncommitted_file_are_both_reported(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        _write(repo, "old/.env", f"GITHUB_TOKEN={_token('deleted')}\n")
+        _write(repo, "old/.env", _env("deleted"))
         _write(repo, "app.py", "print('ok')\n")
         added = _commit(repo, "init")
         _git(repo, "rm", "-q", "old/.env")
         _commit(repo, "remove env")
-        _write(repo, "new.env", f"GITHUB_TOKEN={_token('uncommitted')}\n")
+        _write(repo, "new.env", _env("uncommitted"))
 
         findings = _scan(repo)
 
@@ -115,26 +120,26 @@ class TestHistoryWithRealGitleaks:
 
     def test_without_history_the_deleted_file_is_not_reported(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        _write(repo, "old/.env", f"GITHUB_TOKEN={_token('deleted')}\n")
+        _write(repo, "old/.env", _env("deleted"))
         _commit(repo, "init")
         _git(repo, "rm", "-q", "old/.env")
         _commit(repo, "remove env")
-        _write(repo, "new.env", f"GITHUB_TOKEN={_token('uncommitted')}\n")
+        _write(repo, "new.env", _env("uncommitted"))
 
         assert _summary(_scan(repo, history=False)) == [("new.env", _token("uncommitted"), False)]
 
     def test_secret_in_tree_and_history_is_reported_once(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        _write(repo, "config/app.env", f"GITHUB_TOKEN={_token('kept')}\n")
+        _write(repo, "config/app.env", _env("kept"))
         _commit(repo, "init")
 
         assert _summary(_scan(repo)) == [("config/app.env", _token("kept"), False)]
 
     def test_rotated_secret_keeps_the_old_value_from_history(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        _write(repo, "app.env", f"GITHUB_TOKEN={_token('old')}\n")
+        _write(repo, "app.env", _env("old"))
         _commit(repo, "init")
-        _write(repo, "app.env", f"GITHUB_TOKEN={_token('new')}\n")
+        _write(repo, "app.env", _env("new"))
         _commit(repo, "rotate")
 
         assert _summary(_scan(repo)) == [
@@ -144,8 +149,8 @@ class TestHistoryWithRealGitleaks:
 
     def test_exclude_patterns_apply_to_history_by_pattern(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        _write(repo, "fixtures/old.env", f"GITHUB_TOKEN={_token('fixture')}\n")
-        _write(repo, "deploy/old.env", f"GITHUB_TOKEN={_token('deploy')}\n")
+        _write(repo, "fixtures/old.env", _env("fixture"))
+        _write(repo, "deploy/old.env", _env("deploy"))
         _commit(repo, "init")
         _git(repo, "rm", "-q", "-r", "fixtures", "deploy")
         _commit(repo, "remove")
@@ -156,8 +161,8 @@ class TestHistoryWithRealGitleaks:
 
     def test_subdirectory_root_rebases_history_paths(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        _write(repo, "service/gone.env", f"GITHUB_TOKEN={_token('inside')}\n")
-        _write(repo, "other/gone.env", f"GITHUB_TOKEN={_token('outside')}\n")
+        _write(repo, "service/gone.env", _env("inside"))
+        _write(repo, "other/gone.env", _env("outside"))
         _write(repo, "service/app.py", "print('ok')\n")
         _commit(repo, "init")
         _git(repo, "rm", "-q", "service/gone.env", "other/gone.env")
@@ -169,7 +174,7 @@ class TestHistoryWithRealGitleaks:
 
     def test_root_outside_git_scans_the_working_tree_and_warns(self, tmp_path, caplog):
         root = tmp_path / "export"
-        _write(root, "config.env", f"GITHUB_TOKEN={_token('export')}\n")
+        _write(root, "config.env", _env("export"))
         with (
             patch("zeppelin.plugins.gitleaks.git_toplevel", return_value=None),
             caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"),
@@ -341,7 +346,7 @@ def test_cli_reports_history_finding_with_history_flag(tmp_path):
     import zeppelin
 
     repo = _repo(tmp_path / "repo")
-    _write(repo, "old/.env", f"GITHUB_TOKEN={_token('deleted')}\n")
+    _write(repo, "old/.env", _env("deleted"))
     _write(repo, "app.py", "print('ok')\n")
     _commit(repo, "init")
     _git(repo, "rm", "-q", "old/.env")
