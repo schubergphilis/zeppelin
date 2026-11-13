@@ -1052,6 +1052,8 @@ final: plugins_enabled = ["regex_pii", "gitleaks"]  (repo replaces entirely)
 final: gitleaks config = {extra_rules: "repo.toml", severity: "high"}
 ```
 
+**Trusted-layer-only options.** The repository `.zeppelin.toml` is part of the content being scanned, so whoever can commit writes it. Plugin options that choose a program Zeppelin runs or its arguments are listed in `config.TRUSTED_LAYER_ONLY_OPTIONS` (today `[plugins.gitleaks] binary` and `extra_args`). `load_config` raises `ZeppelinConfigError` when the repository file sets one; the org layer may, and the plugin reads an override from `ZEPPELIN_<PLUGIN>_<OPTION>` at scan time. The TUI settings screen shows these options read-only and never saves them. In the same spirit the gitleaks plugin applies none of gitleaks' own suppressions from the repository (`gitleaks:allow`, `.gitleaksignore`, `.gitleaks.toml`): it passes `--ignore-gitleaks-allow`, an empty `--gitleaks-ignore-path` and the built-in rules via `--config`, runs the history scan from an empty `--source` with `GIT_DIR` pointing at the repository, and refuses a scan-root `.gitleaksignore` entry that could match a working-tree finding (gitleaks always reads that file). Zeppelin's allow-list is the only suppression mechanism.
+
 **Example** — additive merge for presidio_pii — shipped defaults include `"cloud"`, org adds `["customercodename"]`, repo adds `["mytool"]`, repo excludes `["cloud"]`:
 
 ```

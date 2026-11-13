@@ -78,6 +78,14 @@ The built-in `secrets_regex` plugin still runs when gitleaks is disabled and cov
 
 If gitleaks starts but does not finish cleanly, the scan exits 255 instead of reporting a result: an exit code other than 0 or 1, a timeout, or a report that is missing, unreadable, not valid JSON, or holds an entry Zeppelin cannot convert. The error names the exit code but never repeats gitleaks' own output, because at debug and trace log levels that output contains matched secrets. To see it, run the `gitleaks detect` command named in the error yourself, with the `extra_args` from your configuration.
 
+The scanned repository cannot choose which gitleaks runs or how:
+
+- `[plugins.gitleaks] binary` and `extra_args` may be set in the org configuration (`--org-config`) or with the environment variables `ZEPPELIN_GITLEAKS_BINARY` and `ZEPPELIN_GITLEAKS_EXTRA_ARGS` (split like a shell would; it replaces the configured `extra_args`). The environment wins over the org configuration. A repository's own `.zeppelin.toml` that sets either is a configuration error: it would let anyone who can commit decide what program runs on the machine that scans the repository.
+- `binary` is an absolute path or a command name. A command name is looked up in the absolute `PATH` entries only, never in the current directory or a relative `PATH` entry such as `node_modules/.bin`. A relative path such as `./tools/gitleaks` is refused.
+- Paths in `extra_args` are resolved against the directory Zeppelin runs in, usually the repository being scanned, so give absolute paths.
+- gitleaks' own suppressions in the repository are not applied: `gitleaks:allow` comments, `.gitleaksignore` and `.gitleaks.toml`. gitleaks runs with its built-in rules unless the org configuration or the environment supplies a configuration (`--config` in `extra_args`, or gitleaks' `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML`). To accept a finding, use Zeppelin's allow-list; see [Converting gitleaks suppressions](#converting-gitleaks-suppressions).
+- gitleaks always reads the `.gitleaksignore` at the scan root and cannot be told not to. If that file has an entry naming the scan root's absolute path (the only kind that can match a working-tree finding), the scan exits 255 with an error naming the file. Entries with commit fingerprints or relative paths, as a team's own gitleaks CI writes them, do not stop the scan and have no effect.
+
 ---
 
 ## 3. Running a scan
@@ -950,8 +958,8 @@ The flags apply to that one command only. In the TUI (`zeppelin interactive` / `
 # .zeppelin.toml
 [plugins.gitleaks]
 min_confidence = 0.5       # Floor for computed confidence (default: 0.1)
-binary = "/opt/gitleaks"   # Path to binary if not on PATH
-extra_args = ["--config", ".gitleaks.toml"]  # Pass extra arguments to gitleaks
+# binary and extra_args are org configuration (--org-config) or environment only;
+# see "Gitleaks for secret detection" in section 2.
 
 # Values to suppress (case-insensitive, quotes stripped).
 # When a finding's matched value — after stripping surrounding quotes and
@@ -1199,6 +1207,42 @@ Safety rails:
 
   A finding for `203.0.113.5` in `terraform/dev/main.tf` gets `allow_reason = "generic"` — not `"specific"` — because the wildcard appears first. If you want the specific reason to win, put the exact-match entry above the wildcard.
 
+### Converting gitleaks suppressions
+
+gitleaks' own suppressions in the scanned repository have no effect (see [Gitleaks for secret detection](#gitleaks-for-secret-detection)): a finding hidden by a `gitleaks:allow` comment, a `.gitleaksignore` entry or a `.gitleaks.toml` allow-list is reported. To keep accepting it, record it in Zeppelin:
+
+- **`gitleaks:allow` on a line in the working tree**: replace it with a Zeppelin comment naming the rule ID from the report. A comment covers one rule; gitleaks often reports two rules on the same line (for example `github-pat` and `generic-api-key`), so put the second on the line above:
+
+  ```python
+  # zeppelin: allow(generic-api-key, reason="synthetic token in test fixture")
+  TOKEN = "..."  # zeppelin: allow(github-pat, reason="synthetic token in test fixture")
+  ```
+
+- **A finding from git history, or a file without comments**: add a `.zeppelin-allow` entry. `rule_id` plus `path` accepts that rule in that file; add `match` to accept one value only.
+
+  ```toml
+  [[allow]]
+  rule_id = "github-pat"
+  path = "old/.env"
+  reason = "Revoked on 2026-11-02; history not rewritten"
+  ```
+
+- In `zeppelin interactive`, press `a` on the finding to write the entry for you.
+
+Remove the `.gitleaksignore` and `gitleaks:allow` comments once converted, unless the team's own gitleaks run still needs them. A `.gitleaks.toml` that should apply to every repository belongs in the org configuration (`extra_args = ["--config", "/absolute/path/gitleaks.toml"]`).
+
+### Way of working for teams
+
+An allow-list entry is a decision that a finding is acceptable, and anyone who can commit can make one. Zeppelin does not keep its own audit trail: git does. Make that trail worth something:
+
+- Nobody commits directly to the main branch. Every change goes through a pull request with peer review.
+- That review includes the Zeppelin allow-listings: new or changed `zeppelin: allow(...)` comments and every `.zeppelin-allow` change. Each acceptance is then seen by two people.
+- Give a reason on every entry. A `.zeppelin-allow` entry without one is skipped; an inline comment without one is accepted and shown as "inline allow (no reason given)", so ask for a reason in review.
+- Accepted findings stay visible: they are counted as "accepted" in the summary, listed with `zeppelin scan --show-allowed`, and shown in the TUI's allow-list screen.
+- Run `zeppelin clean` now and then to remove `.zeppelin-allow` entries that no longer match anything.
+
+Build this into the team's way of working, for example with branch protection that requires a review.
+
 ### Mechanism 3: `zeppelin baseline` command
 
 See [Section 9](#9-the-baseline-command) for full details.
@@ -1436,7 +1480,7 @@ Stale removal skipped — the org config set options for plugins this repository
   evaluate stale entries. Other removals were unaffected.
 ```
 
-**Fix**: set the same option in your own repository's `.zeppelin.toml`, or run `zeppelin clean` without `--org-config`, then run it again.
+**Fix**: set the same option in your own repository's `.zeppelin.toml`, or run `zeppelin clean` without `--org-config`, then run it again. `[plugins.gitleaks] binary` and `extra_args` cannot be set by a repository: run without `--org-config`, with `ZEPPELIN_GITLEAKS_BINARY` set if gitleaks is not on `PATH`.
 
 **No plugin ran at all** — `plugins_enabled` resolved to an empty set, or no plugin module loaded, so nothing was there to run:
 
@@ -1617,8 +1661,8 @@ low    = 0.4   # >= this: LOW (reported, no classification impact)
 # Plugin-specific configuration
 [plugins.gitleaks]
 confidence = 0.92
-binary = "/usr/local/bin/gitleaks"
-extra_args = ["--config", ".gitleaks.toml"]
+# binary = "/usr/local/bin/gitleaks"                      # org config only
+# extra_args = ["--config", "/etc/acme/gitleaks.toml"]    # org config only
 # suppress_placeholder_values = ["REDACTED", "CHANGEME", "PLACEHOLDER"]
 # (default list; replace entirely or set [] to disable)
 
@@ -1700,11 +1744,14 @@ The `[tui]` section participates in the standard layered merge: an org-level `.z
 
 ```
 Built-in defaults
-  └── .zeppelin.toml (project config, checked into the repo)
-        └── CLI flags (runtime overrides)
+  └── org .zeppelin.toml (--org-config, optional; see §12.2)
+        └── .zeppelin.toml (project config, checked into the repo)
+              └── CLI flags (runtime overrides)
 ```
 
 CLI flags always take precedence. `.zeppelin.toml` settings override built-in defaults.
+
+The project `.zeppelin.toml` is written by whoever can commit to the repository, so it may not set options that choose a program Zeppelin runs or its arguments: `[plugins.gitleaks] binary` and `extra_args`. Set those in the org configuration or with `ZEPPELIN_GITLEAKS_BINARY` / `ZEPPELIN_GITLEAKS_EXTRA_ARGS`; a project file that sets them is a configuration error naming the key and the file.
 
 ---
 
@@ -1948,7 +1995,7 @@ Built-in defaults → org .zeppelin.toml → repo .zeppelin.toml → CLI flags
 | `exclude_paths` | Additive — later layers append to earlier layers (org + repo both contribute) |
 | `plugins_enabled` | Later layer replaces entirely (not merged) |
 | Nested sections (`thresholds`, `context_adjustment`) | Field-level merge — unset fields retain previous layer's value |
-| `plugin_configs` | One-level merge per plugin — repo keys override org keys |
+| `plugin_configs` | One-level merge per plugin — repo keys override org keys. `[plugins.gitleaks] binary` and `extra_args` are org-only: a repository that sets them gets a configuration error |
 | `.zeppelin-allow` entries | Union — both org and repo entries apply |
 
 **Example**: org sets `[thresholds] high = 0.9`, repo sets `[thresholds] low = 0.3`:
@@ -2397,7 +2444,7 @@ Set a team goal to reduce the baseline size over time. Track the count in sprint
 If gitleaks is not installed and the plugin is in the active set (the default), **the scan aborts** with:
 
 ```
-Error: plugin 'gitleaks' failed: gitleaks binary not found in PATH; install gitleaks (https://github.com/gitleaks/gitleaks), or disable the gitleaks plugin to scan without secret detection (CLI: --disable-plugin gitleaks; TUI: Settings screen)
+Error: plugin 'gitleaks' failed: gitleaks binary 'gitleaks' not found (only absolute PATH entries are searched); install gitleaks (https://github.com/gitleaks/gitleaks), or disable the gitleaks plugin to scan without secret detection (CLI: --disable-plugin gitleaks; TUI: Settings screen)
 ```
 
 You have two options:
@@ -2531,6 +2578,8 @@ The screen has two panels: a navigation tree on the left and a settings panel on
 **Global settings** — confidence thresholds (high/medium/low), cache mode, scan history, default excludes, exclude paths, and context adjustment toggles (structured lowering, test context detection, file-type adjustment). Each setting shows a description explaining what it does.
 
 **Plugin settings** — select "Plugins" to see all registered plugins with enable/disable toggles. Select a specific plugin to see its configurable options, rendered dynamically from the plugin's own schema. Options include detector selection (checkbox lists), file size limits, confidence thresholds, and plugin-specific parameters. Selecting all detectors where the org configuration restricts them writes the current list of detector IDs to `.zeppelin.toml`, so a detector added by a later Zeppelin release is not included until the list is saved again.
+
+`[plugins.gitleaks] binary` and `extra_args` are shown with their current value, marked "(org config or environment only)", and cannot be edited here; a save never writes them.
 
 Default values are shown dimmed with a "(default)" label. When you save, only values that differ from the default are added to `.zeppelin.toml`, keeping the file minimal; values the file already sets are kept unless you change them.
 

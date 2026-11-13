@@ -217,6 +217,8 @@ match = "123456782"
 reason = "Anonymized test fixture — fails 11-proef checksum"
 ```
 
+Accepting a finding is a decision anyone who can commit can make, and git is its only audit trail. Review allow-listings in every pull request, like code; see [Way of working for teams](USERMANUAL.md#way-of-working-for-teams). gitleaks' own `gitleaks:allow`, `.gitleaksignore` and `.gitleaks.toml` do not suppress anything in Zeppelin; see [Converting gitleaks suppressions](USERMANUAL.md#converting-gitleaks-suppressions).
+
 ## Keep your allow file tidy
 
 `.zeppelin-allow` only grows over time — nothing removes an entry once it stops doing anything. Run `zeppelin clean` periodically to prune duplicate, subsumed, invalid, and stale entries:
@@ -262,7 +264,7 @@ brew install gitleaks   # macOS
 If gitleaks is not installed and you run `zeppelin scan .`, the scan **aborts** with:
 
 ```
-Error: plugin 'gitleaks' failed: gitleaks binary not found in PATH; install gitleaks (https://github.com/gitleaks/gitleaks), or disable the gitleaks plugin to scan without secret detection (CLI: --disable-plugin gitleaks; TUI: Settings screen)
+Error: plugin 'gitleaks' failed: gitleaks binary 'gitleaks' not found (only absolute PATH entries are searched); install gitleaks (https://github.com/gitleaks/gitleaks), or disable the gitleaks plugin to scan without secret detection (CLI: --disable-plugin gitleaks; TUI: Settings screen)
 ```
 
 To run without secret detection, pass `--disable-plugin gitleaks` (or set `gitleaks: false` in the GitHub Actions composite action). This makes the decision explicit and visible in scan logs.
