@@ -495,8 +495,8 @@ def test_settings_pre_read_matches_read_tool():
 
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "PreToolUse"])
-def test_settings_command_runs_from_a_subdirectory(hook, event):
-    """Run each command string the way Claude Code does, from below the project root."""
+def test_settings_command_runs_after_the_working_directory_changes(hook, event):
+    """Run each command string as Claude Code does after the session moved below the root."""
     hooks_dir = hook.project / ".claude/hooks"
     hooks_dir.mkdir(parents=True)
     for script in (PROMPT_GATE, PRE_READ):
