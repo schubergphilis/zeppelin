@@ -4,13 +4,15 @@ Spec: openspec/specs/shared-fileutil/spec.md
      openspec/specs/performance/spec.md
 """
 
+import os
 import stat
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from zeppelin.fileutil import line_index, line_number, read_text
+from zeppelin import fileutil
+from zeppelin.fileutil import is_regular_file, line_index, line_number, open_regular, read_text
 
 
 class TestUtf8TextReading:
@@ -122,6 +124,78 @@ class TestGracefulFailure:
         assert read_text(d) is None
 
 
+class TestNoFollowReading:
+    """Requirement: no-follow-reading"""
+
+    @pytest.fixture
+    def outside(self, tmp_path: Path) -> Path:
+        target = tmp_path / "outside" / "creds.txt"
+        target.parent.mkdir()
+        target.write_text("content outside the tree\n", encoding="utf-8")
+        return target
+
+    def test_symlink_to_file_outside_the_tree_is_not_read(self, tmp_path, outside):
+        """Scenario: symlink to a regular file is not read"""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "notes.txt").symlink_to(outside)
+        assert read_text(repo / "notes.txt") is None
+        assert open_regular(repo / "notes.txt") is None
+        assert not is_regular_file(repo / "notes.txt")
+
+    def test_symlink_to_file_inside_the_tree_is_not_read(self, tmp_path):
+        """Scenario: symlink to a regular file is not read (target in the same tree)"""
+        (tmp_path / "real.txt").write_text("hello", encoding="utf-8")
+        (tmp_path / "link.txt").symlink_to("real.txt")
+        assert read_text(tmp_path / "link.txt") is None
+        assert read_text(tmp_path / "real.txt") == "hello"
+
+    def test_dangling_and_looping_symlinks_return_none(self, tmp_path):
+        """Scenario: broken and looping symlinks do not raise"""
+        (tmp_path / "dangling").symlink_to(tmp_path / "missing")
+        (tmp_path / "loop_a").symlink_to("loop_b")
+        (tmp_path / "loop_b").symlink_to("loop_a")
+        for name in ("dangling", "loop_a"):
+            assert read_text(tmp_path / name) is None
+            assert open_regular(tmp_path / name) is None
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+    def test_fifo_is_not_opened_for_reading(self, tmp_path):
+        """A FIFO returns None at once instead of blocking the reader."""
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        assert read_text(fifo) is None
+        assert open_regular(fifo) is None
+
+    def test_file_replaced_by_symlink_after_the_type_check_is_not_read(
+        self, tmp_path, outside, monkeypatch
+    ):
+        """The open itself refuses a symlink, so a swap after lstat reads nothing."""
+        if not hasattr(os, "O_NOFOLLOW"):
+            pytest.skip("platform has no O_NOFOLLOW")
+        path = tmp_path / "app.txt"
+        path.write_text("hello", encoding="utf-8")
+        real_lstat = Path.lstat
+
+        def lstat_then_swap(self):
+            info = real_lstat(self)
+            if self == path:
+                path.unlink()
+                path.symlink_to(outside)
+            return info
+
+        monkeypatch.setattr(Path, "lstat", lstat_then_swap)
+        assert read_text(path) is None
+
+    def test_regular_file_opens(self, tmp_path):
+        f = tmp_path / "a.txt"
+        f.write_bytes(b"abc\n")
+        fh = open_regular(f)
+        assert fh is not None
+        with fh:
+            assert fh.read() == b"abc\n"
+
+
 # ---------------------------------------------------------------------------
 # Task 4.3 — Bounded binary read: spy on file-handle .read calls
 # Spec: bounded-binary-read
@@ -134,7 +208,7 @@ class TestBoundedBinaryRead:
     Assert that read_text bails on a binary file after reading at most the
     512-byte sniff window — the unbounded fh.read() must never be called.
 
-    Strategy: monkeypatch Path.open to return a spy wrapper so we can
+    Strategy: monkeypatch the file opener to return a spy wrapper so we can
     record which arguments .read() was called with.
     """
 
@@ -174,14 +248,14 @@ class TestBoundedBinaryRead:
 
         spy_handle_cls, read_calls = self._spy_open(raw_bytes)
 
-        real_open = Path.open
+        real_open = fileutil._open_no_follow
 
-        def patched_open(self_path, *args, **kwargs):
+        def patched_open(self_path):
             if self_path == f:
                 return spy_handle_cls()
-            return real_open(self_path, *args, **kwargs)
+            return real_open(self_path)
 
-        with patch.object(Path, "open", patched_open):
+        with patch.object(fileutil, "_open_no_follow", patched_open):
             result = read_text(f)
 
         assert result is None  # binary file correctly rejected
@@ -207,14 +281,14 @@ class TestBoundedBinaryRead:
 
         spy_handle_cls, read_calls = self._spy_open(text_bytes)
 
-        real_open = Path.open
+        real_open = fileutil._open_no_follow
 
-        def patched_open(self_path, *args, **kwargs):
+        def patched_open(self_path):
             if self_path == f:
                 return spy_handle_cls()
-            return real_open(self_path, *args, **kwargs)
+            return real_open(self_path)
 
-        with patch.object(Path, "open", patched_open):
+        with patch.object(fileutil, "_open_no_follow", patched_open):
             result = read_text(f)
 
         assert result is not None
@@ -272,23 +346,23 @@ class TestReadTextRegressions:
     def test_oversized_file_returns_none_without_opening(self, tmp_path):
         """Scenario: oversized file rejected by size guard — no handle opened.
 
-        We spy on Path.open to confirm it is never called for an oversized file.
+        We spy on the file opener to confirm it is never called for an oversized file.
         """
         f = tmp_path / "huge.bin"
         f.write_bytes(b"x" * 1_001)  # 1_001 bytes > max_size=1_000
 
         open_calls: list = []
-        real_open = Path.open
+        real_open = fileutil._open_no_follow
 
-        def patched_open(self_path, *args, **kwargs):
+        def patched_open(self_path):
             open_calls.append(self_path)
-            return real_open(self_path, *args, **kwargs)
+            return real_open(self_path)
 
-        with patch.object(Path, "open", patched_open):
+        with patch.object(fileutil, "_open_no_follow", patched_open):
             result = read_text(f, max_size=1_000)
 
         assert result is None
-        assert f not in open_calls, "Path.open must NOT be called for oversized files"
+        assert f not in open_calls, "the file must NOT be opened when it is oversized"
 
     def test_oserror_returns_none(self, tmp_path):
         """Scenario: unreadable file (OSError on stat) returns None."""

@@ -324,6 +324,64 @@ def _walk_up_for_marker(start: Path, markers: frozenset[str]) -> Path | None:
     return None
 
 
+# Placed deliberately by a project owner. The cache file is not one: Zeppelin
+# writes it itself, so a scan would change how the next one is judged.
+_PROJECT_BOUNDARY_MARKERS = DECLARATIVE_PROJECT_ROOT_MARKERS | {".git"}
+
+# Same bound as the kernel's symlink-hop limit; anything beyond is a loop.
+_MAX_LINK_HOPS = 40
+
+
+def symlink_on_named_path(path: Path) -> Path | None:
+    """The symlink that makes a named PATH unsafe to follow, or None.
+
+    A named path is not followed when the way to it passes through a symlink
+    that sits inside a project: a directory holding (or below one holding)
+    ``.git``, ``.zeppelin.toml`` or ``.zeppelin-allow``. Such a link is
+    repository content, as untrusted as one discovery would skip. A link
+    outside every project, such as ``~/checkout -> /data/repo``, is the
+    operator's own and is followed. A named file that is itself a symlink is
+    never followed, wherever the link sits.
+
+    The path is walked one component and one link hop at a time, so ``..``
+    and chains of links are judged where they actually lead. Returns the
+    offending link (as reached), or the last link of a chain that loops.
+    """
+    names_directory = path.is_dir()
+    if path.is_absolute():
+        current = Path(path.anchor)
+        pending = list(path.parts[1:])
+    else:
+        current = Path(os.getcwd())
+        pending = list(path.parts)
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        candidate = current / part
+        if not candidate.is_symlink():
+            current = candidate
+            continue
+        named_file_link = not pending and not names_directory
+        if named_file_link or _walk_up_for_marker(current, _PROJECT_BOUNDARY_MARKERS):
+            return candidate
+        hops += 1
+        if hops > _MAX_LINK_HOPS:
+            return candidate
+        target = Path(os.readlink(candidate))
+        if target.is_absolute():
+            current = Path(target.anchor)
+            target_parts = list(target.parts[1:])
+        else:
+            target_parts = list(target.parts)
+        pending = target_parts + pending
+    return None
+
+
 def find_project_root(scan_target: Path) -> Path:
     """Find the project root directory for a scan target.
 

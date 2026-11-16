@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from zeppelin.fileutil import open_regular
 from zeppelin.models import Category, Finding, Severity
 from zeppelin.redaction import public_description, public_metadata
 
@@ -376,9 +377,11 @@ def _write_named(path: Path, dir_fd: int | None, data: bytes) -> None:
 def compute_file_hash(root: Path, relative_path: Path) -> str | None:
     """Return the SHA-256 hex digest of a file, or None on read error."""
     try:
-        full = root / relative_path
+        f = open_regular(root / relative_path)
+        if f is None:
+            return None
         h = hashlib.sha256()
-        with open(full, "rb") as f:
+        with f:
             for chunk in iter(lambda: f.read(65536), b""):
                 h.update(chunk)
         return h.hexdigest()

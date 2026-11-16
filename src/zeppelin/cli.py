@@ -42,6 +42,7 @@ from zeppelin.config import (
     org_scan_scope_risk,
     resolve_clean_root,
     resolve_scan_root,
+    symlink_on_named_path,
 )
 from zeppelin.models import (
     Category,
@@ -61,6 +62,7 @@ from zeppelin.result_json import build_result_json, write_result_json
 from zeppelin.scanner import (
     FatalPluginError,
     Scanner,
+    SymlinkRefusedError,
     TargetOutsideRootError,
     build_exclude_patterns,
 )
@@ -158,13 +160,63 @@ def _normalise_scan_paths(paths: tuple[Path, ...]) -> list[Path]:
 
     The "no argument" default lands here rather than on the Click argument
     because ``nargs=-1`` cannot carry a ``default``.
+
+    A PATH that is a symlink to a file, or is reached through a symlink
+    inside a project, is left out with a warning (see :func:`_refused_path`);
+    when nothing is left the command exits 255.
     """
     normalised: list[Path] = []
     for path in paths or (Path("."),):
+        if _refused_path(path):
+            continue
         resolved = path.resolve()
         if resolved not in normalised:
             normalised.append(resolved)
+    if not normalised:
+        _exit_nothing_to_scan()
     return normalised
+
+
+def _refused_path(path: Path) -> bool:
+    """Warn and return True when a named PATH must not be followed."""
+    link = symlink_on_named_path(path)
+    if link is None:
+        return False
+    named = printable_path(path)
+    reason = (
+        "it is a symbolic link"
+        if path.is_symlink()
+        else f"the way to it goes through the symbolic link {printable_path(link)}"
+    )
+    click.echo(
+        f"Warning: not scanning {named}: {reason}, and symbolic links are not followed. "
+        "Name the path it points to instead.",
+        err=True,
+    )
+    return True
+
+
+def _exit_symlink_refused(e: SymlinkRefusedError) -> NoReturn:
+    """Exit 255 when the scanner refused the root or every target as a symlink.
+
+    Reached when a path became a symlink after the CLI's own check.
+    """
+    click.echo(f"Error: {e}", err=True)
+    raise SystemExit(255)
+
+
+def _exit_nothing_to_scan() -> NoReturn:
+    """Exit 255 when every PATH was refused as a symbolic link.
+
+    Not a UsageError: click exits 2 on usage errors and 2 means RED, while a
+    GREEN scan of nothing would be a false negative.
+    """
+    click.echo(
+        "Error: nothing to scan: every PATH is a symbolic link or is reached through one, "
+        "and symbolic links inside a project are not followed.",
+        err=True,
+    )
+    raise SystemExit(255)
 
 
 def _resolve_scan_mode(
@@ -371,6 +423,7 @@ def scan(
     directories are walked with exclude patterns applied. Two or more paths
     must belong to one Zeppelin project; the scan is framed on that project
     root but covers only the named targets. Defaults to the current directory.
+    A symbolic link is not followed unless it is a PATH that names a directory.
     """
     scan_paths = _normalise_scan_paths(paths)
 
@@ -510,6 +563,8 @@ def scan(
             result = scanner.scan(scan_root, project_root=scan_root, targets=targets)
     except FatalPluginError as e:
         _exit_fatal_plugin_error(e)
+    except SymlinkRefusedError as e:
+        _exit_symlink_refused(e)
     except TargetOutsideRootError as e:
         # resolve_scan_root returns an ancestor-or-self of every target, so
         # this only fires when a path is replaced by a symlink out of the tree
@@ -1187,6 +1242,8 @@ def baseline(
     the generated .zeppelin-allow entries before committing. For ongoing
     allow-listing prefer per-finding entries, or use 'zeppelin interactive'.
     """
+    if _refused_path(path):
+        _exit_nothing_to_scan()
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(name)s: %(message)s",
@@ -1201,6 +1258,8 @@ def baseline(
         result = Scanner(config, cache_mode="off", org_config_dir=org_config).scan(path)
     except FatalPluginError as e:
         _exit_fatal_plugin_error(e)
+    except SymlinkRefusedError as e:
+        _exit_symlink_refused(e)
 
     min_conf = min_confidence if min_confidence is not None else config.thresholds.low
     candidates = [f for f in result.findings if not f.allowed and f.confidence >= min_conf]
@@ -1338,6 +1397,8 @@ def clean(
         format="%(name)s: %(message)s",
     )
 
+    if _refused_path(path):
+        _exit_nothing_to_scan()
     root = resolve_clean_root(path)
     # Named before the scan, so the user sees which tree is at stake before any
     # write — PATH locates the repository, it does not bound the operation.
@@ -1408,6 +1469,8 @@ def clean(
         result = scanner.scan(root)
     except FatalPluginError as e:
         _exit_fatal_plugin_error(e)
+    except SymlinkRefusedError as e:
+        _exit_symlink_refused(e)
 
     org_entries, org_parse_error = (
         load_org_entries(org_config) if org_config is not None else ((), None)
@@ -1739,6 +1802,8 @@ def _launch_tui(
     disable_plugin: tuple[str, ...] = (),
 ) -> None:
     """Launch the Textual TUI app. Factored out so both commands share logic."""
+    if _refused_path(path):
+        _exit_nothing_to_scan()
     try:
         from zeppelin.tui.app import ZeppelinApp
     except ImportError:

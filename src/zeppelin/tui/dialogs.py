@@ -13,6 +13,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
+from zeppelin.fileutil import open_regular
 from zeppelin.models import AllowSource, Category, Finding
 from zeppelin.pathutil import escape_undecodable
 from zeppelin.redaction import public_description, public_metadata
@@ -42,12 +43,13 @@ def _read_source_context(
     if line_number is None:
         return []
 
-    full_path = scan_path / file_path
-    if not full_path.is_file():
+    fh = open_regular(scan_path / file_path)
+    if fh is None:
         return []
 
     try:
-        lines = full_path.read_text(errors="replace").splitlines()
+        with fh:
+            lines = fh.read().decode("utf-8", errors="replace").splitlines()
     except Exception:
         return []
 

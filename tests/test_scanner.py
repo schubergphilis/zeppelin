@@ -1559,13 +1559,14 @@ class TestSegmentAwareExclusion:
 def _reference_discover(scanner: Scanner, root: Path) -> list[Path]:
     """Old full-walk-then-filter discovery — the behavior new pruning must match.
 
-    Kept verbatim from the pre-pruning implementation so the equivalence test
-    has an independent oracle: rglob everything, sort, then drop excluded paths.
+    Kept from the pre-pruning implementation so the equivalence test has an
+    independent oracle: rglob everything, sort, then drop excluded paths. The
+    one change since: a symlink is skipped, whatever it points to.
     """
     patterns = scanner._build_exclude_patterns()
     files: list[Path] = []
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
         relative = path.relative_to(root)
         if scanner._is_excluded(str(relative), patterns):
@@ -1706,14 +1707,11 @@ class TestPrunedFileDiscovery:
         assert not any(str(f).startswith("link/") for f in result)
 
     def test_special_files_excluded_like_old_behavior(self, tmp_path):
-        """Non-regular entries (dangling symlinks, FIFOs) must be excluded.
+        """Non-regular entries (symlinks, FIFOs) must be excluded.
 
-        os.walk lists every non-directory entry, but the old rglob+is_file()
-        discovery kept only regular files. Including a FIFO would later hang the
-        scan when a plugin calls read_text() (open("rb") blocks on a FIFO), and
-        dangling symlinks break the byte-identical guarantee. A symlink to a
-        real file is a regular file once resolved and must be kept, matching old
-        behavior.
+        os.walk lists every non-directory entry. Including a FIFO would later
+        hang the scan when a plugin reads it, and a symlink, even one to a
+        regular file, may lead out of the tree, so neither is kept.
         """
         (tmp_path / "real.txt").write_text("code")
         os.symlink(tmp_path / "nonexistent", tmp_path / "dangling.txt")
@@ -1727,7 +1725,7 @@ class TestPrunedFileDiscovery:
         assert result == _reference_discover(scanner, tmp_path)
         paths = {str(f) for f in result}
         assert "real.txt" in paths
-        assert "link_to_real.txt" in paths  # symlink to a regular file is kept
+        assert "link_to_real.txt" not in paths  # symlink to a regular file is skipped
         assert "dangling.txt" not in paths  # dangling symlink excluded
         if hasattr(os, "mkfifo"):
             assert "pipe" not in paths  # FIFO excluded — would hang read_text otherwise
@@ -3171,11 +3169,7 @@ class TestChangedFilesMode:
         assert "does_not_exist.py" not in scanned_paths
 
     def test_dangling_symlink_path_is_dropped(self, tmp_path):
-        """A supplied path that is a dangling symlink is dropped (is_file() == False).
-
-        is_file() follows symlinks: a symlink to a regular file returns True and
-        is kept (same as full discovery). A dangling symlink returns False and is
-        dropped — this covers the "non-regular-file" case portably.
+        """A supplied path that is a dangling symlink is dropped.
 
         SPEC: pipeline-scanning/changed-file-set-mode — non-regular-file paths are dropped
         """
@@ -3192,7 +3186,7 @@ class TestChangedFilesMode:
         )
         scanned_paths = {f.file_path for f in result.findings}
         assert "dangling.py" not in scanned_paths, (
-            "dangling.py is a dangling symlink — is_file() is False, must be dropped"
+            "dangling.py is a dangling symlink and must be dropped"
         )
 
     def test_empty_supplied_set_returns_green(self, tmp_path):

@@ -27,11 +27,13 @@ command -v python3 >/dev/null 2>&1 \
 command -v zeppelin >/dev/null 2>&1 \
     || block "zeppelin is not on PATH — blocking read. Install zeppelin or check your pyenv/venv setup."
 
-# Parse file path from Claude Code's JSON hook input on stdin
+# Parse file path from Claude Code's JSON hook input on stdin. Resolved, because
+# zeppelin refuses to follow a symlink it is given and the read would then fail.
 FILE_PATH=$(python3 -c "
-import json, sys
+import json, os, sys
 data = json.load(sys.stdin)
-print(data.get('tool_input', {}).get('file_path', ''))
+path = data.get('tool_input', {}).get('file_path', '')
+print(os.path.realpath(path) if path else '')
 ")
 
 if [ -z "$FILE_PATH" ]; then

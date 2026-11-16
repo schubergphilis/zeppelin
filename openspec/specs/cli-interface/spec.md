@@ -2049,3 +2049,69 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - GIVEN a `connection-string-host` finding replayed from a cache whose metadata still holds a `source_url` (the matched URL, or `scheme://host:port`)
 - WHEN the finding is rendered with `--format json`
 - THEN the entry is printed as "[redacted-key-1]": "[redacted]" and nothing of its value occurs in the output
+
+### Requirement: symlink-path-arguments
+
+The scan command SHALL NOT scan a PATH argument that is a symlink to a file, or that is a symlink sitting inside a project, or whose path passes through such a link; a warning naming it SHALL be printed to stderr. A PATH reached only through symlinks outside every project is used exactly as if its real path had been given. When no PATH remains, the command SHALL exit with code 255 rather than scan nothing.
+
+#### Rule: why named files are not followed
+
+Path lists are often derived from the repository itself (for example `git diff --name-only` piped into the command), so a link named that way is as untrusted as one found by discovery. Exiting when nothing remains avoids a GREEN result for zero files. The exit code is 255, not a click usage error, because exit 2 means RED.
+
+#### Rule: symlinks inside a project
+
+A symlink sits inside a project when its directory holds, or lies below a directory that holds, `.git`, `.zeppelin.toml` or `.zeppelin-allow`: files a project owner places deliberately. `.zeppelin-cache.json` does not count, because Zeppelin writes it itself and a scan must not change how the next one is judged. Such a link is repository content, whether it points to a file or a directory. The path is followed component by component and link by link, so `..` and chains of links are judged where they lead. A symlink outside every project (for example `~/checkout` pointing at a repository, or a symlinked home directory) is the operator's own and is followed, also when it is the current directory of `zeppelin scan .`. A named file that is itself a symlink is refused wherever the link sits.
+
+#### Known tradeoff: trees without markers
+
+In a tree with no `.git` and no Zeppelin file at or above a link (an exported or unpacked copy), a link on the way to a named path is not recognised as repository content. Discovery and diff mode are not affected.
+
+#### Rule: other commands
+
+The `baseline`, `clean`, `interactive` and `ui` commands SHALL apply the same rules to their PATH argument, with the same warning and exit code 255, before scanning, cleaning or starting the terminal UI.
+
+#### Scenario: symlinked scan root directory
+
+- GIVEN a symlink outside any project that points to a repository directory
+- WHEN `zeppelin scan <link>` runs
+- THEN the repository is scanned as if its real path had been given
+
+#### Scenario: directory link committed to a repository
+
+- GIVEN a repository with `g2`, a committed symlink to `.git`
+- WHEN `zeppelin scan $(git diff --name-only main)` runs and the list is `g2`
+- THEN stderr warns that `g2` is not scanned
+- AND the command exits with code 255 without reading `.git`
+
+#### Scenario: only PATH is a symlink to a file
+
+- GIVEN `notes.txt`, a symlink to a file
+- WHEN `zeppelin scan notes.txt` runs
+- THEN stderr warns that `notes.txt` is not scanned because it is a symbolic link
+- AND the command exits with code 255 without scanning
+
+#### Scenario: named file behind a symlinked directory in a project
+
+- GIVEN a repository holding `.zeppelin.toml` and `linked`, a symlink to a directory outside the repository
+- WHEN `zeppelin scan linked/more.txt`, `zeppelin scan linked` or `zeppelin interactive linked/more.txt` runs
+- THEN stderr warns that the named path is not scanned
+- AND the command exits with code 255 without reading anything behind `linked`
+
+#### Scenario: a cache file does not create a project
+
+- GIVEN a plain directory holding `checkout`, a symlink to a repository, and `note.txt`
+- WHEN `zeppelin scan note.txt` writes `.zeppelin-cache.json` there and `zeppelin scan checkout/src/app.py` runs afterwards
+- THEN `src/app.py` is scanned as it was before the cache file existed
+
+#### Scenario: operator's link to a checkout
+
+- GIVEN `checkout`, a symlink outside any project that points to a repository
+- WHEN `zeppelin scan checkout/src/app.py` runs
+- THEN `src/app.py` is scanned
+
+#### Scenario: symlink among several PATHs
+
+- GIVEN `notes.txt`, a symlink to a file, and a regular file `plain.txt`
+- WHEN `zeppelin scan notes.txt plain.txt` runs
+- THEN stderr warns that `notes.txt` is not scanned
+- AND `plain.txt` is scanned and determines the exit code

@@ -452,6 +452,16 @@ def test_pre_read_amber_reason_with_quotes_is_valid_json(hook):
     assert path.name in specific["permissionDecisionReason"]
 
 
+@pytest.mark.parametrize(("marker", "code"), [("", 0), (RED_MARKER, 2)])
+def test_pre_read_symlink_scans_the_file_it_points_to(hook, marker, code):
+    real = hook.write("real.env", marker or "nothing to see here\n")
+    link = hook.project / "link.env"
+    link.symlink_to(real.name)
+    result = hook.read(link)
+    assert result.returncode == code
+    assert hook.scanned() == [real.resolve()]
+
+
 def test_pre_read_scan_failure_blocks(hook):
     path = hook.write("secret.env", CRASH_MARKER)
     result = hook.read(path)

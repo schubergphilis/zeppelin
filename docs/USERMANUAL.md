@@ -159,6 +159,28 @@ and `--format result-json` / `--summary-json-out` report `scan_mode: "partial"` 
 - A very large shell glob can exceed the shell's argument-length limit (`ARG_MAX`) before Zeppelin even starts. Name the directory instead of expanding a huge file list when this happens.
 - A path that begins with `-` is parsed as an option, by Click and by every POSIX CLI. Separate it with `--`: `zeppelin scan -- -weird-name.log`.
 
+### Symbolic links
+
+Zeppelin never follows a symbolic link it finds inside the scanned tree, whether it points to a file or a directory, inside or outside the repository. A link is not read and produces no findings; this holds for full scans, named directories and [diff scans](#31-diff-scan-mode). Links in the path you name on the command line follow the rules below. A link to a file elsewhere in the same repository loses nothing: that file is scanned under its own path. A link to a file outside the repository, or to an excluded file such as `.git/config`, is exactly what a repository author could use to make a CI scan read files on the runner, so it is skipped.
+
+Skipped links are listed with `--verbose`:
+
+```
+zeppelin.scanner: Skipping symbolic link: notes.txt
+```
+
+A PATH you name on the command line (for `scan`, `baseline`, `clean`, `interactive` and `ui`) is treated like this:
+
+- A PATH that is a link to a file is not scanned.
+- A link that sits inside a project (a directory that holds, or lies below one that holds, `.git`, `.zeppelin.toml` or `.zeppelin-allow`) is not followed, whether it points to a file or a directory and whether it is the PATH itself or a directory on the way to it. So with `linked` a link in your repository, `zeppelin scan linked` and `zeppelin scan linked/notes.txt` are both refused, and so is a committed link to `.git` that shows up in `git diff --name-only`.
+- A link outside every project is your own and is followed: `zeppelin scan ~/checkout-link` and `zeppelin scan ~/checkout-link/src/app.py` work, and so does `zeppelin scan .` in a directory you reached through such a link. `..` and chains of links are judged by where they actually lead.
+
+`.zeppelin-cache.json` does not mark a project for this rule, because Zeppelin writes it itself. In a tree with no `.git` and no Zeppelin file at or above a link (an exported or unpacked copy), a link on the way to a named path is not recognised as repository content; discovery and diff mode are not affected.
+
+A refused PATH gets a warning on stderr. If no PATH is left, the command exits **255** instead of reporting GREEN for nothing (exit 2 would read as RED). Name the file the link points to instead.
+
+A link's target path is not scanned in its place either: the file it points to is scanned only when discovery reaches it under its own path. One limit: a file swapped for a link while a scan runs is not read, but a directory swapped for a link while a scan runs is not detected.
+
 ### Useful flags
 
 | Flag | Description |
@@ -221,6 +243,7 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 - `--changed-since` forces the cache off. It cannot be combined with `--no-cache`, `--cache-readonly`, or `--refresh-cache` — doing so is a usage error (exit 2).
 - If the base ref cannot be resolved — because the path is not a git repository, the ref is unknown, git is unavailable, or the checkout is too shallow to contain the merge-base — the scan exits **255** with an actionable error message. It does **not** scan zero files and report a false GREEN. See [§4 Understanding the output — exit codes](#4-understanding-the-output) for why 255 is used.
 - Configured and default exclude patterns apply to the changed-file set: a changed file under an excluded path is not scanned.
+- A changed path that is a symbolic link, or lies behind a symlinked directory, is not scanned (see [Symbolic links](#symbolic-links)).
 
 **What diff mode cannot see.** A diff scan only examines the files that changed on the branch. Secrets or PII already present in unchanged files are invisible to the diff scan. The full/scheduled scan is the authoritative inventory. See [§12 CI/CD integration](#12-cicd-integration) for how PR diff scans and push scans complement each other.
 
@@ -1806,7 +1829,7 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
 
@@ -3116,6 +3139,8 @@ When Claude attempts to read a file:
 3. **RED (exit 2)**: read is blocked. Claude sees an error message and cannot access the file content. The user is told to run `zeppelin scan` or `zeppelin interactive` to review the findings
 4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read. The hook returns `permissionDecision: "ask"` inside `hookSpecificOutput`, the shape Claude Code reads for `PreToolUse`. In non-interactive mode (`claude -p`) nobody can answer the prompt, so the read is denied
 5. **Any other exit code** (the scan failed): read is blocked
+
+The two gates treat AMBER differently: an AMBER `@file` in a prompt is blocked, while an AMBER `Read` asks you, because a `UserPromptSubmit` hook has no "ask" decision, only allow or block. Both hooks scan the file a symlink points to, not the link.
 
 This is the strongest guardrail — it prevents file content from ever being sent to the Claude API.
 

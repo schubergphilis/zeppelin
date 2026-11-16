@@ -26,6 +26,7 @@ import re
 import tomllib
 from pathlib import Path
 
+from zeppelin.fileutil import open_regular
 from zeppelin.models import AllowSource, Finding
 from zeppelin.pathutil import escape_undecodable
 
@@ -404,11 +405,13 @@ def _check_inline_comment(finding: Finding, root: Path) -> str | None:
         return None
 
     file_path = root / finding.file_path
-    if not file_path.is_file():
+    fh = open_regular(file_path)
+    if fh is None:
         return None
 
     try:
-        lines = file_path.read_text(errors="replace").splitlines()
+        with fh:
+            lines = fh.read().decode("utf-8", errors="replace").splitlines()
         if finding.line_number < 1 or finding.line_number > len(lines):
             return None
 
