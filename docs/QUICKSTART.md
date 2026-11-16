@@ -120,6 +120,7 @@ Every Match value ends with `(len=N)` — the exact length of the underlying mat
 | **GREEN** | 0 | No findings — safe for AI tooling |
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data — human review required |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected — resolve before AI use |
+| —         | 255 | No classification produced — for example an invalid `.zeppelin.toml` (the error names the file and key) or a detector that could not run |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention.
 
@@ -145,7 +146,7 @@ jobs:
       - uses: schubergphilis/zeppelin/.github/actions/scan@main
 ```
 
-The action installs Zeppelin, gitleaks, and presidio automatically. It fails on any non-GREEN result (exit 1 for AMBER, exit 2 for RED) and on a scan aborted by a fatal plugin error (exit 255).
+The action installs Zeppelin, gitleaks, and presidio automatically. It fails on any non-GREEN result (exit 1 for AMBER, exit 2 for RED) and on a run that produced no classification (exit 255: an invalid configuration or a fatal plugin error).
 
 **Prerequisite:** In the Zeppelin repo, enable **Settings > Actions > General > Access > "Accessible from repositories in the organization"**.
 
@@ -177,6 +178,10 @@ chmod +x .claude/hooks/zeppelin-*.sh
 cp docs/examples/claude-code/settings.json .claude/settings.json
 ```
 
+   The example settings set `"onFailure": "block"`, so a hook that cannot start or times out blocks instead of letting content through. `onFailure` needs Claude Code v2.1.295 or later. Both hooks fail closed: without `python3` or `zeppelin` on the PATH they block.
+
+   **Start Claude Code in the repository root** (the directory that holds `.claude/settings.json`). Started from a subdirectory, Claude Code does not load these settings and neither hook runs, with no warning. To cover every start directory, install the hooks in your user settings instead (see the User Manual).
+
 3. Commit `.claude/` to share hooks with your team. See [USERMANUAL.md](USERMANUAL.md#17-claude-code-integration) for details and troubleshooting.
 
 ## Output formats
@@ -186,7 +191,7 @@ cp docs/examples/claude-code/settings.json .claude/settings.json
 zeppelin scan .
 
 # Plain text for CI/CD pipelines
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 
 # JSON for machine consumption
 zeppelin scan . --format json
@@ -195,7 +200,7 @@ zeppelin scan . --format json
 zeppelin scan . --format sarif > results.sarif
 
 # CI/CD: masked findings in the job log AND a summary file for a dashboard
-zeppelin scan . --non-interactive --summary-json-out zeppelin-result.json
+zeppelin scan . --non-interactive --no-cache --summary-json-out zeppelin-result.json
 ```
 
 `--summary-json-out` writes the repository-level summary (no finding detail) to a file, so stdout stays free for the findings table. It works with any `--format`, and exits 255 if the path cannot be written.
@@ -271,7 +276,7 @@ To run without secret detection, pass `--disable-plugin gitleaks` (or set `gitle
 
 ## Settings (interactive mode)
 
-Select **[3] Settings** from the main menu to configure Zeppelin without hand-editing `.zeppelin.toml`. You can adjust confidence thresholds, enable or disable plugins, and change plugin-specific options. Changes are saved to `.zeppelin.toml` in the project root when you press `s`. With `--org-config`, only the repository's own values are saved there; org values are not copied into it. `--enable-plugin` / `--disable-plugin` given to `zeppelin interactive` apply to that session only and are never saved; the screen marks the plugins they switch.
+Select **[3] Settings** from the main menu to configure Zeppelin without hand-editing `.zeppelin.toml`. You can adjust confidence thresholds, enable or disable plugins, and change plugin-specific options. Changes are saved to `.zeppelin.toml` in the project root when you press `s`. To reset a value to its default, clear its input and press Enter. With `--org-config`, only the repository's own values are saved there; org values are not copied into it. `--enable-plugin` / `--disable-plugin` given to `zeppelin interactive` apply to that session only and are never saved; the screen marks the plugins they switch.
 
 ## Verbose output
 

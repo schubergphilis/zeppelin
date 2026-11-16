@@ -754,8 +754,8 @@ class TestPlantedGit:
 
 class TestSettingsScreen:
     def test_save_never_writes_a_trusted_only_option(self):
+        from zeppelin.config import _config_to_toml_dict
         from zeppelin.plugins.base import registry
-        from zeppelin.tui.settings import _config_to_toml_dict
 
         config = ZeppelinConfig()
         config.plugin_configs = {

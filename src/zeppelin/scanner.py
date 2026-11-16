@@ -649,14 +649,46 @@ class Scanner:
     def _deduplicate(self, findings: list[Finding]) -> list[Finding]:
         """Remove duplicate findings (same id from overlapping plugins).
 
-        When duplicates exist, keep the one with the highest confidence.
+        Exactly one finding survives per id: the highest-confidence one, except
+        that a finding of a higher natural TLP level wins regardless of
+        confidence. A shared id means a shared rule_id, which real plugins only
+        ever report under one category, so the exception only matters for a
+        forged cache entry; keeping one finding keeps ids unique in output.
         """
-        seen: dict[str, Finding] = {}
+        best: dict[str, Finding] = {}
         for finding in findings:
-            existing = seen.get(finding.id)
-            if existing is None or finding.confidence > existing.confidence:
-                seen[finding.id] = finding
-        return list(seen.values())
+            existing = best.get(finding.id)
+            if existing is None or self._outranks(finding, existing):
+                best[finding.id] = finding
+        return list(best.values())
+
+    def _outranks(self, finding: Finding, other: Finding) -> bool:
+        level = self._natural_tlp(finding) == TLPLevel.RED
+        other_level = self._natural_tlp(other) == TLPLevel.RED
+        if level != other_level:
+            return level
+        return finding.confidence > other.confidence
+
+    def _keep_best(self, group: list[Finding]) -> list[Finding]:
+        """Return the findings to keep from a group of duplicates.
+
+        The highest-confidence finding is kept, but it never hides a finding
+        with a higher natural TLP level: that finding (the best of its level)
+        is kept as well. Otherwise a non-secret reported at the same place with
+        a higher confidence, by another plugin or from a forged cache entry,
+        would turn a RED finding into an AMBER one.
+        """
+        if len(group) == 1:
+            return group
+        kept: list[Finding] = []
+        for level in (TLPLevel.RED, TLPLevel.AMBER):
+            members = [f for f in group if self._natural_tlp(f) == level]
+            if not members:
+                continue
+            best = max(members, key=lambda f: f.confidence)
+            if all(best.confidence > k.confidence for k in kept):
+                kept.append(best)
+        return kept
 
     def _assign_csv_columns(self, findings: list[Finding], root: Path) -> None:
         """Assign csv_column_index to findings in CSV files.
@@ -705,8 +737,8 @@ class Scanner:
         """Second dedup pass: same match value at the same location from different plugins.
 
         Groups findings by (file_path, line_number, match, csv_column_index)
-        and keeps only the highest-confidence finding per group. This deduplicates
-        true overlaps (e.g., same email found by regex_pii and gitleaks) while
+        and keeps the highest-confidence finding per group (see ``_keep_best``).
+        This deduplicates true overlaps (e.g., same email found by regex_pii and gitleaks) while
         preserving distinct findings on the same line (e.g., BSN + IBAN + email
         in a SQL INSERT statement).
 
@@ -729,8 +761,7 @@ class Scanner:
 
         result = list(ungrouped)
         for group in groups.values():
-            best = max(group, key=lambda f: f.confidence)
-            result.append(best)
+            result.extend(self._keep_best(group))
         return result
 
     def _adjust_confidence(self, findings: list[Finding], root: Path) -> list[Finding]:

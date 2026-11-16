@@ -4,6 +4,7 @@ Bound to: openspec/specs/cli-interface/spec.md
 """
 
 import json
+import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -144,6 +145,135 @@ class TestExitCodes:
             fatal_result = runner.invoke(main, ["scan", str(tmp_path)])
         assert fatal_result.exit_code == 255
         assert fatal_result.exit_code != amber_result.exit_code
+
+
+class TestConfigErrorExitCode:
+    """SPEC cli-interface/scan-exit-codes: configuration error exits 255.
+
+    Exit 1 would read as AMBER to a CI gate that tolerates AMBER, although
+    nothing was scanned. The scanner is mocked to GREEN, so a configuration
+    that wrongly loaded would exit 0.
+    """
+
+    _BAD_CONFIGS = pytest.mark.parametrize(
+        "toml",
+        [
+            '[tui]\nhide_low_trust = "yes"\n',
+            'exclude_paths = "vendor/**"\n',
+            '[plugins.infrastructure]\nflag_common_defaults = "false"\n',
+            "this is not toml\n",
+            b'exclude_paths = ["caf\xe9"]\n',
+            None,
+            "[thresholds]\nhigh = " + "9" * 401 + "\n",
+        ],
+        ids=[
+            "tui-type",
+            "top-level-type",
+            "plugin-option",
+            "invalid-toml",
+            "not-utf8",
+            "directory",
+            "int-too-large",
+        ],
+    )
+
+    @staticmethod
+    def _write(path, toml):
+        """None makes the config path a directory; bytes are written undecoded."""
+        if toml is None:
+            path.mkdir()
+        elif isinstance(toml, bytes):
+            path.write_bytes(toml)
+        else:
+            path.write_text(toml)
+
+    @staticmethod
+    def _invoke(runner, tmp_path, command: str, layer: str, toml: str):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        args = [command, str(repo)]
+        if layer == "repo":
+            TestConfigErrorExitCode._write(repo / ".zeppelin.toml", toml)
+        else:
+            org = tmp_path / "org"
+            org.mkdir()
+            TestConfigErrorExitCode._write(org / ".zeppelin.toml", toml)
+            args += ["--org-config", str(org)]
+        if command == "baseline":
+            args += ["--reason", "Initial baseline"]
+
+        fake_app_module = MagicMock()
+        with (
+            patch("zeppelin.cli.Scanner", _mock_scanner(_result(TLPLevel.GREEN))),
+            patch.dict(
+                "sys.modules",
+                {
+                    "zeppelin.tui": MagicMock(app=fake_app_module),
+                    "zeppelin.tui.app": fake_app_module,
+                },
+            ),
+        ):
+            result = runner.invoke(main, args)
+        return result, fake_app_module
+
+    @_BAD_CONFIGS
+    @pytest.mark.parametrize("layer", ["repo", "org"])
+    @pytest.mark.parametrize("command", ["scan", "baseline", "clean", "interactive", "ui"])
+    def test_config_error_exits_255(self, runner, tmp_path, command, layer, toml):
+        result, fake_app_module = self._invoke(runner, tmp_path, command, layer, toml)
+
+        assert result.exit_code == 255, result.output
+        assert "Configuration error:" in result.output
+        assert ".zeppelin.toml" in result.output
+        assert "Traceback" not in result.output
+        fake_app_module.ZeppelinApp.assert_not_called()
+
+    @pytest.mark.parametrize("layer", ["repo", "org"])
+    def test_unreadable_config_exits_255(self, runner, tmp_path, layer):
+        config_dir = tmp_path / ("repo" if layer == "repo" else "org")
+        config_dir.mkdir()
+        path = config_dir / ".zeppelin.toml"
+        path.write_text("scan_history = true\n")
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("running with privileges that ignore file modes")
+            args = ["scan", str(tmp_path / "repo")]
+            if layer == "org":
+                (tmp_path / "repo").mkdir()
+                args += ["--org-config", str(config_dir)]
+            with patch("zeppelin.cli.Scanner", _mock_scanner(_result(TLPLevel.GREEN))):
+                result = runner.invoke(main, args)
+        finally:
+            path.chmod(0o644)
+        assert result.exit_code == 255, result.output
+        assert str(path) in result.output
+
+    def test_valid_config_is_not_an_error(self, runner, tmp_path):
+        result, _ = self._invoke(runner, tmp_path, "scan", "org", "scan_history = false\n")
+        assert result.exit_code == 0, result.output
+
+    def test_string_exclude_paths_is_not_a_false_green(self, runner, tmp_path):
+        """Real scan: `exclude_paths = "vendor/**"` used to exclude every top-level file."""
+        (tmp_path / "settings.py").write_text("aws_key=AKIAQWERTY1234567890\n")
+        args = ["scan", str(tmp_path), "--non-interactive", "--no-cache"]
+        args += ["--format", "json"]
+        enabled = '[plugins]\nenabled = ["secrets_regex"]\n'
+        (tmp_path / ".zeppelin.toml").write_text(enabled)
+        assert runner.invoke(main, args).exit_code == 2
+
+        (tmp_path / ".zeppelin.toml").write_text('exclude_paths = "vendor/**"\n' + enabled)
+        result = runner.invoke(main, args)
+        assert result.exit_code == 255, result.output
+        assert "exclude_paths" in result.output
+
+    def test_string_plugin_list_is_not_a_false_green(self, runner, tmp_path):
+        """Real scan: `enabled = "secrets_regex"` used to enable no plugin at all."""
+        (tmp_path / "settings.py").write_text("aws_key=AKIAQWERTY1234567890\n")
+        (tmp_path / ".zeppelin.toml").write_text('[plugins]\nenabled = "secrets_regex"\n')
+        result = runner.invoke(main, ["scan", str(tmp_path), "--non-interactive", "--no-cache"])
+        assert result.exit_code == 255, result.output
+        assert "enabled" in result.output
 
 
 class TestJsonOutput:

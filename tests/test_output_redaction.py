@@ -1158,14 +1158,14 @@ class TestStaleCacheIsNotReplayed:
         assert self.STALE not in cache_path.read_text()
         assert "stalecachehost" not in cache_path.read_text()
 
-    def test_entries_of_the_same_version_with_positional_keys_are_withheld(self, repo):
-        """A cache written earlier on this branch, by the *current* versions.
+    def test_entries_of_the_same_version_with_positional_keys_are_rescanned(self, repo):
+        """A cache entry of the *current* versions holding undeclared keys.
 
-        Those versions briefly stored a source on host findings (``source_url``
-        with a port, ``source_connection_string``, ``registry_key``). The
-        versions were never released, so they were not bumped again and such
-        an entry *is* replayed — and the keys, no longer declared, are
-        withheld at the boundary.
+        Earlier unreleased versions briefly stored a source on host findings
+        (``source_url`` with a port, ``source_connection_string``,
+        ``registry_key``) without a version bump. The cache now stores only
+        what a report prints, so an entry holding such a key was not written
+        by the scanner: it is rejected and its file rescanned.
         """
         first = self._scan_with_cache(repo)
         cache_path = repo / ".zeppelin-cache.json"
@@ -1192,19 +1192,16 @@ class TestStaleCacheIsNotReplayed:
         for needle in (self.STALE[4:], "stalecachehost"):
             _assert_no_needle("stdout", second.stdout, [needle])
             _assert_no_needle("stderr", second.stderr, [needle])
-        payload = json.loads(second.stdout)
-        replayed = [
-            f
-            for f in payload["findings"] + payload["suppressed"]
-            if any(k.startswith("[redacted-key-") for k in f["metadata"])
-        ]
-        # The entries really were replayed (that is the point of the test)...
-        assert replayed
-        # ...and all that is left of the old keys is three placeholders.
-        for f in replayed:
-            withheld = {k: v for k, v in f["metadata"].items() if k.startswith("[redacted-key-")}
-            assert withheld == {f"[redacted-key-{n}]": "[redacted]" for n in (1, 2, 3)}
+
+        def by_id(run):
+            payload = json.loads(run.stdout)
+            return sorted(payload["findings"] + payload["suppressed"], key=lambda f: f["id"])
+
+        assert by_id(second) == by_id(first)
+        for f in by_id(second):
             assert not POSITIONAL_KEYS & set(f["metadata"])
+        assert self.STALE not in cache_path.read_text()
+        assert "stalecachehost" not in cache_path.read_text()
 
 
 # ---------------------------------------------------------------------------

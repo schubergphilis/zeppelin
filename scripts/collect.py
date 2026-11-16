@@ -246,7 +246,7 @@ def collect_repo(
 
     if _is_stale(latest.created_at, max_age_days):
         raise CollectionError(
-            f"latest artifact created {latest.created_at} is older than " f"{max_age_days} days"
+            f"latest artifact created {latest.created_at} is older than {max_age_days} days"
         )
 
     # Provenance: the workflow run that produced this artifact must reference

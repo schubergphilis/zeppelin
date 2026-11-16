@@ -408,17 +408,24 @@ When the user removes an inherited entry from an additive list, the save SHALL w
 
 ### Requirement: settings-save-refuses-unreadable-file
 
-If the existing repository `.zeppelin.toml` cannot be read or parsed at save time (including content that is not valid UTF-8), the save SHALL be refused with an error message and the file SHALL be left untouched.
+If the existing repository `.zeppelin.toml` cannot be read or parsed at save time (including content that is not valid UTF-8 or is nested deeper than the parser allows), the save SHALL be refused with the same configuration error the loader reports and the file SHALL be left untouched.
 
 #### Scenario: unparseable repository file is not overwritten
 
-- **GIVEN** the repository `.zeppelin.toml` became unparseable (invalid TOML or invalid UTF-8) while the settings screen was open
+- **GIVEN** the repository `.zeppelin.toml` became unparseable (invalid TOML, invalid UTF-8, or arrays nested 5000 deep) while the settings screen was open
 - **WHEN** the user saves
 - **THEN** an error is shown, the file content is unchanged, and the screen keeps its unsaved changes
 
 ### Requirement: settings-save-atomic-write
 
-The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. When `.zeppelin.toml` is a symlink, the file it points to SHALL be updated and the link kept. An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place so every name sees the new content.
+The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. When `.zeppelin.toml` is a symlink, the file it points to SHALL be updated and the link kept. An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place (see the hard-link scenario).
+
+#### Scenario: hard-linked repository file
+
+- **GIVEN** the repository `.zeppelin.toml` has more than one hard link
+- **WHEN** the user saves
+- **THEN** the file is written in place so every name sees the new content
+- **AND** if that write fails part-way, the old bytes SHALL be written back (best effort)
 
 #### Scenario: symlinked repository file
 
@@ -434,7 +441,7 @@ The new file content SHALL be fully serialised before the repository file is tou
 
 ### Requirement: settings-save-reports-dropped-values
 
-When a save removes an overriding key the repository file set, it SHALL name each removed key and say its value is now inherited. If the session loaded no org layer, it SHALL also say that an org configuration used elsewhere may set a different value, without stating one. An added list entry not written because an inherited layer provides it SHALL be named. All details of one save SHALL be in one notification.
+When a save removes an overriding key the repository file set, it SHALL name each removed key and say its value is now inherited. If the session loaded no org layer, it SHALL also say that an org configuration used elsewhere may set a different value, without stating one. An added list entry not written because an inherited layer provides it SHALL be named, and so SHALL a key whose saved value starts overriding the org file's value. All details of one save SHALL be in one notification.
 
 #### Scenario: reset to the default in a session without the org layer
 
@@ -460,6 +467,13 @@ When a save removes an overriding key the repository file set, it SHALL name eac
 - **GIVEN** the org layer sets `exclude_paths = ["org-vendor/**"]`
 - **WHEN** the user adds `org-vendor/**` to the exclude paths and saves
 - **THEN** the repository file does not gain the entry, and the save notification names `exclude_paths: org-vendor/**` as already inherited and still applied
+
+#### Scenario: a save that starts overriding an org value
+
+- **GIVEN** the org layer sets `[plugins.structured_pii] name_confidence = 0.5` and the repository file does not
+- **WHEN** the user clears that input (reset to the built-in default 0.7) and saves
+- **THEN** the repository file sets `name_confidence = 0.7`
+- **AND** the save notification names `plugins.structured_pii.name_confidence = 0.7 (org: 0.5)` as now overriding the org configuration
 
 #### Scenario: several details in one save
 
@@ -552,3 +566,31 @@ The Settings screen SHALL show a trusted-layer-only plugin option (`shared-confi
 - GIVEN the org layer sets `[plugins.gitleaks] binary`
 - WHEN the user opens the gitleaks panel, selects `binary` and saves
 - THEN no editor opens and the saved `.zeppelin.toml` has no `binary` key
+
+### Requirement: settings-technical-terms-edit-keeps-effective-list
+
+Editing `presidio_pii.technical_terms` in `SettingsScreen` SHALL change only the repository's own entries. The session's effective list SHALL remain the shipped and org entries plus the repository's entries, as a restart would load it, and the save SHALL keep repository entries that an inherited layer also lists.
+
+#### Scenario: adding a term under an org layer
+
+- **GIVEN** an org layer that adds `orgterm` and an empty repository file
+- **WHEN** the user adds `newterm` in the technical-terms editor and saves
+- **THEN** the repository file lists only `newterm`
+- **AND** scans in the rest of the session use the shipped terms, `orgterm` and `newterm`, the same list a restart loads
+
+#### Scenario: repository term also listed by the org layer survives an edit
+
+- **GIVEN** the org layer lists `orgterm` and the repository file lists `orgterm` and `repoterm`
+- **WHEN** the user adds `newterm` in the technical-terms editor and saves
+- **THEN** the repository file lists `orgterm`, `repoterm` and `newterm`
+
+### Requirement: settings-empty-input-resets-to-default
+
+Confirming an empty inline input for a threshold or a plugin `int`, `float` or `str` option SHALL reset the value to its built-in default, which the screen SHALL show as the default. A built-in default of `None` has no TOML form; the reset SHALL then take the inherited value, as a reload would. The input SHALL say that an empty value means the default. An empty input SHALL NOT store `None` or an empty string, and a later save SHALL succeed.
+
+#### Scenario: clearing a numeric plugin option
+
+- **GIVEN** the repository file sets `[plugins.structured_pii] pii_dataset_threshold = 5`
+- **WHEN** the user clears that input, confirms and saves
+- **THEN** the panel shows the built-in default marked as default
+- **AND** the save succeeds and the repository file no longer sets `pii_dataset_threshold`

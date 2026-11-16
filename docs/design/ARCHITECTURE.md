@@ -452,7 +452,7 @@ The `result-json` payload includes a top-level `scan_mode` field (`"full"`, `"di
 [CSV column assignment]          Assign csv_column_index to findings in CSV files
          |
          v
-[Cross-plugin deduplication]     Same (file, line, match, csv_column) → keep highest confidence
+[Cross-plugin deduplication]     Same (file, line, match, csv_column) → keep highest confidence (never hiding a RED finding)
          |
          v
 [Context-aware confidence]       Four passes: structured lowering → file-type adjustment →
@@ -728,6 +728,8 @@ Business header examples: `order_id`, `transaction_id`, `amount`, `price`, `time
 
 **CSV column-aware dedup** — a pipeline step (`_assign_csv_columns`) runs before cross-plugin dedup to assign a `csv_column_index` to each finding in CSV files. The cross-plugin dedup key is `(file_path, line_number, match, csv_column_index)`, grouping by the matched text rather than by category. This means different PII types on the same line (e.g., a BSN, an IBAN, and an email in a SQL INSERT) each survive as distinct findings — only exact duplicate matches from overlapping plugins are collapsed. Non-CSV files are unaffected (`csv_column_index` is `None`).
 
+Both dedup passes keep the highest-confidence finding of a group, but a finding never hides one of a higher natural TLP level. In the cross-plugin pass, when a non-secret outranks a secret, the best RED finding is kept beside it; in the exact-id pass exactly one finding survives per id, the RED one if there is one (a shared id means a shared rule_id, which real plugins report under one category only). No real file produces a mixed-level group today (none in either corpus, uncached, cached or partly cached); the rule is defence in depth against a forged cache entry. It does not stop a forged *secret*: see the cache trust section.
+
 **Multi-column match priority** — when a value appears in multiple CSV columns, the highest-impact column is used for adjustment: PII > business > unclassified. This prevents incorrect lowering when a value appears in both a PII column and a business column.
 
 Confidence adjustment by column type:
@@ -775,7 +777,7 @@ Increases confidence when two findings with different `(category, rule_id)` pair
 | Adjacent line (distance ±1) | +0.06 |
 | Nearby (distance ±2) | +0.04 |
 
-Boosts are additive and capped at 0.95. Only findings with a `line_number` participate. The same `(category, rule_id)` pair is counted at most once per finding, at its closest distance.
+Boosts are additive and capped at 0.95 (`boost_cap`). The cap limits how far a boost raises a confidence and never lowers one: a boosted confidence is `max(old, min(round(old + boost, 4), boost_cap))`, so a finding already at or above the cap keeps its confidence (only float noise below 1e-9 is rounded away). This holds for the file-type boosts as well. Only findings with a `line_number` participate. The same `(category, rule_id)` pair is counted at most once per finding, at its closest distance.
 
 Co-occurrence boosting runs after file-type adjustment so that it operates on already-adjusted confidence values. A finding boosted by a `.env` key name participates in co-occurrence at its new (higher) confidence.
 
@@ -858,11 +860,15 @@ The scanner checks `supports_cache` via `getattr(plugin, "supports_cache", True)
 
 ### Cache file
 
-The cache is stored in `.zeppelin-cache.json` at the repository root. It is a JSON file with a version field and a nested structure of `file_path -> plugin_name -> {file_hash, plugin_version, findings}`.
+The cache is stored in `.zeppelin-cache.json` at the repository root. It is a JSON file with a version field (currently 2) and a nested structure of `file_path -> plugin_name -> {file_hash, plugin_version, config_hash, findings}`. A file with another version is discarded and rebuilt.
 
 `.zeppelin-cache.json` is excluded from scanning by default (it is added to the default exclude list alongside `.git/` and `.venv/`).
 
-The cache file can be committed to git so that CI/CD pipelines benefit from a developer's local scan. Alternatively, use a pipeline artifact cache (GitHub Actions `actions/cache`, GitLab CI `cache:`) to restore it between runs without committing it. Both patterns are valid — see the User Manual for CI/CD workflow examples.
+**What a cached finding holds.** The raw `match` (finding ids, allow-list matching and TUI unmasking need it), the classification and location fields, and the description and metadata *as every report prints them* (`zeppelin.redaction`): undeclared metadata keys become `[redacted-key-N]` placeholders and the raw match is masked in the description. `context` is not stored. Replay is therefore indistinguishable in every output from a fresh scan, but the file still holds every finding's raw match, so it is written with mode `0600`.
+
+**File safety.** The file lives in the scanned tree, so its path may be a planted symlink. It is read and written only relative to a descriptor of the scan root opened with `O_NOFOLLOW`; a cache path that is not a regular file is neither read nor written. A write goes to a new `0600` file in the same directory that gets the cache path's name only when complete, so a link at that path is replaced, never written through, also if it appears mid-scan. Where the file system supports it, the file is opened `O_TMPFILE` (unnamed) and linked in with `linkat(AT_SYMLINK_FOLLOW)` through `/proc/self/fd` (no privileges needed, unlike `AT_EMPTY_PATH`): directly to the cache name if none exists, otherwise to a unique temporary name that is renamed over it at once, so a killed scan leaves nothing. Elsewhere it is a named `O_CREAT | O_EXCL | O_NOFOLLOW` temporary file, removed on any exception; a hard kill can leave it behind as an ordinary file, which the next scan scans (fail safe). Temporary-file names are not excluded from scanning: a committed file with such a name is scanned like any other. Platforms without `dir_fd` support fall back to the same checks on paths.
+
+**Trust.** The cache is untrusted input: anyone who can commit can write it. Loading rejects (and rescans the file of) any entry the scanner could not have written: a missing or extra field, a value of the wrong type, an unknown category or severity, a confidence outside 0–1 or not finite, a line number below 1, a finding whose `file_path` or `plugin` differs from the entry's key, or a description or metadata that is not a fixed point of the report projection. Any content of the file that cannot be parsed or validated (including nesting deep enough to exhaust the recursion limit) discards the entry or the whole cache, never the scan. What validation cannot catch is a well-formed entry that claims no findings, fewer findings, a lower confidence (within 0–1), or a different rule for a file: proving that wrong means rescanning, which is what the cache avoids. Plugins do not expose a reliable rule→category catalogue (`secrets_regex` declares `categories = [SECRET]` but also emits INFRASTRUCTURE host findings), so a replayed finding's category is not checked against its rule. Nor is a detector that never uses the cache (gitleaks) protected: a forged finding at the same place can absorb what it reports, for example a SECRET under a rule that an allow entry accepts. The cache is therefore trusted input: whoever can write it can change the result. Committing it is not recommended, and CI/CD and any run whose result is relied on use `--no-cache` (the composite action adds it for full scans).
 
 ### Plugin versioning and cache correctness
 
@@ -1049,10 +1055,10 @@ final: exclude_paths = ["**/pnpm-lock.yaml", "test/fixtures/**"]  (org + repo co
 final: plugins_enabled = ["regex_pii", "gitleaks"]  (repo replaces entirely)
 ```
 
-**Example** — plugin config one-level merge — org sets `[plugins.gitleaks] extra_rules = "org.toml"` and `severity = "high"`, repo sets `[plugins.gitleaks] extra_rules = "repo.toml"`:
+**Example** — plugin config one-level merge — org sets `[plugins.gitleaks] binary = "/opt/acme/bin/gitleaks"` and `min_confidence = 0.2`, repo sets `[plugins.gitleaks] binary = "gitleaks"`:
 
 ```
-final: gitleaks config = {extra_rules: "repo.toml", severity: "high"}
+final: gitleaks config = {binary: "gitleaks", min_confidence: 0.2}
 ```
 
 **Trusted-layer-only options.** The repository `.zeppelin.toml` is part of the content being scanned, so whoever can commit writes it. Plugin options that choose a program Zeppelin runs or its arguments are listed in `config.TRUSTED_LAYER_ONLY_OPTIONS` (today `[plugins.gitleaks] binary` and `extra_args`). `load_config` raises `ZeppelinConfigError` when the repository file sets one; the org layer may, and the plugin reads an override from `ZEPPELIN_<PLUGIN>_<OPTION>` at scan time. The TUI settings screen shows these options read-only and never saves them. In the same spirit the gitleaks plugin applies none of gitleaks' own suppressions from the repository (`gitleaks:allow`, `.gitleaksignore`, `.gitleaks.toml`): it passes `--ignore-gitleaks-allow`, an empty `--gitleaks-ignore-path` and the built-in rules via `--config`, runs the history scan from an empty `--source` with `GIT_DIR` pointing at the repository, and when the scan root has a `.gitleaksignore`, walks the working tree through a randomly named symbolic link to the root (with a trailing separator, after a canary run proves this gitleaks follows it), so no line of the scan root's `.gitleaksignore`, which gitleaks always reads, can match; without links it scans the root directly and refuses a `.gitleaksignore` that contains the root path. `git`, for Zeppelin and for gitleaks, comes only from absolute `PATH` entries. Zeppelin's allow-list is the only suppression mechanism.
@@ -1069,17 +1075,25 @@ final technical_terms = (shipped ∪ {"customercodename"} ∪ {"mytool"}) − {"
 
 - If `--org-config` points to a directory that does not contain `.zeppelin.toml`, the org layer is silently skipped.
 - If the org `.zeppelin.toml` contains invalid TOML, a configuration error is raised with the file path.
+- Anything at either layer's `.zeppelin.toml` path that cannot be read as a TOML file (no permission, a directory, a dangling symlink, bytes that are not UTF-8) is a configuration error naming the file, not a missing layer. Any other `ValueError` / `TypeError` / `OverflowError` / `OSError` raised while a loaded file is applied is also turned into a configuration error, so loading never ends in a crash (exit 1).
+- Every layer (org and repo) is validated as it is loaded, before it is merged. Each recognised key must have its documented type: `exclude_paths`, `[plugins] enabled` and `false_positive_hints` are lists of strings, `scan_history`, `use_default_excludes` and the `[context_adjustment]` `*_enabled` keys are booleans, the `[thresholds]` and the other `[context_adjustment]` keys are numbers, `cache` is one of its three strings, and `[plugins]`, `[plugins.<name>]`, `[thresholds]`, `[context_adjustment]` and `[tui]` are tables. Values are never coerced: `"false"` is not a boolean and `"vendor/**"` is not a list (iterating it would yield one pattern per character).
+- `[plugins.<name>]` options are checked against the plugin's `config_schema()`: the declared type (`int` rejects floats and booleans, `float` accepts integers), `min` / `max`, `choices` for `str`, and for `detectors` that every name is one of the plugin's detectors. A key the schema does not declare is an error in the repo layer, like an unknown `[tui]` key; in the org layer it is logged as a warning and dropped, because one org file is shared by repositories pinned to different Zeppelin versions. A plugin that is not registered (unknown name, or its module failed to import) or declares no schema is not checked. The gitleaks plugin's legacy `confidence` key is accepted as an alias of `min_confidence`.
+- Numbers must be finite. Every numeric `[context_adjustment]` key (boosts, lowering factors, `boost_cap`) must lie in [0.0, 1.0].
+- Unknown top-level keys and unknown keys in `[thresholds]` and `[context_adjustment]` are ignored.
+- Each error is a `ZeppelinConfigError` naming the key and the file. The CLI reports it as `Configuration error: ...` on stderr and exits **255** — like a fatal plugin error, nothing was scanned, so no TLP exit code is emitted.
 
 #### Saving from the TUI settings screen
 
-The settings screen edits the merged configuration, but saving writes only the repository layer back to the repo `.zeppelin.toml`. It compares against what the repository inherits — `load_inherited_config(org_config_dir)`, which is built-in defaults plus the org layer, without the repo file — and against the repo file as it is on disk, using the merge kind of each key:
+The settings screen edits the merged configuration, but saving writes only the repository layer back to the repo `.zeppelin.toml`. The save is `save_repo_config(project_root, config, plugin_schemas, *, org_config_dir, original)` in `zeppelin.config`, next to the loader, and needs no Textual; the screen only checks the thresholds, calls it and shows the `RepoConfigSave` it returns. It compares against what the repository inherits — `load_inherited_config(org_config_dir)`, which is built-in defaults plus the org layer, without the repo file — and against the repo file as it is on disk, using the merge kind of each key:
 
 - Overriding values (scalars, `thresholds`, `context_adjustment`, `plugins.enabled`, plugin options): a key the repo file sets is kept as long as the screen still holds the file's value, whatever it equals — an explicit repo value, even one equal to the built-in default, can be the only thing keeping an org value out. Otherwise a value is written only when it differs from the inherited value, so changing an override to the inherited value removes it and later org changes arrive. "All detectors" over an inherited restriction is written as the full detector list, and a file list containing every detector counts as "all", so it is kept.
 - Additive lists (`exclude_paths` and the additive plugin fields above): only the entries the inherited layers do not contribute are written, plus entries the repo file already listed explicitly. Entries supplied by the repo's own top-level `false_positive_hints` shorthand are not copied into the plugin tables. An inherited entry cannot be removed from the repo file; the screen warns when one was deleted in an editor, and warns separately (naming the top-level key) for a hint that comes from the repo's own shorthand.
 
-Keys the screen does not manage (`[tui]`, the `false_positive_hints` shorthand, unknown keys) are carried over unchanged. If the existing repo file cannot be read or parsed at save time, nothing is written. The new content is serialised before the file is touched and replaces it atomically (temporary file next to the real file, then rename). A symlinked file is updated through the link, a read-only file is refused, and a hard-linked file is written in place so all its names stay in sync. As a result, an org change keeps reaching a repository after a TUI save, and saving the same state twice leaves the file unchanged. The written document keeps the key and table order of the existing file.
+Keys the screen does not manage (`[tui]`, the `false_positive_hints` shorthand, unknown keys) are carried over unchanged. If the existing repo file cannot be read or parsed at save time, nothing is written. The new content is serialised before the file is touched and replaces it atomically (temporary file next to the real file, then rename). A symlinked file is updated through the link, a read-only file is refused, and a hard-linked file is written in place so all its names stay in sync (if that write fails part-way, the old bytes are written back, best effort). A `None` option value is never written; the key is left out and the inherited value applies. As a result, an org change keeps reaching a repository after a TUI save, and saving the same state twice leaves the file unchanged. The written document keeps the key and table order of the existing file.
 
 "Inherited" is what the session loaded (only the built-in defaults without `--org-config`), so the save reports in its notification each repo key it removed, saying the value is now inherited and, without an org layer, that an org configuration used elsewhere may set a different value. It also names added list entries it did not write because an inherited layer already provides them.
+
+`presidio_pii.technical_terms` is the one additive list whose repository entries are edited apart from the merged list (the settings screen's "Your additions" section). `load_config` records them in `ZeppelinConfig.repo_list_entries`, including terms an inherited layer also lists. The merged list in `plugin_configs` stays the effective list; an edit replaces only the repository entries and rebuilds the merged list from the shipped and org entries plus those, and the save writes the repository entries from `repo_list_entries`.
 
 Command-line flags are never saved. The interactive commands pass `--enable-plugin` / `--disable-plugin` to the app as a `CommandLineOverrides` object instead of applying them to the loaded configuration. The app keeps the file-derived configuration (`file_config`, what the settings screen edits and saves) apart from the effective one (`config`, `file_config` with the overrides applied to a copy, what scans use), and re-derives the effective one after each save, so the flags keep applying for the session. The screen marks plugins a flag switches for the session. A new configuration-changing command-line option of the interactive commands belongs in `CommandLineOverrides`, so it stays out of the saved file by construction.
 
@@ -1088,8 +1102,8 @@ Command-line flags are never saved. The interactive commands pass `--enable-plug
 | Setting | Scope | Example |
 |---------|-------|---------|
 | **Confidence thresholds** | Global | `[thresholds] high = 0.9` |
-| **Enabled plugins** | Per project | `plugins = ["regex_pii", "gitleaks", "infrastructure"]` |
-| **Plugin-specific settings** | Per plugin | `[plugins.gitleaks] extra_rules = "custom.toml"` |
+| **Enabled plugins** | Per project | `[plugins] enabled = ["regex_pii", "gitleaks", "infrastructure"]` |
+| **Plugin-specific settings** | Per plugin | `[plugins.gitleaks] min_confidence = 0.2` |
 | **TLP classification rules** | Per project | Override which categories trigger RED vs AMBER |
 | **Excluded paths** | Per project / per run | `exclude_paths = ["test/fixtures/**"]` in `.zeppelin.toml`; `--exclude "build/**"` on the CLI (repeatable, additive) |
 | **Custom rules** | Per project | Custom regex patterns with category/severity mappings |
@@ -1112,7 +1126,7 @@ medium = 0.65
 
 # Plugin-specific configuration
 [plugins.gitleaks]
-extra_rules = ".zeppelin-gitleaks.toml"
+min_confidence = 0.2
 # Suppress findings whose matched value is a known placeholder (case-insensitive,
 # surrounding quotes/whitespace stripped). Replaces the built-in defaults.
 # Set to [] to disable placeholder suppression entirely.
