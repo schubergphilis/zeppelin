@@ -176,7 +176,9 @@ class TestScanCachePersistence:
     def test_save_and_load_roundtrip(self, tmp_path):
         """SPEC pipeline-cache/json-persistence: roundtrip persistence"""
         cache = ScanCache()
-        f = _make_finding(line_number=42, commit=None, metadata={"key": "val"})
+        f = _make_finding(
+            line_number=42, commit=None, metadata={"co_occurrence_applied": True, "key": "val"}
+        )
         cache.store("app.py", "regex_pii", "abc123", "0.1.0", _CFG, [f])
 
         path = tmp_path / CACHE_FILENAME
@@ -192,7 +194,11 @@ class TestScanCachePersistence:
         assert result[0].confidence == 0.95
         assert result[0].line_number == 42
         assert result[0].commit is None
-        assert result[0].metadata == {"key": "val"}
+        # An undeclared key is stored as every report prints it.
+        assert result[0].metadata == {
+            "co_occurrence_applied": True,
+            "[redacted-key-1]": "[redacted]",
+        }
         assert result[0].plugin == "regex_pii"
 
     def test_load_nonexistent_returns_empty(self, tmp_path):
@@ -220,7 +226,7 @@ class TestScanCachePersistence:
         path.write_text(
             json.dumps(
                 {
-                    "version": 1,
+                    "version": 2,
                     "entries": {
                         "good.py": {
                             "regex_pii": {
@@ -234,6 +240,12 @@ class TestScanCachePersistence:
                                         "severity": "medium",
                                         "confidence": 0.9,
                                         "file_path": "good.py",
+                                        "line_number": 1,
+                                        "commit": None,
+                                        "match": "x@example.com",
+                                        "description": "",
+                                        "plugin": "regex_pii",
+                                        "metadata": {},
                                     }
                                 ],
                             }
@@ -247,19 +259,18 @@ class TestScanCachePersistence:
         cache = ScanCache.load(path)
         assert cache.lookup("good.py", "regex_pii", "h1", "0.1.0", _CFG) is not None
 
-    def test_load_legacy_entry_without_config_hash_is_miss(self, tmp_path):
-        """SPEC pipeline-cache/cache-key: old entries without config_hash become misses."""
+    def test_load_entry_without_config_hash_is_miss(self, tmp_path):
+        """SPEC pipeline-cache/cache-key: an entry without config_hash is never a hit."""
         path = tmp_path / CACHE_FILENAME
         path.write_text(
             json.dumps(
                 {
-                    "version": 1,
+                    "version": 2,
                     "entries": {
                         "app.py": {
                             "regex_pii": {
                                 "file_hash": "h1",
                                 "plugin_version": "0.1.0",
-                                # no config_hash — simulates a pre-fix cache file
                                 "findings": [],
                             }
                         }
@@ -269,7 +280,6 @@ class TestScanCachePersistence:
             encoding="utf-8",
         )
         cache = ScanCache.load(path)
-        # Any real config_hash will miss against the "" sentinel stored for legacy entries
         assert cache.lookup("app.py", "regex_pii", "h1", "0.1.0", _CFG) is None
 
     def test_engine_fields_not_cached(self, tmp_path):
@@ -282,12 +292,12 @@ class TestScanCachePersistence:
         f.trust_level = TrustLevel.CONFIRMED
 
         cache = ScanCache()
-        cache.store("app.py", "p", "h", "v", _CFG, [f])
+        cache.store("app.py", "regex_pii", "h", "v", _CFG, [f])
         path = tmp_path / CACHE_FILENAME
         cache.save(path)
 
         loaded = ScanCache.load(path)
-        result = loaded.lookup("app.py", "p", "h", "v", _CFG)
+        result = loaded.lookup("app.py", "regex_pii", "h", "v", _CFG)
         assert result[0].allowed is False
         assert result[0].allow_reason is None
         assert result[0].trust_level is None
@@ -330,7 +340,7 @@ class TestScanCachePersistence:
     def test_load_non_dict_entries_returns_empty(self, tmp_path):
         """SPEC pipeline-cache/json-persistence: non-dict entries field treated as corrupt"""
         path = tmp_path / CACHE_FILENAME
-        path.write_text('{"version": 1, "entries": "not a dict"}', encoding="utf-8")
+        path.write_text('{"version": 2, "entries": "not a dict"}', encoding="utf-8")
         cache = ScanCache.load(path)
         assert cache.lookup("any", "any", "any", "any", "any") is None
 
@@ -340,7 +350,7 @@ class TestScanCachePersistence:
         path.write_text(
             json.dumps(
                 {
-                    "version": 1,
+                    "version": 2,
                     "entries": {
                         "a.py": "not a dict",
                         "b.py": {

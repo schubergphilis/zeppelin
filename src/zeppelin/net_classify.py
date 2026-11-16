@@ -56,7 +56,7 @@ _LOCALHOST_IPS = frozenset(
 )
 
 # RFC 5737 documentation ranges + IETF test ranges.
-_EXCLUDED_NETWORKS = [
+EXCLUDED_NETWORKS = [
     ipaddress.IPv4Network("192.0.2.0/24"),
     ipaddress.IPv4Network("198.51.100.0/24"),
     ipaddress.IPv4Network("203.0.113.0/24"),
@@ -136,7 +136,7 @@ def is_excluded_ip(ip_str: str) -> bool:
         return True
     if addr.is_link_local:
         return True
-    return any(addr in net for net in _EXCLUDED_NETWORKS)
+    return any(addr in net for net in EXCLUDED_NETWORKS)
 
 
 def is_internal_hostname(hostname: str) -> bool:

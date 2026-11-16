@@ -30,6 +30,8 @@ The system SHALL load and parse a `.zeppelin.toml` file from the project root di
 
 The system SHALL raise a configuration error with the file path and parse failure details when the TOML file is syntactically invalid.
 
+The system SHALL raise a configuration error with the file path when anything at the `.zeppelin.toml` path of either layer cannot be read as a TOML file (directory, dangling symlink, no permission, not UTF-8).
+
 #### Scenario: valid TOML is loaded
 
 - GIVEN a project directory containing a syntactically valid `.zeppelin.toml`
@@ -41,6 +43,12 @@ The system SHALL raise a configuration error with the file path and parse failur
 - GIVEN a project directory containing a `.zeppelin.toml` with invalid TOML syntax
 - WHEN configuration is loaded
 - THEN a configuration error is raised with a message containing the file path
+
+#### Scenario: unreadable file raises error
+
+- GIVEN a project directory whose `.zeppelin.toml` is not readable, is a directory, or is not valid UTF-8
+- WHEN configuration is loaded
+- THEN a configuration error is raised with a message containing the file path, and the layer is not skipped
 
 ### Requirement: layered-merge
 
@@ -124,9 +132,9 @@ The system SHALL treat subtables under `[plugins]` (other than `enabled`) as plu
 
 #### Scenario: plugin-specific subtable is dispatched
 
-- GIVEN a `.zeppelin.toml` with `[plugins.gitleaks]` containing `extra_rules = "custom.toml"`
+- GIVEN a `.zeppelin.toml` with `[plugins.gitleaks]` containing `binary = "/opt/acme/bin/gitleaks"`
 - WHEN the configuration for plugin "gitleaks" is requested
-- THEN it returns `{"extra_rules": "custom.toml"}`
+- THEN it returns `{"binary": "/opt/acme/bin/gitleaks"}`
 
 #### Scenario: enabled list and plugin config coexist
 
@@ -321,10 +329,10 @@ When `--org-config` points to a directory whose `.zeppelin.toml` is syntacticall
 
 #### Scenario: plugin config one-level merge
 
-- GIVEN an org `.zeppelin.toml` with `[plugins.gitleaks] extra_rules = "org.toml"` and `severity = "high"`
-- AND a repo `.zeppelin.toml` with `[plugins.gitleaks] extra_rules = "repo.toml"`
+- GIVEN an org `.zeppelin.toml` with `[plugins.gitleaks] binary = "/opt/acme/bin/gitleaks"` and `min_confidence = 0.2`
+- AND a repo `.zeppelin.toml` with `[plugins.gitleaks] binary = "gitleaks"`
 - WHEN configuration is loaded with `--org-config`
-- THEN gitleaks config is `{extra_rules: "repo.toml", severity: "high"}`
+- THEN gitleaks config is `{binary: "gitleaks", min_confidence: 0.2}`
 
 #### Scenario: no org config directory is a no-op
 
@@ -343,6 +351,120 @@ When `--org-config` points to a directory whose `.zeppelin.toml` is syntacticall
 - GIVEN `--org-config /some/dir` where `.zeppelin.toml` contains invalid TOML
 - WHEN configuration is loaded
 - THEN a configuration error is raised with the file path
+
+### Requirement: config-value-types
+
+The system SHALL type-check each recognised key of every `.zeppelin.toml` layer (org and repo) as it is loaded, without coercion, and SHALL raise a configuration error naming the key and the file on a mismatch: a list of strings for `exclude_paths`, `false_positive_hints` and `[plugins] enabled`; a boolean for `scan_history`, `use_default_excludes` and `[context_adjustment]` `*_enabled`; a number for the other `[thresholds]` and `[context_adjustment]` keys; a table for each section.
+
+#### Scenario: string where a list belongs is rejected
+
+- GIVEN a `.zeppelin.toml` with `exclude_paths = "vendor/**"`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `exclude_paths`
+- AND no exclude pattern is derived from the characters of the string
+
+#### Scenario: string plugin list is rejected
+
+- GIVEN a `.zeppelin.toml` with `[plugins] enabled = "secrets_regex"`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `enabled`
+
+#### Scenario: string boolean is rejected
+
+- GIVEN a `.zeppelin.toml` with `scan_history = "false"`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `scan_history`
+
+#### Scenario: org layer is validated the same way
+
+- GIVEN an org `.zeppelin.toml` with `[context_adjustment] test_context_enabled = "false"`
+- WHEN configuration is loaded with `--org-config`
+- THEN a configuration error is raised whose message contains the org file path and `test_context_enabled`
+
+#### Scenario: unknown keys outside plugin and tui tables are ignored
+
+- GIVEN a `.zeppelin.toml` with an unrecognised top-level key, or an unrecognised key under `[thresholds]` or `[context_adjustment]`
+- WHEN configuration is loaded
+- THEN no error is raised and the key has no effect
+
+#### Scenario: integer accepted where a number is required
+
+- GIVEN a `.zeppelin.toml` with `[context_adjustment] boost_cap = 1`
+- WHEN configuration is loaded
+- THEN `boost_cap` is `1.0`
+
+### Requirement: config-number-ranges
+
+The system SHALL reject a `nan` or infinite value for every numeric key, and a numeric `[context_adjustment]` key (boost, lowering factor, `boost_cap`) outside [0.0, 1.0], with a configuration error naming the key and the file.
+
+#### Scenario: negative boost cap is rejected
+
+- GIVEN a `.zeppelin.toml` with `[context_adjustment] boost_cap = -5`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `boost_cap`
+
+#### Scenario: non-finite number is rejected
+
+- GIVEN a `.zeppelin.toml` with `[thresholds] high = inf` or `[context_adjustment] boost_same_line = nan`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and the key
+
+### Requirement: plugin-option-validation
+
+The system SHALL validate each `[plugins.<name>]` table of every layer against the `config_schema()` of the registered plugin `<name>`, and SHALL raise a configuration error naming the key and the file for a value that is not of the declared type (`int` excludes floats and booleans, `float` accepts integers), a number outside `min` / `max`, or a value outside `choices`. A plugin that is not registered or declares no schema SHALL NOT be validated.
+
+#### Scenario: string boolean plugin option is rejected
+
+- GIVEN a `.zeppelin.toml` with `[plugins.infrastructure] flag_common_defaults = "false"`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `flag_common_defaults`
+
+#### Scenario: out-of-range plugin option is rejected
+
+- GIVEN an org `.zeppelin.toml` with `[plugins.presidio_pii] min_score = 1.5`
+- WHEN configuration is loaded with `--org-config`
+- THEN a configuration error is raised whose message contains the org file path and `min_score`
+
+#### Scenario: unknown detector name is rejected
+
+- GIVEN a `.zeppelin.toml` with `[plugins.regex_pii] enabled_detectors = ["bsn", "ssnn"]`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `ssnn`
+
+#### Scenario: legacy gitleaks confidence key is accepted
+
+- GIVEN a `.zeppelin.toml` with `[plugins.gitleaks] confidence = 0.5`
+- WHEN configuration is loaded
+- THEN no error is raised, and `confidence = "high"` raises a configuration error as `min_confidence = "high"` would
+
+#### Scenario: options of an unregistered plugin are kept as written
+
+- GIVEN a `.zeppelin.toml` with `[plugins.acme_plugin] key = "value"` and no plugin named `acme_plugin` registered
+- WHEN configuration is loaded
+- THEN no error is raised and the config for `acme_plugin` is `{"key": "value"}`
+
+### Requirement: plugin-option-unknown-keys
+
+A `[plugins.<name>]` key that the schema of the registered plugin `<name>` does not declare SHALL be a configuration error naming the key and the file in the repository layer. In the org layer the system SHALL instead log a warning naming the key and the file and ignore the key: one org file is shared by repositories pinned to different Zeppelin versions, and an option added for a newer version must not fail every older pipeline.
+
+#### Scenario: unknown plugin option is rejected in the repository layer
+
+- GIVEN a repository `.zeppelin.toml` with `[plugins.gitleaks] confidance = 0.5`
+- WHEN configuration is loaded
+- THEN a configuration error is raised whose message contains the file path and `confidance`
+
+#### Scenario: unknown plugin option is ignored in the org layer
+
+- GIVEN an org `.zeppelin.toml` with `[plugins.infrastructure] flag_future_option = true` and `flag_common_defaults = true`
+- WHEN configuration is loaded with `--org-config`
+- THEN a warning naming the org file and `flag_future_option` is logged
+- AND the infrastructure config is `{"flag_common_defaults": true}`
+
+#### Scenario: invalid known option in the org layer is still rejected
+
+- GIVEN an org `.zeppelin.toml` with `[plugins.infrastructure] flag_common_defaults = "false"`
+- WHEN configuration is loaded with `--org-config`
+- THEN a configuration error is raised whose message contains the org file path and `flag_common_defaults`
 
 ### Requirement: tui-section-parsing
 
@@ -778,3 +900,48 @@ unchanged — this helper governs only invocations with two or more targets.
 - AND one target directly under the repository root and one under `sub/`
 - WHEN the scan root is resolved
 - THEN the helper raises with both project roots identified
+
+### Requirement: repo-config-save
+
+`zeppelin.config.save_repo_config` SHALL write the repository-layer values of an edited configuration to `<project root>/.zeppelin.toml` without importing the TUI framework. It SHALL serialise the whole document before touching the file and replace the file atomically. If reading, loading the org layer, serialising or writing fails, it SHALL raise and leave the file and its directory unchanged (a hard-linked file: see its scenario). The scenarios define which values it writes.
+
+#### Scenario: save without Textual
+
+- **GIVEN** a configuration loaded with `load_config`
+- **WHEN** `save_repo_config` is called in a process that never imports `textual`
+- **THEN** the file is written and `textual` is still not imported
+
+#### Scenario: a save that fails part-way
+
+- **GIVEN** an existing repository `.zeppelin.toml` with hand-written content
+- **WHEN** a save fails while writing the temporary file, at `fsync`, at copying the mode, or at the final replace
+- **THEN** the error is raised, the file holds its old bytes, and no temporary file is left in the directory
+
+#### Scenario: a hard-linked file whose in-place write fails
+
+- **GIVEN** a repository `.zeppelin.toml` with a second hard link
+- **WHEN** the in-place write fails part-way (for example the file-size limit is reached)
+- **THEN** the error is raised and the old bytes SHALL be written back (best effort), so both names hold the old bytes
+
+#### Scenario: a term appended to the effective list
+
+- **GIVEN** a configuration loaded with `load_config` whose effective `technical_terms` list gained a term no layer provides
+- **WHEN** it is saved
+- **THEN** that term SHALL be written as a repository entry, and the repository file lists it
+
+#### Scenario: a None option value
+
+- **GIVEN** a plugin option whose value in the configuration is `None`
+- **WHEN** it is saved
+- **THEN** the value SHALL NOT be written: the key is left out of the repository file and the inherited value applies
+
+### Requirement: repo-technical-terms-tracked
+
+`load_config` SHALL record the repository file's own `presidio_pii.technical_terms` entries in `ZeppelinConfig.repo_list_entries`, separately from the merged list in `plugin_configs`, which stays the effective list (shipped, org and repository entries). A term both the org layer and the repository file list SHALL be recorded as a repository entry.
+
+#### Scenario: repository term also listed by the org layer
+
+- **GIVEN** the org layer sets `technical_terms = ["orgterm"]` and the repository file sets `technical_terms = ["orgterm", "repoterm"]`
+- **WHEN** the configuration is loaded with both layers
+- **THEN** `repo_list_entries` holds `["orgterm", "repoterm"]` for the field
+- **AND** the effective list holds the shipped terms, `orgterm` and `repoterm`

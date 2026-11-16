@@ -16,7 +16,7 @@ dependencies = [
     "click>=8.1",
     "email-validator>=2.0",
     "phonenumbers>=8.13",
-    "presidio-analyzer==2.2.362",
+    "presidio-analyzer==2.2.366",
     "rich>=13.0",
 ]
 

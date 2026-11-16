@@ -4,17 +4,25 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 .zeppelin.toml -> CLI overrides. Zero configuration is needed to get started.
 """
 
+import contextlib
 import copy
+import errno
 import logging
+import math
 import os
+import secrets
+import shutil
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from zeppelin import gitutil
 from zeppelin.cache import CACHE_FILENAME
+
+if TYPE_CHECKING:
+    from zeppelin.plugins.base import ConfigOption
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +39,13 @@ _ADDITIVE_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
         ("presidio_pii", "false_positive_hints_exclude"),
         ("structured_pii", "false_positive_hints"),
     }
+)
+
+# Additive fields whose repository entries are edited apart from the merged
+# list (the settings screen's technical-terms editor), so ``load_config``
+# records them in ``ZeppelinConfig.repo_list_entries``.
+_REPO_TRACKED_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
+    {("presidio_pii", "technical_terms")}
 )
 
 
@@ -94,6 +109,12 @@ class TuiConfig:
 
 # Keys recognised under the ``[tui]`` table. Used to validate unknown keys.
 _TUI_KNOWN_KEYS: frozenset[str] = frozenset({"hide_allowed_after_action", "hide_low_trust"})
+
+# Plugin option keys a plugin still accepts but no longer declares in its
+# ``config_schema()``, validated as the option they alias.
+_PLUGIN_OPTION_ALIASES: dict[tuple[str, str], str] = {
+    ("gitleaks", "confidence"): "min_confidence",
+}
 
 
 @dataclass(slots=True)
@@ -169,6 +190,13 @@ class ZeppelinConfig:
     # the TUI to render shipped/org/repo sections for technical_terms. Never
     # written to disk — recomputed on every load.
     list_field_provenance: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+
+    # The repository file's own entries of the fields in _REPO_TRACKED_LIST_FIELDS,
+    # keyed like list_field_provenance. The merged list in plugin_configs stays
+    # the effective one; this says which entries the repository itself lists,
+    # including ones an inherited layer also lists. Filled by load_config and
+    # kept current by the TUI settings screen; never written to disk directly.
+    repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
     def plugin_config(self, plugin_name: str) -> dict[str, Any]:
         """Get the config dict for a specific plugin (empty dict if none)."""
@@ -301,6 +329,45 @@ def find_project_root(scan_target: Path) -> Path:
 
     resolved = scan_target.resolve()
     return _walk_up_for_marker(resolved.parent, PROJECT_ROOT_MARKERS) or resolved.parent
+
+
+def resolve_clean_root(path: Path) -> Path:
+    """Resolve the project root that ``clean`` anchors to.
+
+    Inside a git working tree: the nearest ancestor of *path* holding a
+    ``.zeppelin.toml``, searching no higher than the git top level, else the
+    top level itself. Outside one: *path* itself, never walking upward.
+
+    ``.zeppelin.toml`` outranks the git top level because ``load_config`` reads
+    ``<root>/.zeppelin.toml`` and nothing else, so anchoring a
+    subdirectory-rooted project at the git root would load the wrong config and
+    put finding paths in a different frame from that subdirectory's allow
+    entries — deleting all of them as stale. The walk stops at the top level
+    because an unbounded one would let a ``~/.zeppelin.toml`` become the root
+    and rewrite the allow files of every repository below it.
+
+    Deliberately not ``find_project_root``: that returns a directory target
+    unchanged, and it counts ``.zeppelin-allow`` as a marker — a subdirectory
+    holding an allow file is the case this resolution exists to correct.
+    """
+    start = path.resolve()
+    if not gitutil.is_git_repo(start):
+        return start
+    toplevel = gitutil.git_toplevel(start)
+    if toplevel is None:
+        return start
+
+    top = Path(toplevel).resolve()
+    current = start
+    while current != top:
+        if (current / ".zeppelin.toml").is_file():
+            return current
+        if current.parent == current:
+            # start is not under top (an unusual worktree layout); the bounded
+            # walk ran out without reaching it.
+            return top
+        current = current.parent
+    return top
 
 
 def resolve_scan_root(paths: Sequence[Path]) -> Path:
@@ -471,18 +538,20 @@ def load_config(
     When org_config_dir is a directory that exists but contains no
     `.zeppelin.toml`, the org layer is silently skipped (a warning is logged).
 
-    Raises ZeppelinConfigError if either TOML file is syntactically invalid.
+    Raises ZeppelinConfigError if either file cannot be read, decoded, or
+    parsed, or holds an invalid value.
     """
     config = load_inherited_config(org_config_dir)
 
     config_path = project_root / ".zeppelin.toml"
-    if config_path.is_file():
-        try:
-            with open(config_path, "rb") as f:
-                raw = tomllib.load(f)
-        except tomllib.TOMLDecodeError as e:
-            raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
-        _apply_toml(config, raw, layer="repo", source_path=config_path)
+    raw = _load_toml_file(config_path, "")
+    if raw is not None:
+        _apply_toml_file(config, raw, layer="repo", source_path=config_path)
+
+    repo_plugins = _table((raw or {}).get("plugins"))
+    for plugin_name, key in _REPO_TRACKED_LIST_FIELDS:
+        entries = _string_list(_table(repo_plugins.get(plugin_name)).get(key))
+        config.repo_list_entries[(plugin_name, key)] = list(dict.fromkeys(entries))
 
     config.thresholds.validate()
     return config
@@ -500,7 +569,8 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
     what makes an org-level threshold set consistent, and ``load_config``
     validates the merged result.
 
-    Raises ZeppelinConfigError if the org TOML file is syntactically invalid.
+    Raises ZeppelinConfigError if the org file cannot be read, decoded, or
+    parsed, or holds an invalid value.
     """
     config = ZeppelinConfig()
 
@@ -517,15 +587,52 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
             )
         else:
             org_path = org_config_dir / ".zeppelin.toml"
-            if org_path.is_file():
-                try:
-                    with open(org_path, "rb") as f:
-                        org_raw = tomllib.load(f)
-                except tomllib.TOMLDecodeError as e:
-                    raise ZeppelinConfigError(f"Failed to parse org config {org_path}: {e}") from e
-                _apply_toml(config, org_raw, layer="org", source_path=org_path)
+            org_raw = _load_toml_file(org_path, "org config ")
+            if org_raw is not None:
+                _apply_toml_file(config, org_raw, layer="org", source_path=org_path)
 
     return config
+
+
+def _load_toml_file(path: Path, kind: str) -> dict[str, Any] | None:
+    """Parse the ``.zeppelin.toml`` at *path*, or None when there is none.
+
+    Anything at the path that cannot be read as a TOML file (a directory, a
+    dangling symlink, no permission, bytes that are not UTF-8) is a
+    configuration error rather than an absent file: skipping it would scan
+    with a layer silently missing.
+    """
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
+    except UnicodeDecodeError as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: not valid UTF-8 ({e})") from e
+    # tomllib raises these outside TOMLDecodeError: an integer over Python's
+    # int-to-str digit limit, and nesting deeper than the recursion limit.
+    except (ValueError, RecursionError) as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
+    except OSError as e:
+        raise ZeppelinConfigError(f"Failed to read {kind}{path}: {e.strerror or e}") from e
+
+
+def _apply_toml_file(
+    config: ZeppelinConfig,
+    raw: dict[str, Any],
+    *,
+    layer: Literal["org", "repo"],
+    source_path: Path,
+) -> None:
+    """``_apply_toml`` for a loaded file: no unexpected error escapes as a crash."""
+    try:
+        _apply_toml(config, raw, layer=layer, source_path=source_path)
+    except ZeppelinConfigError:
+        raise
+    except (ValueError, TypeError, OverflowError, OSError) as e:
+        raise ZeppelinConfigError(f"Invalid configuration in {source_path}: {e}") from e
 
 
 # ---------------------------------------------------------------------------
@@ -550,9 +657,8 @@ def toml_adds_exclude_paths(raw: Mapping[str, Any]) -> bool:
     Unlike ``plugins_enabled``, exclude patterns accumulate across layers, so
     a contribution here is never cancelled by a later layer.
 
-    Presence and truthiness only, no type check: ``_apply_toml`` accepts
-    anything ``list()`` accepts, and a guard narrower than the thing it guards
-    would wave through a value that does narrow the scan.
+    Presence and truthiness only: ``_apply_toml`` has already rejected any
+    value that is not a list of strings.
     """
     return bool(raw.get("exclude_paths"))
 
@@ -813,32 +919,48 @@ def _apply_toml(
     ``"repo"`` for backwards compatibility with call sites that only process
     a single project-level config file.
 
-    ``source_path`` is the path of the file the data was loaded from. When
-    supplied it is included in error messages for sections that perform
-    strict per-key validation (currently ``[tui]``).
+    ``source_path`` is the path of the file the data was loaded from; it is
+    named in every validation error.
+
+    Every recognised key is type-checked before it is applied, and plugin
+    options are checked against the plugin's ``config_schema()``. A value of
+    the wrong type raises ``ZeppelinConfigError`` instead of being coerced:
+    Python truthiness would read ``"false"`` as true, and a string where a
+    list belongs would be iterated one character at a time.
     """
     if "exclude_paths" in raw:
-        config.exclude_paths = list(config.exclude_paths) + list(raw["exclude_paths"])
+        patterns = _require_str_list(raw["exclude_paths"], "exclude_paths", source_path)
+        config.exclude_paths = list(config.exclude_paths) + patterns
 
     if "scan_history" in raw:
-        config.scan_history = raw["scan_history"]
+        config.scan_history = _require_bool(raw["scan_history"], "scan_history", source_path)
 
     if "use_default_excludes" in raw:
-        config.use_default_excludes = raw["use_default_excludes"]
+        config.use_default_excludes = _require_bool(
+            raw["use_default_excludes"], "use_default_excludes", source_path
+        )
 
     if "cache" in raw:
         value = raw["cache"]
-        if value not in ("auto", "off", "read-only"):
+        if not isinstance(value, str) or value not in ("auto", "off", "read-only"):
             raise ZeppelinConfigError(
-                f"Invalid cache setting '{value}' — must be 'auto', 'off', or 'read-only'"
+                f"Invalid cache setting '{value}' in {source_path} — "
+                f"must be 'auto', 'off', or 'read-only'"
             )
         config.cache = value
 
     # [plugins] table: "enabled" key + per-plugin subtables
     if "plugins" in raw:
-        plugins_section = raw["plugins"]
+        plugins_section = _require_table(raw["plugins"], "[plugins]", source_path)
         if "enabled" in plugins_section:
-            config.plugins_enabled = plugins_section["enabled"]
+            config.plugins_enabled = _require_str_list(
+                plugins_section["enabled"], "[plugins] enabled", source_path
+            )
+        for name, options in plugins_section.items():
+            if name == "enabled":
+                continue
+            _require_table(options, f"[plugins.{name}]", source_path)
+            _validate_plugin_options(name, options, source_path, layer=layer)
 
         _merge_plugin_configs(
             config.plugin_configs,
@@ -849,12 +971,7 @@ def _apply_toml(
 
     # Convenience shorthand: fans the same list into both PII plugins via _ADDITIVE_LIST_FIELDS.
     if "false_positive_hints" in raw:
-        fph = raw["false_positive_hints"]
-        if not isinstance(fph, list):
-            raise ZeppelinConfigError(
-                f"Invalid false_positive_hints in {source_path}: "
-                f"expected a list of strings, got {type(fph).__name__}"
-            )
+        fph = _require_str_list(raw["false_positive_hints"], "false_positive_hints", source_path)
         _merge_plugin_configs(
             config.plugin_configs,
             {
@@ -867,81 +984,830 @@ def _apply_toml(
 
     # [thresholds] table
     if "thresholds" in raw:
-        thresholds = raw["thresholds"]
-        if "high" in thresholds:
-            config.thresholds.high = float(thresholds["high"])
-        if "medium" in thresholds:
-            config.thresholds.medium = float(thresholds["medium"])
-        if "low" in thresholds:
-            config.thresholds.low = float(thresholds["low"])
+        thresholds = _require_table(raw["thresholds"], "[thresholds]", source_path)
+        for name in ("high", "medium", "low"):
+            if name in thresholds:
+                value = _require_number(thresholds[name], f"[thresholds] {name}", source_path)
+                setattr(config.thresholds, name, value)
 
-    # [context_adjustment] table
+    # [context_adjustment] table: each key is typed by its dataclass field.
     if "context_adjustment" in raw:
-        ca = raw["context_adjustment"]
+        ca = _require_table(raw["context_adjustment"], "[context_adjustment]", source_path)
         adj = config.context_adjustment
-        if "boost_same_line" in ca:
-            adj.boost_same_line = float(ca["boost_same_line"])
-        if "boost_adjacent" in ca:
-            adj.boost_adjacent = float(ca["boost_adjacent"])
-        if "boost_nearby" in ca:
-            adj.boost_nearby = float(ca["boost_nearby"])
-        if "boost_cap" in ca:
-            adj.boost_cap = float(ca["boost_cap"])
-        if "structured_lowering_factor" in ca:
-            adj.structured_lowering_factor = float(ca["structured_lowering_factor"])
-        if "structured_lowering_enabled" in ca:
-            adj.structured_lowering_enabled = bool(ca["structured_lowering_enabled"])
-        if "test_context_enabled" in ca:
-            adj.test_context_enabled = bool(ca["test_context_enabled"])
-        if "file_type_adjustment_enabled" in ca:
-            adj.file_type_adjustment_enabled = bool(ca["file_type_adjustment_enabled"])
-        if "env_boost_secret" in ca:
-            adj.env_boost_secret = float(ca["env_boost_secret"])
-        if "env_boost_other" in ca:
-            adj.env_boost_other = float(ca["env_boost_other"])
-        if "csv_boost_pii" in ca:
-            adj.csv_boost_pii = float(ca["csv_boost_pii"])
-        if "csv_lowering_factor" in ca:
-            adj.csv_lowering_factor = float(ca["csv_lowering_factor"])
-        if "json_yaml_boost_secret" in ca:
-            adj.json_yaml_boost_secret = float(ca["json_yaml_boost_secret"])
-        if "json_yaml_boost_other" in ca:
-            adj.json_yaml_boost_other = float(ca["json_yaml_boost_other"])
-        if "ini_boost_secret" in ca:
-            adj.ini_boost_secret = float(ca["ini_boost_secret"])
-        if "ini_boost_other" in ca:
-            adj.ini_boost_other = float(ca["ini_boost_other"])
-        if "credential_file_boost_secret" in ca:
-            adj.credential_file_boost_secret = float(ca["credential_file_boost_secret"])
-        if "credential_file_boost_other" in ca:
-            adj.credential_file_boost_other = float(ca["credential_file_boost_other"])
+        for adj_field in fields(ContextAdjustmentConfig):
+            if adj_field.name not in ca:
+                continue
+            label = f"[context_adjustment] {adj_field.name}"
+            if adj_field.type is bool:
+                value = _require_bool(ca[adj_field.name], label, source_path)
+            else:
+                # Every number is a boost added to, a cap on, or a factor
+                # multiplied into a confidence, so only [0, 1] is meaningful:
+                # a negative boost or a factor above 1 inverts its purpose.
+                value = _require_number(ca[adj_field.name], label, source_path, low=0.0, high=1.0)
+            setattr(adj, adj_field.name, value)
 
     # [tui] table — strict-key validation: unknown keys or wrong types raise.
     if "tui" in raw:
-        tui_section = raw["tui"]
-        if not isinstance(tui_section, dict):
-            raise ZeppelinConfigError(
-                f"Invalid [tui] section in {source_path}: expected a table, "
-                f"got {type(tui_section).__name__}"
-            )
+        tui_section = _require_table(raw["tui"], "[tui]", source_path)
         unknown = set(tui_section) - _TUI_KNOWN_KEYS
         if unknown:
             raise ZeppelinConfigError(
                 f"Unknown key(s) in [tui] section of {source_path}: {', '.join(sorted(unknown))}"
             )
         if "hide_allowed_after_action" in tui_section:
-            value = tui_section["hide_allowed_after_action"]
-            if not isinstance(value, bool):
-                raise ZeppelinConfigError(
-                    f"Invalid value for [tui] hide_allowed_after_action in "
-                    f"{source_path}: expected bool, got {type(value).__name__}"
-                )
-            config.tui.hide_allowed_after_action = value
+            config.tui.hide_allowed_after_action = _require_bool(
+                tui_section["hide_allowed_after_action"],
+                "[tui] hide_allowed_after_action",
+                source_path,
+            )
         if "hide_low_trust" in tui_section:
-            value = tui_section["hide_low_trust"]
-            if not isinstance(value, bool):
-                raise ZeppelinConfigError(
-                    f"Invalid value for [tui] hide_low_trust in "
-                    f"{source_path}: expected bool, got {type(value).__name__}"
+            config.tui.hide_low_trust = _require_bool(
+                tui_section["hide_low_trust"], "[tui] hide_low_trust", source_path
+            )
+
+
+# ---------------------------------------------------------------------------
+# Value validation
+# ---------------------------------------------------------------------------
+
+
+def _invalid(label: str, source_path: Path | None, expected: str, got: str) -> ZeppelinConfigError:
+    return ZeppelinConfigError(
+        f"Invalid value for {label} in {source_path}: expected {expected}, got {got}"
+    )
+
+
+def _require_table(value: Any, label: str, source_path: Path | None) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ZeppelinConfigError(
+            f"Invalid {label} section in {source_path}: expected a table, "
+            f"got {type(value).__name__}"
+        )
+    return value
+
+
+def _require_bool(value: Any, label: str, source_path: Path | None) -> bool:
+    if not isinstance(value, bool):
+        raise _invalid(label, source_path, "bool", type(value).__name__)
+    return value
+
+
+def _is_number(value: Any) -> bool:
+    # bool is an int subclass; true/false is never a valid number here.
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _require_number(
+    value: Any,
+    label: str,
+    source_path: Path | None,
+    *,
+    low: float | None = None,
+    high: float | None = None,
+) -> float:
+    """A finite number, optionally within ``[low, high]``, as a float."""
+    if not _is_number(value):
+        raise _invalid(label, source_path, "a number", type(value).__name__)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise _invalid(
+            label, source_path, "a number", "an integer too large for a float"
+        ) from None
+    if not math.isfinite(number):
+        raise _invalid(label, source_path, "a finite number", repr(value))
+    if (low is not None and number < low) or (high is not None and number > high):
+        raise _invalid(label, source_path, f"a number between {low} and {high}", repr(value))
+    return number
+
+
+def _require_str_list(value: Any, label: str, source_path: Path | None) -> list[str]:
+    if not isinstance(value, list):
+        raise _invalid(label, source_path, "a list of strings", type(value).__name__)
+    for item in value:
+        if not isinstance(item, str):
+            raise _invalid(
+                label, source_path, "a list of strings", f"a list containing {type(item).__name__}"
+            )
+    return value
+
+
+def _validate_plugin_options(
+    plugin_name: str,
+    options: dict[str, Any],
+    source_path: Path | None,
+    *,
+    layer: Literal["shipped", "org", "repo"] = "repo",
+) -> None:
+    """Check ``[plugins.<plugin_name>]`` against the plugin's ``config_schema()``.
+
+    Values that do not match the declared type, range, or choices raise
+    ``ZeppelinConfigError``. An unknown key raises too, except in the org
+    layer: one org file is shared by repositories pinned to different
+    Zeppelin versions, so an option added for a newer version is logged and
+    removed from *options* instead of failing every older pipeline. A plugin
+    that is not registered
+    (an optional dependency is missing, or the name is wrong) or that declares
+    no schema cannot be checked, and its options are left as they are.
+    """
+    from zeppelin.plugins.base import discover_plugins, registry
+
+    discover_plugins()
+    schema = registry.option_schema(plugin_name)
+    if schema is None:
+        return
+    by_key = {option.key: option for option in schema}
+    unknown = sorted(
+        key
+        for key in options
+        if key not in by_key and (plugin_name, key) not in _PLUGIN_OPTION_ALIASES
+    )
+    if unknown and layer == "org":
+        logger.warning(
+            "Ignoring unknown key(s) in [plugins.%s] section of %s: %s "
+            "(not options of this Zeppelin version)",
+            plugin_name,
+            source_path,
+            ", ".join(unknown),
+        )
+        for key in unknown:
+            del options[key]
+    elif unknown:
+        raise ZeppelinConfigError(
+            f"Unknown key(s) in [plugins.{plugin_name}] section of {source_path}: "
+            f"{', '.join(unknown)}"
+        )
+    for key, value in options.items():
+        option = by_key[_PLUGIN_OPTION_ALIASES.get((plugin_name, key), key)]
+        _check_plugin_option(option, value, f"[plugins.{plugin_name}] {key}", source_path)
+
+
+def _check_plugin_option(
+    option: "ConfigOption", value: Any, label: str, source_path: Path | None
+) -> None:
+    match option.type:
+        case "bool":
+            _require_bool(value, label, source_path)
+        case "int" | "float":
+            expected = "an integer" if option.type == "int" else "a number"
+            if not _is_number(value) or (option.type == "int" and not isinstance(value, int)):
+                raise _invalid(label, source_path, expected, type(value).__name__)
+            if option.type == "float":
+                _require_number(value, label, source_path)
+            # Written as "not >=" so that NaN fails both bounds.
+            if option.min is not None and not value >= option.min:
+                raise _invalid(label, source_path, f"{expected} >= {option.min}", repr(value))
+            if option.max is not None and not value <= option.max:
+                raise _invalid(label, source_path, f"{expected} <= {option.max}", repr(value))
+        case "str":
+            if not isinstance(value, str):
+                raise _invalid(label, source_path, "a string", type(value).__name__)
+            if option.choices is not None and value not in option.choices:
+                raise _invalid(
+                    label, source_path, f"one of {', '.join(option.choices)}", repr(value)
                 )
-            config.tui.hide_low_trust = value
+        case "list[str]":
+            _require_str_list(value, label, source_path)
+        case "detectors":
+            names = _require_str_list(value, label, source_path)
+            if option.choices is not None:
+                unknown = [name for name in names if name not in option.choices]
+                if unknown:
+                    raise ZeppelinConfigError(
+                        f"Invalid value for {label} in {source_path}: unknown "
+                        f"detector(s) {', '.join(unknown)}; valid: {', '.join(option.choices)}"
+                    )
+
+
+# ---------------------------------------------------------------------------
+# Saving the repository layer (``save_repo_config``)
+# ---------------------------------------------------------------------------
+#
+# The TUI settings screen edits the *merged* configuration (built-in defaults,
+# optional org layer, repository ``.zeppelin.toml``). Saving must write back
+# only what belongs to the repository layer, otherwise org values get pinned in
+# the repository file: later org changes stop reaching it, and additive lists
+# are contributed twice. The functions below decide that per merge kind,
+# against the *inherited* configuration (``load_inherited_config``: defaults
+# plus org, no repository layer) and the repository file as it is on disk.
+
+# Top-level keys and tables of ``.zeppelin.toml`` whose content a save manages.
+# Every other key in an existing file is carried over verbatim.
+_MANAGED_TOP_LEVEL_KEYS = ("exclude_paths", "scan_history", "use_default_excludes", "cache")
+_MANAGED_TABLES = ("thresholds", "context_adjustment", "plugins")
+_THRESHOLD_FIELDS = ("high", "medium", "low")
+
+# Top-level ``false_positive_hints`` is a shorthand the loader fans out into
+# these additive plugin fields (see ``_apply_toml``).
+_HINT_SHORTHAND_TARGETS = frozenset(
+    {("presidio_pii", "false_positive_hints"), ("structured_pii", "false_positive_hints")}
+)
+
+_MISSING: Any = object()
+
+
+def _table(value: Any) -> dict[str, Any]:
+    """*value* if it is a TOML table, else an empty dict."""
+    return value if isinstance(value, dict) else {}
+
+
+def _string_list(value: Any) -> list[Any]:
+    """*value* if it is a list, else an empty list."""
+    return value if isinstance(value, list) else []
+
+
+def _override_belongs_to_repo(current: Any, inherited: Any, file_value: Any = _MISSING) -> bool:
+    """Whether an overriding (non-additive) value must be written to the repo file.
+
+    *file_value* is what the repository file on disk says for the key
+    (``_MISSING`` when it does not set it).
+
+    - The file sets the key and the screen still has that value: the user did
+      not touch it, so it is kept, whatever it equals. An explicit repo value
+      can be the only thing holding an org value out (also when it equals the
+      built-in default), and dropping it would change the effective config.
+    - Otherwise the value is written only when it differs from what the
+      repository inherits. A value the user changed to equal the inherited one
+      removes the override, so later org changes reach the repository again.
+    """
+    if file_value is not _MISSING and current == file_value:
+        return True
+    return current != inherited
+
+
+def _repo_list_entries(
+    current: list[Any],
+    inherited: list[Any],
+    explicit: list[Any],
+    covered: frozenset[Any] | set[Any] = frozenset(),
+) -> list[Any]:
+    """The repository's own entries of an additive list.
+
+    Additive lists accumulate across layers, so the repository contributes the
+    current entries the inherited layers did not, plus any entry its file
+    already lists explicitly (an explicit repo entry that the org also lists
+    survives). *covered* entries are contributed by another repo key that is
+    preserved as-is (the top-level ``false_positive_hints`` shorthand) and are
+    not repeated. Order follows *current*.
+    """
+    inherited_set = set(inherited)
+    explicit_set = set(explicit)
+    out: list[Any] = []
+    for entry in current:
+        if entry in out:
+            continue
+        if entry in explicit_set or (entry not in inherited_set and entry not in covered):
+            out.append(entry)
+    return out
+
+
+def _detectors_all_value(opt: "ConfigOption", file_value: Any) -> Any:
+    """The screen's "all detectors" (``None``) as the file would spell it.
+
+    A file list that already enables every detector (for example one an
+    earlier save wrote to override an org restriction) means the same as
+    "all". Returning it lets the untouched-value rule keep the list; turning
+    it into ``None`` would drop it, and an org restriction would come back.
+    """
+    if isinstance(file_value, list) and set(opt.choices or []) <= set(file_value):
+        return file_value
+    return None
+
+
+def _config_to_toml_dict(
+    config: ZeppelinConfig,
+    plugin_schemas: dict[str, list["ConfigOption"]],
+    *,
+    inherited: ZeppelinConfig | None = None,
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the repository-layer values of *config* as a TOML-writable dict.
+
+    *inherited* is the configuration the repository inherits (built-in
+    defaults plus the org layer, see ``load_inherited_config``); ``None``
+    means built-in defaults only. *existing* is the repository
+    ``.zeppelin.toml`` as parsed from disk, used to recognise values the
+    repository set explicitly. Rules per merge kind:
+
+    - Overriding values (global scalars, thresholds, context adjustment,
+      ``plugins.enabled``, plugin options): see ``_override_belongs_to_repo``.
+    - Additive lists (``exclude_paths`` and the plugin fields in
+      ``_ADDITIVE_LIST_FIELDS``): see ``_repo_list_entries``. For a field in
+      ``config.repo_list_entries`` (``presidio_pii.technical_terms``) the
+      repository's entries are those tracked entries plus any entry of the
+      merged list that no inherited layer provides.
+    - A ``None`` option value (other than "all detectors") is never written:
+      TOML has no null, so the key is left out and the inherited value applies.
+
+    Only keys this screen manages are returned; ``_merge_into_existing``
+    carries the rest of the existing file over.
+    """
+    from zeppelin.plugins.base import registry
+
+    builtin = ZeppelinConfig()
+    base = inherited if inherited is not None else builtin
+    existing = existing or {}
+    out: dict[str, Any] = {}
+
+    # --- top level ---
+    exclude = _repo_list_entries(
+        config.exclude_paths, base.exclude_paths, _string_list(existing.get("exclude_paths"))
+    )
+    if exclude:
+        out["exclude_paths"] = exclude
+    for name in ("scan_history", "use_default_excludes", "cache"):
+        current = getattr(config, name)
+        if _override_belongs_to_repo(current, getattr(base, name), existing.get(name, _MISSING)):
+            out[name] = current
+
+    # --- thresholds ---
+    existing_thr = _table(existing.get("thresholds"))
+    thr: dict[str, Any] = {}
+    for name in _THRESHOLD_FIELDS:
+        current = getattr(config.thresholds, name)
+        if _override_belongs_to_repo(
+            current, getattr(base.thresholds, name), existing_thr.get(name, _MISSING)
+        ):
+            thr[name] = current
+    if thr:
+        out["thresholds"] = thr
+
+    # --- context_adjustment (3 toggles edited here, numeric values hand-edited) ---
+    existing_ca = _table(existing.get("context_adjustment"))
+    ca: dict[str, Any] = {}
+    for f in fields(ContextAdjustmentConfig):
+        current = getattr(config.context_adjustment, f.name)
+        if _override_belongs_to_repo(
+            current,
+            getattr(base.context_adjustment, f.name),
+            existing_ca.get(f.name, _MISSING),
+        ):
+            ca[f.name] = current
+    if ca:
+        out["context_adjustment"] = ca
+
+    # --- plugins ---
+    existing_plugins = _table(existing.get("plugins"))
+    plugins_section: dict[str, Any] = {}
+
+    # ``None`` means "the default-enabled set"; compare as sets.
+    def _enabled_set(value: list[str] | None) -> set[str]:
+        return set(registry.default_names) if value is None else set(value)
+
+    current_enabled = _enabled_set(config.plugins_enabled)
+    file_enabled = existing_plugins.get("enabled", _MISSING)
+    if _override_belongs_to_repo(
+        current_enabled,
+        _enabled_set(base.plugins_enabled),
+        set(file_enabled) if isinstance(file_enabled, list) else file_enabled,
+    ):
+        # An unchanged set keeps the file's own spelling (order) of the list.
+        unchanged = isinstance(file_enabled, list) and set(file_enabled) == current_enabled
+        plugins_section["enabled"] = file_enabled if unchanged else sorted(current_enabled)
+
+    covered_hints = frozenset(_string_list(existing.get("false_positive_hints")))
+    for plugin_name in sorted(set(plugin_schemas) | set(config.plugin_configs)):
+        schema = {opt.key: opt for opt in plugin_schemas.get(plugin_name, [])}
+        pconf = config.plugin_configs.get(plugin_name, {})
+        bconf = base.plugin_configs.get(plugin_name, {})
+        rconf = _table(existing_plugins.get(plugin_name))
+        section: dict[str, Any] = {}
+        # Schema keys first (stable order), then hand-edited keys.
+        for key in [*schema, *(k for k in pconf if k not in schema)]:
+            default = schema[key].default if key in schema else _MISSING
+            current = pconf.get(key, default)
+            if current is _MISSING:
+                continue
+            inherited_value = bconf.get(key, default)
+            file_value = rconf.get(key, _MISSING)
+            if (plugin_name, key) in _ADDITIVE_LIST_FIELDS and isinstance(current, list):
+                covered = covered_hints if (plugin_name, key) in _HINT_SHORTHAND_TARGETS else set()
+                # A tracked field's repository entries are known; the merged
+                # list cannot tell a repo entry from an inherited one. An
+                # effective entry in no layer can only be the caller's own
+                # addition, so it is written too rather than lost.
+                own = config.repo_list_entries.get((plugin_name, key))
+                if own is not None:
+                    inherited_set = set(_string_list(inherited_value))
+                    own_set = set(own)
+                    current = [
+                        *own,
+                        *(e for e in current if e not in own_set and e not in inherited_set),
+                    ]
+                entries = _repo_list_entries(
+                    current,
+                    _string_list(inherited_value),
+                    _string_list(file_value),
+                    covered,
+                )
+                if entries:
+                    section[key] = entries
+                continue
+            opt = schema.get(key)
+            if current is None and opt is not None and opt.type == "detectors":
+                current = _detectors_all_value(opt, file_value)
+            if current is None and (opt is None or opt.type != "detectors"):
+                # TOML has no null: the only way to say "unset" is no key.
+                continue
+            if _override_belongs_to_repo(current, inherited_value, file_value):
+                if current is None and opt is not None and opt.type == "detectors":
+                    # ``None`` means "all detectors" and cannot be written to
+                    # TOML; it is written here only to override an inherited
+                    # restriction, so spell "all" out as the full choice list.
+                    current = list(opt.choices or [])
+                section[key] = current
+        if section:
+            plugins_section[plugin_name] = section
+
+    if plugins_section:
+        out["plugins"] = plugins_section
+
+    return out
+
+
+def _merge_into_existing(
+    existing: dict[str, Any],
+    managed: dict[str, Any],
+    plugin_schemas: dict[str, list["ConfigOption"]],
+) -> dict[str, Any]:
+    """Combine *managed* (from ``_config_to_toml_dict``) with the existing repo file.
+
+    Keys the screen does not manage (``[tui]``, the ``false_positive_hints``
+    shorthand, unknown keys) are kept verbatim, as are unknown keys inside
+    ``[thresholds]`` and ``[context_adjustment]``, non-table entries under
+    ``[plugins]``, and tables for plugins that have no schema and that
+    *managed* does not mention. Everything the screen manages is replaced by
+    *managed*: a managed key absent from it is removed from the file.
+    """
+    doc: dict[str, Any] = {
+        key: value
+        for key, value in existing.items()
+        if key not in _MANAGED_TOP_LEVEL_KEYS and key not in _MANAGED_TABLES
+    }
+    for key in _MANAGED_TOP_LEVEL_KEYS:
+        if key in managed:
+            doc[key] = managed[key]
+
+    known_fields = {
+        "thresholds": set(_THRESHOLD_FIELDS),
+        "context_adjustment": {f.name for f in fields(ContextAdjustmentConfig)},
+    }
+    for table, known in known_fields.items():
+        merged = {k: v for k, v in _table(existing.get(table)).items() if k not in known}
+        merged.update(managed.get(table, {}))
+        if merged:
+            doc[table] = merged
+
+    managed_plugins = managed.get("plugins", {})
+    plugins: dict[str, Any] = {}
+    for name, value in _table(existing.get("plugins")).items():
+        if name == "enabled" or name in managed_plugins:
+            continue
+        if not isinstance(value, dict) or name not in plugin_schemas:
+            plugins[name] = value
+    plugins.update(managed_plugins)
+    if plugins:
+        doc["plugins"] = plugins
+
+    return doc
+
+
+def _overwrite(path: Path, data: bytes) -> None:
+    """Write *data* over the file at *path* in place, then cut it to that length."""
+    with open(path, "r+b", buffering=0) as f:
+        view = memoryview(data)
+        while view:
+            view = view[f.write(view) :]
+        f.truncate()
+        os.fsync(f.fileno())
+
+
+def _write_settings_file(path: Path, data: bytes) -> None:
+    """Write the already-serialised *data* to the settings file at *path*.
+
+    - A symlink is followed: the real file is updated and the link is kept,
+      so a ``.zeppelin.toml`` that points at a shared file keeps doing so.
+    - An existing file that is not writable is refused with
+      ``PermissionError``, as an in-place write would be.
+    - A file with more than one hard link is written in place, so every
+      name sees the new content (replacing it would silently detach this
+      name from the others). The old bytes are kept in memory and written
+      back if the write fails part-way. That restore is best effort: it can
+      itself fail (for example on a full disk), and a reader can see the
+      partial content while it runs.
+    - Otherwise the content goes to a temporary file next to the real file,
+      which then replaces it atomically: readers see the old file or the
+      complete new one, and a failure leaves the old file untouched. The
+      temporary file is created with ``open(..., "xb")`` (umask-derived
+      mode); an existing file's mode is copied over.
+    """
+    target = Path(os.path.realpath(path))
+    if target.exists():
+        if not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        if target.is_file() and os.stat(target).st_nlink > 1:
+            old = target.read_bytes()
+            try:
+                _overwrite(target, data)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    _overwrite(target, old)
+                raise
+            return
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if target.exists():
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _uncleared_inherited_entries(
+    config: ZeppelinConfig,
+    inherited: ZeppelinConfig,
+    existing: dict[str, Any],
+) -> tuple[list[str], list[str]]:
+    """Additive-list entries the user removed that a save does not remove.
+
+    Additive lists only ever grow across layers, so a deleted entry comes back
+    on the next load when another source still contributes it. Two sources,
+    reported separately because the fix differs:
+
+    - *inherited*: contributed by the org layer or the shipped defaults. The
+      repository file cannot remove these at all.
+    - *shorthand*: contributed only by this file's own top-level
+      ``false_positive_hints``, which the screen preserves as-is. Removing
+      them from that key in this file works.
+
+    Each entry is ``"<field>: <entry>"`` (shorthand entries name the plugin
+    field the user edited). ``presidio_pii.technical_terms`` is skipped: its
+    editor shows inherited entries read-only and edits only the repository's
+    own entries, so no inherited entry can be removed there.
+    """
+    lost: list[str] = []
+    lost_shorthand: list[str] = []
+    for entry in inherited.exclude_paths:
+        if entry not in config.exclude_paths:
+            lost.append(f"exclude_paths: {entry}")
+    shorthand = _string_list(existing.get("false_positive_hints"))
+    for plugin_name, key in sorted(_ADDITIVE_LIST_FIELDS):
+        if (plugin_name, key) == ("presidio_pii", "technical_terms"):
+            continue
+        # A list editor that empties a list removes the key, so a missing key
+        # means "no entries" here.
+        current = config.plugin_configs.get(plugin_name, {}).get(key, [])
+        if not isinstance(current, list):
+            continue
+        sources = _string_list(inherited.plugin_configs.get(plugin_name, {}).get(key))
+        for entry in dict.fromkeys(sources):
+            if entry not in current:
+                lost.append(f"{plugin_name}.{key}: {entry}")
+        if (plugin_name, key) in _HINT_SHORTHAND_TARGETS:
+            for entry in dict.fromkeys(shorthand):
+                if entry not in current and entry not in sources:
+                    lost_shorthand.append(f"{plugin_name}.{key}: {entry}")
+    return lost, lost_shorthand
+
+
+def _has_org_layer(org_config_dir: Path | None) -> bool:
+    """Whether this session loaded an org layer (as ``load_inherited_config`` does)."""
+    return org_config_dir is not None and (org_config_dir / ".zeppelin.toml").is_file()
+
+
+def _order_like(doc: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    """*doc* with the key order of *existing*, at every table level.
+
+    Keys the existing file already has keep their place; new keys follow in
+    *doc*'s own order. A save therefore never reorders a hand-written file.
+    """
+    ordered: dict[str, Any] = {}
+    for key in [*(k for k in existing if k in doc), *(k for k in doc if k not in existing)]:
+        value = doc[key]
+        old = existing.get(key)
+        if isinstance(value, dict) and isinstance(old, dict):
+            value = _order_like(value, old)
+        ordered[key] = value
+    return ordered
+
+
+def _overriding_values(doc: dict[str, Any]) -> dict[str, Any]:
+    """Every overriding (non-additive) value in a ``.zeppelin.toml`` document, by dotted key."""
+    out: dict[str, Any] = {
+        k: doc[k] for k in ("scan_history", "use_default_excludes", "cache") if k in doc
+    }
+    for table in ("thresholds", "context_adjustment"):
+        for key, value in _table(doc.get(table)).items():
+            out[f"{table}.{key}"] = value
+    for name, value in _table(doc.get("plugins")).items():
+        if name == "enabled":
+            out["plugins.enabled"] = sorted(value) if isinstance(value, list) else value
+        elif isinstance(value, dict):
+            for key, option in value.items():
+                if (name, key) not in _ADDITIVE_LIST_FIELDS:
+                    out[f"plugins.{name}.{key}"] = option
+    return out
+
+
+def _new_org_overrides(
+    existing: dict[str, Any], doc: dict[str, Any], org_raw: dict[str, Any]
+) -> list[str]:
+    """Keys that override the org file's value after this save and did not before.
+
+    A repository value overrides the org value for the same key; when a save
+    starts such an override the user is told, because the org value stops
+    applying to this repository. Changing an existing override is not
+    reported again.
+    """
+    import json
+
+    before, after, org = (_overriding_values(d) for d in (existing, doc, org_raw))
+    return [
+        f"{key} = {json.dumps(value)} (org: {json.dumps(org[key])})"
+        for key, value in after.items()
+        if key in org and value != org[key] and (key not in before or before[key] == org[key])
+    ]
+
+
+def _removed_repo_overrides(existing: dict[str, Any], doc: dict[str, Any]) -> list[str]:
+    """Overriding keys the repository file sets that the new content *doc* drops.
+
+    Each entry is the key's dotted path (``thresholds.low``,
+    ``plugins.infrastructure.flag_common_defaults``). Additive lists are not
+    listed: their entries are reported by the list-specific notifications.
+    """
+    removed: list[str] = []
+    for key in ("scan_history", "use_default_excludes", "cache"):
+        if key in existing and key not in doc:
+            removed.append(key)
+    known_fields = {
+        "thresholds": _THRESHOLD_FIELDS,
+        "context_adjustment": tuple(f.name for f in fields(ContextAdjustmentConfig)),
+    }
+    for table, known in known_fields.items():
+        old, new = _table(existing.get(table)), _table(doc.get(table))
+        removed.extend(f"{table}.{k}" for k in old if k in known and k not in new)
+    old_plugins, new_plugins = _table(existing.get("plugins")), _table(doc.get("plugins"))
+    if "enabled" in old_plugins and "enabled" not in new_plugins:
+        removed.append("plugins.enabled")
+    for name, table_value in old_plugins.items():
+        if name == "enabled" or not isinstance(table_value, dict):
+            continue
+        new_table = _table(new_plugins.get(name))
+        removed.extend(
+            f"plugins.{name}.{k}"
+            for k in table_value
+            if (name, k) not in _ADDITIVE_LIST_FIELDS and k not in new_table
+        )
+    return removed
+
+
+def _inherited_additions(
+    config: ZeppelinConfig,
+    original: ZeppelinConfig,
+    inherited: ZeppelinConfig,
+    existing: dict[str, Any],
+) -> list[str]:
+    """Additive-list entries the user added that the inherited layers already provide.
+
+    Such an entry is not written (it would only duplicate the inherited one)
+    and still applies. *original* is the screen's config at load or last
+    save; an entry counts as added when the list now holds it more often than
+    then. For a field in ``repo_list_entries`` the repository's own entries
+    are compared, not the merged list. Each entry is ``"<field>: <entry>"``.
+    """
+    file_plugins = _table(existing.get("plugins"))
+
+    def _own(cfg: ZeppelinConfig, plugin_name: str, key: str) -> Any:
+        if (plugin_name, key) in config.repo_list_entries:
+            return cfg.repo_list_entries.get((plugin_name, key), [])
+        return cfg.plugin_configs.get(plugin_name, {}).get(key, [])
+
+    fields: list[tuple[str, Any, Any, Any, Any]] = [
+        (
+            "exclude_paths",
+            config.exclude_paths,
+            original.exclude_paths,
+            inherited.exclude_paths,
+            existing.get("exclude_paths"),
+        )
+    ]
+    for plugin_name, key in sorted(_ADDITIVE_LIST_FIELDS):
+        fields.append(
+            (
+                f"{plugin_name}.{key}",
+                _own(config, plugin_name, key),
+                _own(original, plugin_name, key),
+                inherited.plugin_configs.get(plugin_name, {}).get(key),
+                _table(file_plugins.get(plugin_name)).get(key),
+            )
+        )
+    found: list[str] = []
+    for label, current, before, from_inherited, explicit in fields:
+        if not isinstance(current, list):
+            continue
+        before = _string_list(before)
+        sources = set(_string_list(from_inherited))
+        explicit_set = set(_string_list(explicit))
+        for entry in dict.fromkeys(current):
+            if entry not in sources or entry in explicit_set:
+                continue
+            if current.count(entry) > before.count(entry):
+                found.append(f"{label}: {entry}")
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class RepoConfigSave:
+    """The outcome of :func:`save_repo_config`: the file written and what to tell the user.
+
+    Every list holds ``"<field>: <entry>"`` strings or dotted key paths, ready
+    to show; see the helper each comes from.
+    """
+
+    path: Path
+    # Overriding keys the file set that the save removed (``_removed_repo_overrides``).
+    removed: list[str]
+    # Added entries not written because an inherited layer provides them.
+    added_inherited: list[str]
+    # Deleted entries that still apply (``_uncleared_inherited_entries``).
+    uncleared: list[str]
+    from_shorthand: list[str]
+    # Whether the save compared against an org layer, not only built-in defaults.
+    has_org: bool
+    # Keys this save made differ from the org file's value, as
+    # ``"<key> = <value> (org: <value>)"`` (``_new_org_overrides``).
+    org_overrides: list[str] = field(default_factory=list)
+    # The repository entries written for each field in ``repo_list_entries``,
+    # what a reload records; a caller keeping the config should adopt them.
+    repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+
+
+def save_repo_config(
+    project_root: Path,
+    config: ZeppelinConfig,
+    plugin_schemas: dict[str, list["ConfigOption"]],
+    *,
+    org_config_dir: Path | None = None,
+    original: ZeppelinConfig | None = None,
+) -> RepoConfigSave:
+    """Write the repository-layer values of *config* to ``<project_root>/.zeppelin.toml``.
+
+    *config* is the merged configuration a user edited, loaded with
+    *org_config_dir*; *original* is the same configuration before the edits
+    (used only to report added entries an inherited layer already provides).
+    Keys the save does not manage are carried over from the existing file.
+    The whole document is serialised before the file is touched and then
+    replaces it atomically (see ``_write_settings_file``), so a failure at any
+    point leaves the existing file as it was; a hard-linked file is written in
+    place and restored best effort.
+
+    Raises:
+        ZeppelinConfigError: the existing repository file cannot be read or
+            parsed, or the org configuration is invalid. Nothing is written.
+        ModuleNotFoundError: ``tomli_w`` (the ``tui`` extra) is not installed.
+        Exception: serialising or writing failed (for example ``TypeError``
+            for a value TOML cannot represent, ``OSError`` from the disk).
+            The existing file is unchanged.
+    """
+    import tomli_w
+
+    path = project_root / ".zeppelin.toml"
+    # Refuse rather than treat an unparseable file as empty: that would
+    # overwrite its content.
+    try:
+        existing = _load_toml_file(path, "") or {}
+    except ZeppelinConfigError as exc:
+        raise ZeppelinConfigError(f"{exc}. Fix the file, then save again.") from exc
+
+    inherited = load_inherited_config(org_config_dir)
+    managed = _config_to_toml_dict(config, plugin_schemas, inherited=inherited, existing=existing)
+    doc = _order_like(_merge_into_existing(existing, managed, plugin_schemas), existing)
+    _write_settings_file(path, tomli_w.dumps(doc).encode("utf-8"))
+
+    org_raw: dict[str, Any] = {}
+    if org_config_dir is not None and _has_org_layer(org_config_dir):
+        org_raw = _load_toml_file(org_config_dir / ".zeppelin.toml", "org config ") or {}
+    written_plugins = _table(doc.get("plugins"))
+    uncleared, from_shorthand = _uncleared_inherited_entries(config, inherited, existing)
+    return RepoConfigSave(
+        path=path,
+        removed=_removed_repo_overrides(existing, doc),
+        added_inherited=_inherited_additions(
+            config, original if original is not None else config, inherited, existing
+        ),
+        uncleared=uncleared,
+        from_shorthand=from_shorthand,
+        has_org=_has_org_layer(org_config_dir),
+        org_overrides=_new_org_overrides(existing, doc, org_raw),
+        repo_list_entries={
+            (name, key): list(_string_list(_table(written_plugins.get(name)).get(key)))
+            for name, key in _REPO_TRACKED_LIST_FIELDS
+        },
+    )

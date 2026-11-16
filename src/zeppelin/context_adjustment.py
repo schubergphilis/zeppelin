@@ -620,7 +620,7 @@ def _apply_boost(
     """
     _set_original_confidence(finding)
     old = finding.confidence
-    finding.confidence = min(round(old + boost, 4), cap)
+    finding.confidence = _boosted(old, boost, cap)
     finding.metadata["file_type_adjustment"] = True
     finding.metadata["file_type"] = file_type
     finding.metadata["file_type_context"] = context
@@ -710,7 +710,7 @@ def _apply_cooccurrence_boosting(
         if boost > 0:
             _set_original_confidence(finding)
             old = finding.confidence
-            finding.confidence = min(round(old + boost, 4), config.boost_cap)
+            finding.confidence = _boosted(old, boost, config.boost_cap)
             finding.metadata["confidence_boost"] = round(boost, 2)
             finding.metadata["boost_reason"] = "co-occurring findings within 2 lines"
             logger.info(
@@ -753,6 +753,22 @@ def _is_test_path(file_path: str) -> bool:
 
 
 # ---- Helpers ----
+
+
+def _boosted(old: float, boost: float, cap: float) -> float:
+    """*old* raised by *boost*, at most to *cap*, rounded to 4 decimals.
+
+    A boost never lowers a confidence: one already at or above the cap is
+    kept. Before, the cap lowered it, so a cap below the trust thresholds
+    could suppress findings and turn a RED repository GREEN. A kept value is
+    only stripped of float noise (0.9500000000000001 becomes 0.95), which no
+    threshold can tell apart.
+    """
+    raised = min(round(old + boost, 4), cap)
+    if raised > old:
+        return raised
+    tidy = round(old, 4)
+    return tidy if abs(tidy - old) < 1e-9 else old
 
 
 def _set_original_confidence(finding: Finding) -> None:

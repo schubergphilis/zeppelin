@@ -23,7 +23,7 @@ You are the core engine developer for Zeppelin. You build the scanning pipeline,
 - Keep interfaces clean and minimal — plugins should be easy to write
 - Use modern Python 3.13+ throughout (type unions with `|`, dataclasses, protocols)
 - The pipeline must work end-to-end with the test plugin before adding complexity
-- Exit codes: 0 = GREEN, 1 = AMBER, 2 = RED, 255 = fatal plugin error (source of truth: `EXIT_CODES` in `src/zeppelin/cli.py`; documented in `docs/USERMANUAL.md` §12.1 "Exit codes")
+- Exit codes: 0 = GREEN, 1 = AMBER, 2 = RED, 255 = no classification produced: fatal plugin error or configuration error (source of truth: `EXIT_CODES` in `src/zeppelin/cli.py`; documented in `docs/USERMANUAL.md` §12.1 "Exit codes")
 - Configuration follows the hierarchy: built-in defaults → org `.zeppelin.toml` (`--org-config`, optional) → repo `.zeppelin.toml` → CLI flags (see "Configuration Hierarchy" in `docs/design/ARCHITECTURE.md`)
 
 ## Before finishing

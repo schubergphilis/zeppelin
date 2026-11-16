@@ -10,7 +10,7 @@ Removes duplicate findings produced by overlapping plugins so that each real-wor
 
 The system SHALL remove findings with duplicate IDs, keeping the finding with the highest confidence for each ID.
 
-When multiple findings share the same identity fingerprint (same rule_id, file_path, line_number, commit, and match), only the highest-confidence finding survives.
+Exactly one finding SHALL survive per ID. When duplicates differ in natural TLP level, the one of the higher level SHALL survive regardless of confidence. A shared ID means a shared rule_id, so this only happens with a forged cache entry; it keeps IDs unique and RED from turning AMBER.
 
 #### Scenario: duplicate ID keeps highest confidence
 
@@ -18,6 +18,12 @@ When multiple findings share the same identity fingerprint (same rule_id, file_p
 - AND finding A has confidence 0.95 and finding B has confidence 0.85
 - WHEN exact-ID deduplication runs
 - THEN only finding A (confidence 0.95) is retained
+
+#### Scenario: higher-confidence non-secret does not hide a secret
+
+- GIVEN a SECRET finding with confidence 0.9 and a PII finding with confidence 1.0 sharing one ID
+- WHEN exact-ID deduplication runs
+- THEN only the SECRET finding is retained
 
 #### Scenario: different files are not duplicates
 
@@ -37,6 +43,7 @@ When multiple findings share the same identity fingerprint (same rule_id, file_p
 - GIVEN zero findings
 - WHEN exact-ID deduplication runs
 - THEN zero findings are returned
+
 ### Requirement: csv-column-assignment
 
 The system SHALL assign csv_column_index to findings in CSV files based on the column where the match value appears.
@@ -61,9 +68,10 @@ CSV column indices are assigned between the two dedup passes. This ensures that 
 - AND two findings on the same line with the same match but different csv_column_index values
 - WHEN cross-plugin dedup runs
 - THEN both findings are retained because their grouping keys differ
+
 ### Requirement: cross-plugin-dedup
 
-The system SHALL group findings by (file_path, line_number, match, csv_column_index) and keep only the highest-confidence finding per group.
+The system SHALL group findings by (file_path, line_number, match, csv_column_index) and keep only the highest-confidence finding per group, except that when that finding has a lower natural TLP level than another member, the best member of the higher level is kept beside it.
 
 The system SHALL NOT group findings with line_number=None — they are always treated as unique.
 
@@ -90,6 +98,13 @@ When different plugins detect the same match value at the same location (file, l
 - WHEN cross-plugin dedup runs
 - THEN only finding B (confidence 0.95) is retained because the grouping key is (file, line, match, csv_column) not category
 
+#### Scenario: higher-confidence PII keeps the secret beside it
+
+- GIVEN a SECRET finding from gitleaks with confidence 0.7 at app.py:10 matching "a@b.com"
+- AND PII findings from regex_pii (0.95) and presidio (0.9) with the same location and match
+- WHEN cross-plugin dedup runs
+- THEN the gitleaks and regex_pii findings are retained and the presidio finding is dropped
+
 #### Scenario: same line different files not grouped
 
 - GIVEN finding A in a.py:5 matching "a@b.com"
@@ -109,6 +124,7 @@ When different plugins detect the same match value at the same location (file, l
 - GIVEN a single finding with no overlapping findings
 - WHEN cross-plugin dedup runs
 - THEN the finding is retained unchanged
+
 ### Requirement: pipeline-ordering
 
 The system SHALL run exact-ID dedup first, then CSV column assignment, then cross-plugin dedup.

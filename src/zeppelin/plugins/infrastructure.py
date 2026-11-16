@@ -112,7 +112,7 @@ def _make_validate_cidr(flag_common_defaults: bool) -> Callable[[str], float | N
     """Create a CIDR range validator."""
 
     # Import here to access the excluded networks for CIDR overlap checks.
-    from zeppelin.net_classify import _EXCLUDED_NETWORKS
+    from zeppelin.net_classify import EXCLUDED_NETWORKS
 
     def _validate(cidr_str: str) -> float | None:
         # Split into IP and prefix length
@@ -131,7 +131,7 @@ def _make_validate_cidr(flag_common_defaults: bool) -> Callable[[str], float | N
         # 10.0.0.0/16 is a real network range, not a placeholder IP.
 
         # Also exclude doc ranges in CIDR form
-        for excluded_net in _EXCLUDED_NETWORKS:
+        for excluded_net in EXCLUDED_NETWORKS:
             if network.subnet_of(excluded_net) or network.supernet_of(excluded_net):
                 return None
 
@@ -165,7 +165,7 @@ def _make_validate_public_cidr(
     flag_well_known_dns: bool,
 ) -> Callable[[str], float | None]:
     """Create a public CIDR validator — catches routable CIDR ranges not covered by cidr-range."""
-    from zeppelin.net_classify import _EXCLUDED_NETWORKS
+    from zeppelin.net_classify import EXCLUDED_NETWORKS
 
     def _validate(cidr_str: str) -> float | None:
         try:
@@ -187,7 +187,7 @@ def _make_validate_public_cidr(
             return None
 
         # Exclude doc ranges in CIDR form
-        for excluded_net in _EXCLUDED_NETWORKS:
+        for excluded_net in EXCLUDED_NETWORKS:
             if network.subnet_of(excluded_net) or network.supernet_of(excluded_net):
                 return None
 
