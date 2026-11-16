@@ -3723,3 +3723,9 @@ rule_id = 'hardcoded-secret'
 match = 'token = example-match\n"),'
 path = 'tests/test_undecodable_paths.py'
 reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Pw0rdSynth@{HOST}:5432/app'
+path = 'tests/test_cache_hardening.py'
+reason = 'Synthetic test fixture: connection string for the cached-versus-fresh scan comparison'

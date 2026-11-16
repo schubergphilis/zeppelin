@@ -246,7 +246,8 @@ class TestFindingId:
 class TestCacheFile:
     def test_round_trip_keeps_the_os_name_and_writes_valid_utf8(self, tmp_path: Path) -> None:
         cache = ScanCache()
-        cache.store(KEYSTORE_RAW, "secrets_regex", "h", "1", "c", [_finding(KEYSTORE_RAW)])
+        finding = dataclasses.replace(_finding(KEYSTORE_RAW), plugin="secrets_regex")
+        cache.store(KEYSTORE_RAW, "secrets_regex", "h", "1", "c", [finding])
         cache.store("caf\u00e9.txt", "secrets_regex", "h", "1", "c", [])
         path = tmp_path / "cache.json"
         cache.save(path)

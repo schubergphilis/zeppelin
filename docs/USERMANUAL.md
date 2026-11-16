@@ -1380,7 +1380,7 @@ zeppelin clean --refresh-cache   # full scan, fresh results overwrite the cache
 
 Reach for `--refresh-cache` when a stale-removal result looks wrong because you suspect the cache is misleading you — for example, results cached before a plugin's detection logic changed. `--no-cache` also forces a full scan, but it never writes the cache back, so the same misleading entries are still served to the next ordinary `zeppelin scan`. `--refresh-cache` repairs the cache in the same run that judges staleness, rather than requiring a separate priming scan that might not resolve to the same root or configuration.
 
-**`--dry-run` never writes the cache.** A preview has to leave the working tree alone, and `.zeppelin-cache.json` is part of it — teams commit that file, so a preview that rewrote it would dirty a tracked file and fail a CI step gated on `git diff --exit-code`. Under `--dry-run`, `clean` reads the cache but does not write it, and `--dry-run --refresh-cache` reads nothing either, so it keeps refresh's "do not trust the cache" behaviour without the write. That also means **`--dry-run --refresh-cache` does not repair a poisoned cache** — run `zeppelin clean --refresh-cache` for real, or `zeppelin scan --refresh-cache`, when repair is what you want. A configured `cache = "off"` is never upgraded for a preview, so the dry run reads exactly what the real run would.
+**`--dry-run` never writes the cache.** A preview has to leave the working tree alone, and `.zeppelin-cache.json` is part of it — where a team has committed that file (possible, though not recommended), a preview that rewrote it would dirty a tracked file and fail a CI step gated on `git diff --exit-code`. Under `--dry-run`, `clean` reads the cache but does not write it, and `--dry-run --refresh-cache` reads nothing either, so it keeps refresh's "do not trust the cache" behaviour without the write. That also means **`--dry-run --refresh-cache` does not repair a poisoned cache** — run `zeppelin clean --refresh-cache` for real, or `zeppelin scan --refresh-cache`, when repair is what you want. A configured `cache = "off"` is never upgraded for a preview, so the dry run reads exactly what the real run would.
 
 ### When stale removal is skipped
 
@@ -1774,12 +1774,21 @@ All inputs are optional — defaults give you full scanning out of the box.
 |-------|---------|-------------|
 | `python-version` | `"3.13"` | Python version to use |
 | `gitleaks-version` | `"8.30.0"` | Gitleaks version to install |
+| `gitleaks-sha256` | digest of the 8.30.0 tarball | SHA-256 of `gitleaks_<version>_linux_x64.tar.gz`. Required when you change `gitleaks-version` |
 | `spacy-model-version` | `"3.8.0"` | spaCy English NER model version |
+| `spacy-model-sha256` | digest of the 3.8.0 wheel | SHA-256 of `en_core_web_lg-<version>-py3-none-any.whl`. Required when you change `spacy-model-version` |
 | `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
 | `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+| `scan-args` | `""` | Additional arguments for `zeppelin scan`. Bash evaluates them as written, so quotes and redirections work; never put untrusted text such as a PR title in them |
 
 `presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
-| `scan-args` | `""` | Additional arguments for `zeppelin scan` |
+
+The gitleaks tarball and the spaCy model wheel are downloaded from their GitHub releases and checked against a pinned SHA-256 before they are used; a download that does not match fails the job. The default digests belong to the default versions. If you set `gitleaks-version` or `spacy-model-version` to another version, also set the matching `-sha256` input, or the action fails at its first step with an error that names the file to hash. Take the digest from a download you trust, and for gitleaks compare it with the release's `gitleaks_<version>_checksums.txt`:
+
+```bash
+curl -sSfLO https://github.com/gitleaks/gitleaks/releases/download/v8.29.0/gitleaks_8.29.0_linux_x64.tar.gz
+sha256sum gitleaks_8.29.0_linux_x64.tar.gz
+```
 
 #### Examples
 
@@ -1801,20 +1810,26 @@ All inputs are optional — defaults give you full scanning out of the box.
   with:
     scan-args: "--verbose --show-allowed"
 
+# Another gitleaks version needs its digest too
+- uses: schubergphilis/zeppelin/.github/actions/scan@main
+  with:
+    gitleaks-version: "8.29.0"
+    gitleaks-sha256: "<sha256 of gitleaks_8.29.0_linux_x64.tar.gz>"
+
 # Pin to a specific Zeppelin version
 - uses: schubergphilis/zeppelin/.github/actions/scan@v4.0.0
 ```
 
 #### How the action works
 
-1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and fails otherwise
+1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and that a changed tool version comes with its digest, and fails otherwise
 2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
-4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
+3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio`, `spacy-model-version` and `spacy-model-sha256` inputs
+4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv; pip rejects a model wheel that does not match `spacy-model-sha256`
 5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
 6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
-7. Installs gitleaks
-8. Runs `zeppelin scan . --non-interactive`
+7. Downloads gitleaks, checks the tarball against `gitleaks-sha256`, and only then extracts it
+8. Runs `zeppelin scan . --non-interactive`, adding `--no-cache` unless `scan-args` holds `--changed-since` (a diff scan, which never uses the cache) or a cache flag of its own: a `.zeppelin-cache.json` in the checkout must not decide a CI result. The action never restores a scan cache, so with `--cache-readonly` in `scan-args` the only cache read is one committed to the checkout; the step then prints a warning that the result depends on that file. `--refresh-cache` serves no cached results, so it gets no warning
 9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
 
 Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
@@ -1847,7 +1862,7 @@ Upload findings to GitHub's Security tab:
 ### Failing only on RED (allowing AMBER)
 
 ```bash
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 EXIT=$?
 if [ $EXIT -eq 0 ] || [ $EXIT -eq 1 ]; then
   # GREEN (0) or AMBER (1) — continue
@@ -1865,11 +1880,7 @@ zeppelin:
   image: python:3.13
   script:
     - pip install .
-    - zeppelin scan . --non-interactive
-  cache:
-    key: zeppelin-cache
-    paths:
-      - .zeppelin-cache.json
+    - zeppelin scan . --non-interactive --no-cache
 ```
 
 ### 12.2 Organization-wide
@@ -2275,52 +2286,23 @@ cache = "auto"       # default — read and write
 
 ### The cache file
 
-The cache is stored in `.zeppelin-cache.json` at the repository root. It is excluded from scanning by default, so it will never appear as a finding.
+The cache is stored in `.zeppelin-cache.json` at the repository root. It is excluded from scanning by default, so it will never appear as a finding. Add it to `.gitignore`, together with the temporary file a write can leave behind (`.zeppelin-cache.json.*.tmp`):
 
-The cache file uses relative paths and is safe to commit to git. Committing it lets CI/CD benefit from work done in a developer's local scan without needing to restore a pipeline artifact.
-
-**Whether to commit `.zeppelin-cache.json`** is a team decision:
-
-- **Commit it**: CI/CD gets the full benefit of incremental scanning with zero pipeline setup. The tradeoff is that the file changes on every scan and adds noise to commits.
-- **Use a pipeline artifact cache**: Keep `.zeppelin-cache.json` in `.gitignore` and restore it via your CI/CD platform's artifact caching. Cleaner git history, but requires pipeline configuration.
-- **Neither**: The cache is rebuilt from scratch on every CI/CD run. Useful for auditing — guarantees CI always re-scans everything.
-
-### CI/CD workflow with pipeline artifact cache
-
-#### GitHub Actions
-
-```yaml
-- name: Restore scan cache
-  uses: actions/cache@v4
-  with:
-    path: .zeppelin-cache.json
-    key: zeppelin-${{ hashFiles('**/*.py', '**/*.toml', '**/*.env') }}
-    restore-keys: |
-      zeppelin-
-
-- name: Scan repository
-  run: zeppelin scan . --non-interactive
-
-- name: Save scan cache
-  if: always()
-  uses: actions/cache/save@v4
-  with:
-    path: .zeppelin-cache.json
-    key: zeppelin-${{ hashFiles('**/*.py', '**/*.toml', '**/*.env') }}
+```gitignore
+.zeppelin-cache.json
+.zeppelin-cache.json.*.tmp
 ```
 
-#### GitLab CI
+**The cache file holds unmasked findings.** To replay a finding, the cache needs its raw match: finding ids, allow-list entries and unmasking in the TUI all depend on it. Everything else is reduced to what a report prints (descriptions and metadata pass through the same redaction as every output format; the surrounding source lines are not stored). Treat the file like the secrets it lists: it is written with mode `0600`, and it should not leave the machine it was written on.
 
-```yaml
-zeppelin:
-  script:
-    - pip install .
-    - zeppelin scan . --non-interactive
-  cache:
-    key: zeppelin-cache
-    paths:
-      - .zeppelin-cache.json
-```
+**Committing the cache is possible but not recommended.** It used to be suggested as a way to speed up CI/CD; pull requests are now scanned diff-only (`--changed-since`), which needs no cache. Two reasons not to commit it:
+
+- *It is untrusted input.* Anyone who can commit can write the file, and a well-formed cache entry is replayed without rescanning its file — that is what a cache is for. An entry can claim no findings, fewer findings, a lower confidence (within 0–1), or a different rule for a file, and it can relabel or hide what a detector that never uses the cache (gitleaks) reports at the same place: a forged finding at that place can absorb it in deduplication, under a rule that an allow entry accepts. Zeppelin validates every entry when it loads the cache, and rejects an entry it could not have written itself (a malformed field, a finding attributed to another file or plugin, a confidence outside 0–1, metadata or a description that is not what a report would print), rescanning that file instead. That stops a cache from crashing a scan or inventing values, but no check can tell a forged claim from a real one without rescanning the file. A result read from a cache is only as trustworthy as everyone who can write that file — for a committed cache, everyone who can commit to the repository.
+- *It holds unmasked findings* (see above), so committing it publishes every secret it lists to everyone who can read the repository and its history.
+
+For the same reasons, CI/CD and any scan whose result is relied on should pass `--no-cache` (the composite GitHub Action does for full scans). Diff scans already run without the cache.
+
+**Zeppelin never follows a link at the cache path.** If `.zeppelin-cache.json` is a symlink (or anything other than a regular file), it is neither read nor written: the scan warns and runs without the cache. A write goes to a new file in the same directory, which only then gets the cache's name, so a hard link at that path, or a symlink put there while the scan runs, is replaced rather than written through. On Linux that file has no name until it is complete, so a scan killed mid-write leaves nothing behind; elsewhere (or on a file system without `O_TMPFILE`) a hard kill can leave `.zeppelin-cache.json.<random>.tmp`, an ordinary file that the next scan scans and reports — delete it. A cache file in the format of an older Zeppelin version is discarded and rebuilt on the next `auto` scan.
 
 ### Plugin opt-out
 
@@ -2436,7 +2418,7 @@ Alternatively, accept the broad scan — AI agents see all files, so broad scann
 
 ### "The scan is slow on a large repository"
 
-1. The scan cache handles this automatically after the first run — only changed files are re-scanned. See [Section 13](#13-scan-cache).
+1. Locally, the scan cache handles this after the first run — only changed files are re-scanned. See [Section 13](#13-scan-cache). In CI/CD, scan pull requests diff-only with `--changed-since`.
 2. Ensure `.venv/`, `node_modules/`, and build outputs are excluded (they are by default).
 3. Add large generated directories to `exclude_paths` in `.zeppelin.toml`.
 4. Disable plugins you do not need: `--disable-plugin presidio_pii` (the NER plugin is the slowest on first run).
@@ -2444,7 +2426,7 @@ Alternatively, accept the broad scan — AI agents see all files, so broad scann
 ### "I need AMBER to also fail CI"
 
 ```bash
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 EXIT=$?
 if [ $EXIT -ne 0 ]; then
   echo "Scan returned non-GREEN result (exit $EXIT)"
@@ -2455,7 +2437,7 @@ fi
 Or simply:
 
 ```bash
-zeppelin scan . --non-interactive  # any non-zero exit fails the pipeline
+zeppelin scan . --non-interactive --no-cache  # any non-zero exit fails the pipeline
 ```
 
 ### "Can I use Zeppelin as a library?"
@@ -2979,6 +2961,12 @@ AI coding agents like [Claude Code](https://docs.anthropic.com/en/docs/claude-co
 
 The hooks are project-scoped — they apply only to the repository where you install them, not globally.
 
+> **Start Claude Code in the directory that holds `.claude/settings.json`** (normally the repository root). Claude Code reads the shared project settings only from the directory it is started in. Started from a subdirectory, it does not load them, so **neither hook runs** and `@file` content and file reads reach the API unscanned, with no error. `onFailure` cannot catch this, because no hook is configured in that session.
+>
+> To cover sessions started anywhere, install the hooks in your user settings (`~/.claude/settings.json`) or, organisation-wide, in managed settings (`/etc/claude-code/managed-settings.json` on Linux, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS). Copy the scripts to a fixed location such as `~/.claude/hooks/` and use that absolute path in `command` instead of `${CLAUDE_PROJECT_DIR}`. The hooks then run in every project on the machine.
+
+**Requirements:** Claude Code v2.1.295 or later (for `onFailure`, see below), and `python3` and `zeppelin` on the `PATH` of the shell Claude Code runs hooks in.
+
 **Step 1: Copy the hook scripts**
 
 ```bash
@@ -2998,7 +2986,11 @@ Copy the example settings into `.claude/settings.json` in your project root (cre
 cp docs/examples/claude-code/settings.json .claude/settings.json
 ```
 
-See [`docs/examples/claude-code/settings.json`](../examples/claude-code/settings.json) for the full configuration.
+See [`docs/examples/claude-code/settings.json`](../examples/claude-code/settings.json) for the full configuration. Each hook entry sets:
+
+- **`"command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/..."`** — an absolute path to the script. `CLAUDE_PROJECT_DIR` is the directory the session was started in, so the hook still starts after the working directory changes during the session. The quotes keep a project path with spaces intact.
+- **`"onFailure": "block"`** — if a hook cannot start (script missing or not executable), times out, or exits with an unexpected code, Claude Code blocks the prompt or the read instead of letting it through. This field needs Claude Code v2.1.295 or later; older versions let the action proceed when a hook fails.
+- **`"timeout": 120`** on the prompt gate — Claude Code's default for `UserPromptSubmit` hooks is 30 seconds, which a prompt with several `@file` references can exceed on the first scan of a session. With `onFailure` set, a timeout blocks the prompt.
 
 **Step 3: Commit**
 
@@ -3020,7 +3012,20 @@ When you submit a prompt:
 3. If any file is RED or AMBER, the prompt is blocked with a summary of findings
 4. If all files are GREEN (or no `@file` references are present), the prompt proceeds normally
 
-This catches the case where `@file` injects file content directly into the prompt, bypassing the Read tool entirely.
+This catches the case where `@file` injects file content directly into the prompt, bypassing the Read tool entirely (Claude Code does not run `PreToolUse` hooks for `@` mentions).
+
+References are resolved the way Claude Code resolves them, so every form that attaches a file is scanned:
+
+| Prompt text | File scanned |
+|---|---|
+| `look at @app.env, then ...`, `what is in @app.env?` | `app.env` (trailing punctuation dropped) |
+| `@"my notes.txt"` | `my notes.txt` (quoted path with spaces) |
+| `@app.env#L1-5` | `app.env` (line range dropped) |
+| `@~/project/app.env`, `@/abs/path/app.env` | home-relative and absolute paths |
+| `@./config/../app.env` | `app.env` (`.` and `..` resolved lexically, as Claude Code does) |
+| `@~name/app.env` | `~name/app.env` below the working directory (only `~` and `~/` mean the home directory) |
+
+A reference that still does not match a file is retried with shorter forms (for example `@app.env's` scans `app.env`). Email addresses such as `jan@devries.nl` are not references. Directory references are not scanned: Claude Code attaches a file listing for them, not file content.
 
 #### Pre-read gate (PreToolUse → Read)
 
@@ -3029,13 +3034,14 @@ When Claude attempts to read a file:
 1. The hook runs `zeppelin scan <file>` in the background
 2. **GREEN (exit 0)**: read proceeds normally
 3. **RED (exit 2)**: read is blocked. Claude sees an error message and cannot access the file content. The user is told to run `zeppelin scan` or `zeppelin interactive` to review the findings
-4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read
+4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read. The hook returns `permissionDecision: "ask"` inside `hookSpecificOutput`, the shape Claude Code reads for `PreToolUse`. In non-interactive mode (`claude -p`) nobody can answer the prompt, so the read is denied
+5. **Any other exit code** (the scan failed): read is blocked
 
 This is the strongest guardrail — it prevents file content from ever being sent to the Claude API.
 
 ### Performance
 
-Both hooks scan individual files with all plugins enabled, including presidio NER for person name detection. The prompt gate may scan multiple files if the prompt contains several `@file` references. The first scan in a session may have a small delay while the spaCy model loads; subsequent scans use the cache and complete in well under a second.
+Both hooks scan individual files with all plugins enabled, including presidio NER for person name detection. The prompt gate may scan multiple files if the prompt contains several `@file` references. The first scan in a session may have a small delay while the spaCy model loads; subsequent scans use the cache and complete in well under a second. The example settings give the prompt gate 120 seconds; raise `timeout` if your prompts routinely reference many large files.
 
 ### Ensuring `zeppelin` is on the PATH
 
@@ -3052,14 +3058,19 @@ If `which zeppelin` works in your terminal but hooks silently do nothing, this i
 **Virtual environment** — if Zeppelin is installed in a project-local venv, the hooks won't find it unless the venv is activated. You can work around this by editing the hook scripts to use the full path:
 
 ```bash
-# Replace: command -v zeppelin &>/dev/null || exit 0
-# With:
-ZEPPELIN="/path/to/your/venv/bin/zeppelin"
-[ -x "$ZEPPELIN" ] || exit 0
-# Then use $ZEPPELIN instead of zeppelin in the scan command
+# Simplest: put the venv first on the PATH near the top of each hook script
+export PATH="/path/to/your/venv/bin:$PATH"
 ```
 
-**Fail-closed behavior** — if `zeppelin` is not found, both hooks block the action with an error message explaining the issue. This ensures a misconfigured PATH never silently degrades to "no scanning."
+Keep the `command -v zeppelin` check in the scripts: it is what blocks the action when the path is wrong.
+
+**Fail-closed behavior** — both hooks block the action with an error message when:
+
+- `zeppelin` or `python3` is not on the PATH (the prompt gate then blocks every prompt, not only prompts with `@file` references, so a broken setup shows up immediately);
+- the hook input cannot be parsed, or a scan exits with an unexpected code or unreadable output;
+- the hook itself crashes, cannot start, or times out (the last two through `"onFailure": "block"` in the settings).
+
+Once the hooks are loaded, a broken setup therefore never silently degrades to "no scanning". The one silent gap is a session in which the hooks are not loaded at all: Claude Code started outside the directory that holds `.claude/settings.json` (see [Setup](#setup)).
 
 ### Customization
 
@@ -3071,7 +3082,7 @@ ZEPPELIN="/path/to/your/venv/bin/zeppelin"
 zeppelin scan "$FILE_PATH" --format json --non-interactive --disable-plugin gitleaks
 ```
 
-**Use for the whole team vs. personal** — `.claude/settings.json` is project-scoped and shared via git. If you want hooks only for yourself (not the team), use `.claude/settings.local.json` instead — it is gitignored by Claude Code.
+**Use for the whole team vs. personal** — `.claude/settings.json` is project-scoped and shared via git. If you want hooks only for yourself (not the team), use `.claude/settings.local.json` instead — it is gitignored by Claude Code. Claude Code also reads that file from the repository root when started in a subdirectory, but `${CLAUDE_PROJECT_DIR}` is then the subdirectory, so the script is not found and `onFailure` blocks every prompt and read. Start at the repository root, or use an absolute script path there.
 
 ### Limitations
 
@@ -3177,7 +3188,7 @@ In practice, `presidio_pii` is almost always the dominant cost. It runs Microsof
 
 ### Remedies for slow scans (especially in CI/CD)
 
-**Commit `.zeppelin-cache.json` to the repository.** This is the most effective remedy for CI/CD. On the first run after a commit, only new or changed files are scanned; the rest are cache hits. Subsequent runs reuse the committed cache, so the CI/CD job only pays for files that actually changed. See [Section 13](#13-scan-cache) for the trade-offs between committing the cache file versus using a pipeline artifact cache.
+**Scan pull requests diff-only.** `--changed-since <base>` scans only the files a pull request changed, which is what keeps CI/CD fast; the reusable workflow does this for pull requests. Full scans in CI/CD run with `--no-cache`. Committing `.zeppelin-cache.json` to speed them up is not recommended: the file holds unmasked findings and is untrusted input, see [The cache file](#the-cache-file). Locally, the cache makes every scan after the first incremental.
 
 **Understand cache invalidation.** A cached entry is reused only when three things are unchanged: the file content (SHA-256 hash), the plugin's `version` string, and the plugin configuration. When a Zeppelin upgrade bumps plugin versions, the cache for those plugins is invalidated and the next run re-scans everything. This is correct behavior — new detection logic must run against all files — but it means the run immediately after an upgrade will be slower. Subsequent runs return to incremental speed.
 

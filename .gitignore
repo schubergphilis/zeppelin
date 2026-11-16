@@ -11,6 +11,7 @@ build/
 
 # Zeppelin scan cache
 .zeppelin-cache.json
+.zeppelin-cache.json.*.tmp
 
 # Local Claude Code settings (machine-specific paths)
 .claude/settings.local.json

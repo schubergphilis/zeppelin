@@ -450,7 +450,7 @@ The `result-json` payload includes a top-level `scan_mode` field (`"full"`, `"di
 [CSV column assignment]          Assign csv_column_index to findings in CSV files
          |
          v
-[Cross-plugin deduplication]     Same (file, line, match, csv_column) → keep highest confidence
+[Cross-plugin deduplication]     Same (file, line, match, csv_column) → keep highest confidence (never hiding a RED finding)
          |
          v
 [Context-aware confidence]       Four passes: structured lowering → file-type adjustment →
@@ -726,6 +726,8 @@ Business header examples: `order_id`, `transaction_id`, `amount`, `price`, `time
 
 **CSV column-aware dedup** — a pipeline step (`_assign_csv_columns`) runs before cross-plugin dedup to assign a `csv_column_index` to each finding in CSV files. The cross-plugin dedup key is `(file_path, line_number, match, csv_column_index)`, grouping by the matched text rather than by category. This means different PII types on the same line (e.g., a BSN, an IBAN, and an email in a SQL INSERT) each survive as distinct findings — only exact duplicate matches from overlapping plugins are collapsed. Non-CSV files are unaffected (`csv_column_index` is `None`).
 
+Both dedup passes keep the highest-confidence finding of a group, but a finding never hides one of a higher natural TLP level. In the cross-plugin pass, when a non-secret outranks a secret, the best RED finding is kept beside it; in the exact-id pass exactly one finding survives per id, the RED one if there is one (a shared id means a shared rule_id, which real plugins report under one category only). No real file produces a mixed-level group today (none in either corpus, uncached, cached or partly cached); the rule is defence in depth against a forged cache entry. It does not stop a forged *secret*: see the cache trust section.
+
 **Multi-column match priority** — when a value appears in multiple CSV columns, the highest-impact column is used for adjustment: PII > business > unclassified. This prevents incorrect lowering when a value appears in both a PII column and a business column.
 
 Confidence adjustment by column type:
@@ -856,11 +858,15 @@ The scanner checks `supports_cache` via `getattr(plugin, "supports_cache", True)
 
 ### Cache file
 
-The cache is stored in `.zeppelin-cache.json` at the repository root. It is a JSON file with a version field and a nested structure of `file_path -> plugin_name -> {file_hash, plugin_version, findings}`.
+The cache is stored in `.zeppelin-cache.json` at the repository root. It is a JSON file with a version field (currently 2) and a nested structure of `file_path -> plugin_name -> {file_hash, plugin_version, config_hash, findings}`. A file with another version is discarded and rebuilt.
 
 `.zeppelin-cache.json` is excluded from scanning by default (it is added to the default exclude list alongside `.git/` and `.venv/`).
 
-The cache file can be committed to git so that CI/CD pipelines benefit from a developer's local scan. Alternatively, use a pipeline artifact cache (GitHub Actions `actions/cache`, GitLab CI `cache:`) to restore it between runs without committing it. Both patterns are valid — see the User Manual for CI/CD workflow examples.
+**What a cached finding holds.** The raw `match` (finding ids, allow-list matching and TUI unmasking need it), the classification and location fields, and the description and metadata *as every report prints them* (`zeppelin.redaction`): undeclared metadata keys become `[redacted-key-N]` placeholders and the raw match is masked in the description. `context` is not stored. Replay is therefore indistinguishable in every output from a fresh scan, but the file still holds every finding's raw match, so it is written with mode `0600`.
+
+**File safety.** The file lives in the scanned tree, so its path may be a planted symlink. It is read and written only relative to a descriptor of the scan root opened with `O_NOFOLLOW`; a cache path that is not a regular file is neither read nor written. A write goes to a new `0600` file in the same directory that gets the cache path's name only when complete, so a link at that path is replaced, never written through, also if it appears mid-scan. Where the file system supports it, the file is opened `O_TMPFILE` (unnamed) and linked in with `linkat(AT_SYMLINK_FOLLOW)` through `/proc/self/fd` (no privileges needed, unlike `AT_EMPTY_PATH`): directly to the cache name if none exists, otherwise to a unique temporary name that is renamed over it at once, so a killed scan leaves nothing. Elsewhere it is a named `O_CREAT | O_EXCL | O_NOFOLLOW` temporary file, removed on any exception; a hard kill can leave it behind as an ordinary file, which the next scan scans (fail safe). Temporary-file names are not excluded from scanning: a committed file with such a name is scanned like any other. Platforms without `dir_fd` support fall back to the same checks on paths.
+
+**Trust.** The cache is untrusted input: anyone who can commit can write it. Loading rejects (and rescans the file of) any entry the scanner could not have written: a missing or extra field, a value of the wrong type, an unknown category or severity, a confidence outside 0–1 or not finite, a line number below 1, a finding whose `file_path` or `plugin` differs from the entry's key, or a description or metadata that is not a fixed point of the report projection. Any content of the file that cannot be parsed or validated (including nesting deep enough to exhaust the recursion limit) discards the entry or the whole cache, never the scan. What validation cannot catch is a well-formed entry that claims no findings, fewer findings, a lower confidence (within 0–1), or a different rule for a file: proving that wrong means rescanning, which is what the cache avoids. Plugins do not expose a reliable rule→category catalogue (`secrets_regex` declares `categories = [SECRET]` but also emits INFRASTRUCTURE host findings), so a replayed finding's category is not checked against its rule. Nor is a detector that never uses the cache (gitleaks) protected: a forged finding at the same place can absorb what it reports, for example a SECRET under a rule that an allow entry accepts. The cache is therefore trusted input: whoever can write it can change the result. Committing it is not recommended, and CI/CD and any run whose result is relied on use `--no-cache` (the composite action adds it for full scans).
 
 ### Plugin versioning and cache correctness
 
