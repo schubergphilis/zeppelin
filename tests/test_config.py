@@ -238,11 +238,9 @@ class TestPluginConfigDispatch:
 
     def test_plugin_specific_subtable_dispatched(self, tmp_path):
         """Scenario: plugin-specific subtable is dispatched."""
-        (tmp_path / ".zeppelin.toml").write_text(
-            '[plugins.gitleaks]\nbinary = "/opt/acme/bin/gitleaks"\n'
-        )
+        (tmp_path / ".zeppelin.toml").write_text("[plugins.gitleaks]\ntimeout = 120\n")
         cfg = load_config(tmp_path)
-        assert cfg.plugin_config("gitleaks") == {"binary": "/opt/acme/bin/gitleaks"}
+        assert cfg.plugin_config("gitleaks") == {"timeout": 120}
 
     def test_enabled_list_and_plugin_config_coexist(self, tmp_path):
         """Scenario: enabled list and plugin config coexist."""
@@ -779,12 +777,12 @@ class TestOrgConfigMerge:
         repo_dir = tmp_path / "repo"
         repo_dir.mkdir()
         (org_dir / ".zeppelin.toml").write_text(
-            '[plugins.gitleaks]\nbinary = "/opt/acme/bin/gitleaks"\nmin_confidence = 0.2\n'
+            "[plugins.gitleaks]\ntimeout = 120\nmin_confidence = 0.2\n"
         )
-        (repo_dir / ".zeppelin.toml").write_text('[plugins.gitleaks]\nbinary = "gitleaks"\n')
+        (repo_dir / ".zeppelin.toml").write_text("[plugins.gitleaks]\ntimeout = 60\n")
         cfg = load_config(repo_dir, org_config_dir=org_dir)
         assert cfg.plugin_config("gitleaks") == {
-            "binary": "gitleaks",
+            "timeout": 60,
             "min_confidence": 0.2,
         }
 

@@ -8,15 +8,15 @@ Wraps the Gitleaks CLI tool to detect secrets in a repository. Converts Gitleaks
 
 ### Requirement: cli-invocation
 
-The system SHALL locate the gitleaks binary via `shutil.which` using the configured binary path (default: "gitleaks").
+The system SHALL locate the gitleaks binary as `binary-lookup` specifies, taking its name from the `ZEPPELIN_GITLEAKS_BINARY` environment variable when set and otherwise from the `binary` option (default: "gitleaks").
 
-The system SHALL raise `PluginInitError` (plugin name "gitleaks") with installation guidance when the binary is not found in PATH — the detector cannot start. Under the fatal-plugin-error policy a configured, default-enabled detector that cannot run MUST fail the scan loudly rather than return an empty result that a clean verdict would hide. Operators who do not want secret scanning MUST disable the plugin explicitly (`--disable-plugin gitleaks` or configuration).
+The system SHALL raise `PluginInitError` (plugin name "gitleaks") with installation guidance when the binary is not found — the detector cannot start. Under the fatal-plugin-error policy a configured, default-enabled detector that cannot run MUST fail the scan loudly rather than return an empty result that a clean verdict would hide. Operators who do not want secret scanning MUST disable the plugin explicitly (`--disable-plugin gitleaks` or configuration).
 
-The system SHALL invoke `gitleaks detect` with `--source`, `--report-format json`, and `--report-path` pointing to a temporary file.
+The system SHALL invoke `gitleaks detect` with `--source`, `--report-format json`, `--report-path` pointing to a temporary file, and the flags `repository-suppressions-ignored` specifies.
 
 The system SHALL always run gitleaks over the working tree, with `--no-git`. When `context.scan_history` is True the system SHALL run gitleaks a second time, without `--no-git`, over the git history (see `history-scan`). The history run SHALL add to the working-tree run and never replace it, so files that are not committed are scanned in either case.
 
-The system SHALL append any user-configured `extra_args` to the command.
+The system SHALL append the arguments of the `ZEPPELIN_GITLEAKS_EXTRA_ARGS` environment variable, split like a POSIX shell would, when it is set, and otherwise the configured `extra_args`, after its own flags, so that a `--config` there takes precedence over the built-in rules. An `ZEPPELIN_GITLEAKS_EXTRA_ARGS` value that cannot be split SHALL raise `PluginInitError`.
 
 The system SHALL treat exit code 0 (no findings) and exit code 1 (findings found) as normal completion of each run. What a report must hold after each exit code is specified in `report-parsing`.
 
@@ -34,7 +34,7 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 
 #### Scenario: binary not installed raises
 
-- GIVEN gitleaks is not found in PATH
+- GIVEN gitleaks is not found in any absolute PATH entry
 - WHEN scan() is called
 - THEN `PluginInitError` is raised with plugin name "gitleaks" and a message that includes installation guidance and the `--disable-plugin gitleaks` opt-out
 
@@ -109,9 +109,15 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 
 #### Scenario: extra_args passed to command
 
-- GIVEN extra_args is configured as ["--config", "custom.toml"]
+- GIVEN extra_args is configured as ["--config", "/etc/acme/gitleaks.toml"]
 - WHEN gitleaks detect is invoked
-- THEN the command includes "--config" and "custom.toml"
+- THEN the command ends with "--config" and "/etc/acme/gitleaks.toml", after the built-in rules' `--config`
+
+#### Scenario: extra_args from the environment
+
+- GIVEN the org layer sets extra_args and `ZEPPELIN_GITLEAKS_EXTRA_ARGS` is `--config '/etc/acme/gitleaks rules.toml'`
+- WHEN gitleaks detect is invoked
+- THEN the command ends with "--config" and "/etc/acme/gitleaks rules.toml", and the org layer's extra_args are not used
 
 ### Requirement: report-parsing
 
@@ -454,7 +460,7 @@ The plugin declares supports_cache=False because gitleaks scans the entire repos
 
 ### Requirement: plugin-configuration
 
-The system SHALL accept a "binary" option (str, default "gitleaks") for the path to the gitleaks binary.
+The system SHALL accept a "binary" option (str, default "gitleaks") for the gitleaks executable. It is a trusted-layer-only option (`shared-config` `trusted-layer-only-options`): the org layer may set it, the scanned repository's `.zeppelin.toml` may not, and `ZEPPELIN_GITLEAKS_BINARY` overrides it.
 
 The system SHALL accept a "min_confidence" option (float, default 0.1, range 0.0-1.0) as the confidence floor.
 
@@ -462,7 +468,7 @@ The system SHALL accept the legacy "confidence" key as an alias for "min_confide
 
 The system SHALL prefer "min_confidence" over "confidence" when both are present.
 
-The system SHALL accept an "extra_args" option (list[str], default []) for additional CLI arguments.
+The system SHALL accept an "extra_args" option (list[str], default []) for additional CLI arguments. It is a trusted-layer-only option like "binary"; `ZEPPELIN_GITLEAKS_EXTRA_ARGS` overrides it.
 
 The system SHALL accept a "timeout" option (int, default 300, from 1 to 604800): the seconds each gitleaks run may take. Any other value SHALL raise `PluginInitError` from configure().
 
@@ -472,7 +478,7 @@ The system SHALL log a warning and retain defaults when suppress_placeholder_val
 
 The system SHALL expose all configurable options via config_schema() as ConfigOption objects.
 
-The plugin is configurable via `[plugins.gitleaks]` in `.zeppelin.toml`. Configuration options are declared via config_schema() for dynamic TUI rendering.
+The plugin is configurable via `[plugins.gitleaks]` in `.zeppelin.toml`, except "binary" and "extra_args", which only the org layer's `.zeppelin.toml` may set. Configuration options are declared via config_schema() for dynamic TUI rendering.
 
 #### Scenario: default configuration
 
@@ -500,9 +506,9 @@ The plugin is configurable via `[plugins.gitleaks]` in `.zeppelin.toml`. Configu
 
 #### Scenario: extra_args
 
-- GIVEN config {"extra_args": ["--config", "custom.toml"]}
+- GIVEN config {"extra_args": ["--config", "/etc/acme/gitleaks.toml"]}
 - WHEN configure() is called
-- THEN extra_args is ["--config", "custom.toml"]
+- THEN extra_args is ["--config", "/etc/acme/gitleaks.toml"]
 
 #### Scenario: custom suppress list
 
@@ -667,14 +673,14 @@ Filtering of the working-tree run SHALL never drop a report item whose lossy nam
 #### Scenario: an excluded twin that gitleaks itself skipped
 
 - GIVEN in-scope `conf\xe9.env` holds the secret base64-encoded on line 1
-- AND excluded `conf\xe8.env` holds it literally on line 1 but gitleaks does not report that file (its line carries `gitleaks:allow`, it is or lies behind a symbolic link, or the repository's `.gitleaks.toml` or `.gitleaksignore` mutes it), so gitleaks reports the secret once
+- AND excluded `conf\xe8.env` holds it literally on line 1 but gitleaks does not report that file (it is or lies behind a symbolic link, or a gitleaks configuration from the org layer mutes it), so gitleaks reports the secret once
 - WHEN excluded-path filtering runs
 - THEN the item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`
 
 #### Scenario: a value on the line after its key beside a muted excluded twin
 
 - GIVEN in-scope `conf\xe9.env` holds a key name and `=` on line 1 and the quoted value on line 2, and excluded `conf\xe8.env` holds the same value on line 1
-- AND an allow-list in the repository's `.gitleaks.toml` makes gitleaks skip the excluded file's line, so gitleaks reports the value once under `conf�.env`, on line 1
+- AND an allow-list in a gitleaks configuration from the org layer makes gitleaks skip the excluded file's line, so gitleaks reports the value once under `conf�.env`, on line 1
 - WHEN excluded-path filtering runs
 - THEN one finding is returned, for `conf\xe9.env`, with no `file_attribution` metadata
 
@@ -737,6 +743,114 @@ A history finding SHALL keep gitleaks' commit SHA in `Finding.commit`, and its d
 - GIVEN `scan_history = true` and a token only in a deleted `old/.env`
 - WHEN `zeppelin scan --non-interactive` runs
 - THEN it exits 2 and the line for `old/.env:1` reads `github-pat [history]`, with the match redacted
+
+### Requirement: binary-lookup
+
+The system SHALL accept as the gitleaks binary an absolute path, or a bare command name that it looks up only in the absolute entries of `PATH`, in order. It SHALL NOT search the current directory or relative or empty `PATH` entries, since they resolve against the working directory, usually the scanned repository. A relative path with a directory part SHALL raise `PluginInitError`.
+
+#### Scenario: relative PATH entry is not searched
+
+- GIVEN the scanned repository commits an executable `tools/gitleaks`, `PATH` starts with `tools`, and Zeppelin runs in the repository
+- WHEN scan() is called
+- THEN the gitleaks found in an absolute `PATH` entry runs and `tools/gitleaks` does not
+
+#### Scenario: relative binary path
+
+- GIVEN `ZEPPELIN_GITLEAKS_BINARY` is `./tools/gitleaks`
+- WHEN scan() is called
+- THEN `PluginInitError` is raised and nothing is executed
+
+### Requirement: git-lookup
+
+The system SHALL find `git` as `binary-lookup` finds gitleaks, in the absolute `PATH` entries only, for every git command it runs (`gitutil`, so also diff mode, and the gitleaks plugin's preflight and history walk). It SHALL run gitleaks with a `PATH` holding only those entries, so the `git` gitleaks starts is not taken from the scanned repository either.
+
+#### Scenario: planted git
+
+- GIVEN the scanned repository commits an executable `tools/git`, `PATH` starts with `tools`, Zeppelin runs in the repository, and `scan_history` is set
+- WHEN the repository is scanned
+- THEN `tools/git` is run neither by Zeppelin nor by gitleaks
+
+### Requirement: repository-suppressions-ignored
+
+The system SHALL run gitleaks so that no suppression from the scanned repository applies, in the working-tree and the history run: `--ignore-gitleaks-allow`; `--gitleaks-ignore-path` naming an empty directory; `--config` with gitleaks' built-in rules unless `GITLEAKS_CONFIG` or `GITLEAKS_CONFIG_TOML` is set; and for the history run an empty `--source`, with `GIT_DIR` naming the scan root's git directory. Zeppelin's allow-list is the only way to accept a finding.
+
+#### Scenario: inline gitleaks:allow comment
+
+- GIVEN a line holding a token only gitleaks detects ends with `# gitleaks:allow`, in the working tree or in a commit
+- WHEN the repository is scanned, with and without `scan_history`
+- THEN the token is reported
+
+#### Scenario: repository .gitleaksignore in the history run
+
+- GIVEN `.gitleaksignore` lists the fingerprints of a token in the history, and the token is gone from the working tree
+- WHEN the repository is scanned with `scan_history`
+- THEN the token is reported
+
+#### Scenario: repository .gitleaks.toml
+
+- GIVEN `.gitleaks.toml` allow-lists the file holding a token
+- WHEN the repository is scanned, with and without `scan_history`
+- THEN the token is reported
+
+#### Scenario: gitleaks configuration from a trusted layer
+
+- GIVEN the org layer's `extra_args` is `--config` and the absolute path of a gitleaks configuration that allow-lists that file
+- WHEN the repository is scanned
+- THEN the token is not reported
+
+#### Scenario: committed -diff attribute
+
+- GIVEN a committed `.gitattributes` marks a since-deleted file holding a token `-diff`
+- WHEN the repository is scanned with `scan_history`
+- THEN the token is reported
+
+### Requirement: working-tree-ignore-file-unreachable
+
+gitleaks always applies `<source>/.gitleaksignore`. When the scan root has a `.gitleaksignore` of any file type, the working-tree run SHALL use as `--source` a randomly named link to the root in a private temporary directory, with a trailing separator, and SHALL rebase reported paths and fingerprints onto the root; a path outside the link SHALL fail the scan. Otherwise it SHALL scan the root directly and SHALL fail if the file appears before the run ends.
+
+#### Scenario: entries naming the scan root
+
+- GIVEN `.gitleaksignore` holds `<root>/app.py:github-pat:1`, `app.py:github-pat:1` and `./app.py:github-pat:1`, `app.py` holds a token on line 1, and the root's name contains a form feed
+- WHEN scan() is called
+- THEN the token is reported, as `app.py`, with a fingerprint naming the root
+
+#### Scenario: no ignore file
+
+- GIVEN the scan root has no `.gitleaksignore`
+- WHEN scan() is called
+- THEN gitleaks runs once, on the root, with no canary run
+
+#### Scenario: ignore file appearing during the run
+
+- GIVEN the scan root has no `.gitleaksignore` when the run starts and has one when it ends
+- WHEN scan() is called
+- THEN `PluginExecutionError` says the file appeared during the scan
+
+#### Scenario: links inside the tree
+
+- GIVEN the tree holds a symbolic link to a file and one to a directory, both outside the tree and holding a token
+- WHEN scan() is called
+- THEN nothing is reported, as without the link
+
+### Requirement: working-tree-link-canary
+
+Before using the link, the system SHALL run gitleaks once over a canary directory holding a random token, reached through a link the same way, and SHALL use the link only if gitleaks reports the token under it: a gitleaks that walked nothing through a link must not yield a clean scan.
+
+#### Scenario: gitleaks that cannot walk the link
+
+- GIVEN a gitleaks that scans nothing through a link, and `.gitleaksignore` naming the root
+- WHEN scan() is called
+- THEN a warning is logged and `working-tree-ignore-fallback` applies
+
+### Requirement: working-tree-ignore-fallback
+
+Where a link cannot be created or the canary fails, the system SHALL scan the root directly and SHALL raise `PluginInitError` before the run when the root's `.gitleaksignore` contains the scan root path (in either slash form) anywhere in its text. The message SHALL name the file and point to `.zeppelin-allow`.
+
+#### Scenario: fallback without links
+
+- GIVEN links cannot be created and `.gitleaksignore` contains the root path, whatever characters the root's name holds
+- WHEN scan() is called
+- THEN `PluginInitError` names `.gitleaksignore`, and gitleaks is not run
 
 ### Requirement: history-git-failures
 

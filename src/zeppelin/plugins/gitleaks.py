@@ -51,15 +51,23 @@ import json
 import logging
 import mmap
 import os
+import secrets
+import shlex
 import shutil
 import stat
+import string
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
 from zeppelin.models import Category, Finding, ScanContext, Severity
-from zeppelin.pathutil import escape_undecodable, match_glob
+from zeppelin.pathutil import (
+    absolute_path_entries,
+    escape_undecodable,
+    find_executable,
+    match_glob,
+)
 from zeppelin.plugins.base import (
     ConfigOption,
     PluginExecutionError,
@@ -392,6 +400,141 @@ def _as_history_finding(finding: Finding, path: str) -> Finding:
     return dataclasses.replace(finding, file_path=path, description=description)
 
 
+# Trusted-layer overrides of the options a repository's .zeppelin.toml may not
+# set (see TRUSTED_LAYER_ONLY_OPTIONS in zeppelin.config).
+BINARY_ENV = "ZEPPELIN_GITLEAKS_BINARY"
+EXTRA_ARGS_ENV = "ZEPPELIN_GITLEAKS_EXTRA_ARGS"
+
+# gitleaks' built-in rules. Passed with --config so that a .gitleaks.toml in
+# the scanned repository is never loaded in its place.
+_DEFAULT_RULES_CONFIG = "[extend]\nuseDefault = true\n"
+_GITLEAKS_CONFIG_ENVS = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")
+
+
+def _find_binary(name: str) -> str | None:
+    """Absolute path of the gitleaks executable *name*, or None if there is none.
+
+    A bare command name is looked up in the absolute ``PATH`` entries only:
+    relative entries and the current directory (searched first on Windows)
+    resolve against the working directory, which is usually the scanned
+    repository.
+    """
+    if os.path.isabs(name):
+        return shutil.which(name)
+    if os.path.dirname(name):
+        raise PluginInitError(
+            "gitleaks",
+            f"the gitleaks binary {name!r} is a relative path, which would be resolved "
+            "against the current directory; set an absolute path or a command name "
+            "looked up on PATH",
+        )
+    return find_executable(name)
+
+
+def _gitleaks_env(git_dir: str | None = None) -> dict[str, str]:
+    """The environment gitleaks runs in: ``PATH`` without relative entries, so
+    the ``git`` it starts cannot come from the scanned repository."""
+    env = {**os.environ, "PATH": os.pathsep.join(absolute_path_entries())}
+    if git_dir is not None:
+        env["GIT_DIR"] = git_dir
+        env.pop("GIT_WORK_TREE", None)
+    return env
+
+
+def _git_command(root: Path) -> str:
+    """The git executable, from an absolute ``PATH`` entry; raises if there is none."""
+    git = find_executable("git")
+    if git is None:
+        raise _git_failure(root, "git could not be run (not found in an absolute PATH entry)")
+    return git
+
+
+def _env_extra_args() -> list[str] | None:
+    """``ZEPPELIN_GITLEAKS_EXTRA_ARGS`` split like a shell would, or None if unset."""
+    raw = os.environ.get(EXTRA_ARGS_ENV)
+    if raw is None:
+        return None
+    try:
+        return shlex.split(raw)
+    except ValueError as exc:
+        raise PluginInitError(
+            "gitleaks", f"{EXTRA_ARGS_ENV} cannot be split into arguments: {exc}"
+        ) from None
+
+
+def _refuse_working_tree_ignores(root: Path) -> None:
+    """Fail if the repository's .gitleaksignore could hide a working-tree finding.
+
+    Only used where the scan root cannot be reached through a symbolic link
+    (see ``_linked_source``). gitleaks always reads ``<source>/.gitleaksignore``
+    and no flag switches that off. A working-tree fingerprint starts with the
+    file path gitleaks walked, which starts with *root*, so an entry can only
+    match if the file names *root*. The whole text is searched: gitleaks and
+    Python do not split lines on the same characters.
+    """
+    path = root / ".gitleaksignore"
+    if not path.is_file():
+        return
+    try:
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+    except OSError:
+        return  # gitleaks cannot read it either, and fails on it
+    spellings = {str(root), root.as_posix()}
+    if any(s in text or s in text.replace("\\", "/") for s in spellings):
+        raise PluginInitError(
+            "gitleaks",
+            f"{escape_undecodable(str(path))} names the scan root, which would make "
+            "gitleaks drop working-tree findings without Zeppelin seeing them, and "
+            "gitleaks cannot be told to ignore the file. Accept those findings in "
+            ".zeppelin-allow instead and remove the entries, or "
+            f"{_DISABLE_HINT}",
+        )
+
+
+def _linked_source(binary: str, root: Path, tmpdir: Path, env: dict[str, str]) -> Path | None:
+    """A symbolic link to *root* in *tmpdir*, for the working-tree run; None if unusable.
+
+    gitleaks always applies ``<source>/.gitleaksignore``, matching a line
+    against the path it walked. Through a link whose name nobody can know in
+    advance, no line in the repository can name that path. The link is only
+    used after a canary run shows that this gitleaks scans a directory given
+    as ``<link>/`` and reports paths under the link; otherwise gitleaks could
+    walk nothing and report a clean scan.
+    """
+    link = tmpdir / "tree"
+    canary = tmpdir / "canary"
+    try:
+        canary.mkdir()
+        os.symlink(root, link, target_is_directory=True)
+        os.symlink(canary, tmpdir / "canary-link", target_is_directory=True)
+    except OSError:
+        logger.debug("cannot create symbolic links here; gitleaks scans the root directly")
+        return None
+    token = "ghp_" + "".join(
+        secrets.choice(string.ascii_letters + string.digits) for _ in range(36)
+    )
+    (canary / "canary.env").write_text(f'GITHUB_TOKEN = "{token}"\n', encoding="utf-8")
+    rules = tmpdir / "canary-rules.toml"
+    rules.write_text(_DEFAULT_RULES_CONFIG, encoding="utf-8")
+    report = tmpdir / "canary-report.json"
+    expected = str(tmpdir / "canary-link" / "canary.env")
+    cmd = [binary, "detect", "--no-git", "--source", str(tmpdir / "canary-link") + os.sep]
+    cmd += ["--config", str(rules), "--report-format", "json", "--report-path", str(report)]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=60, check=False, env=env)
+        items = json.loads(report.read_text(encoding="utf-8"))
+        works = any(isinstance(i, dict) and i.get("File") == expected for i in items)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        works = False
+    if not works:
+        logger.warning(
+            "gitleaks did not scan a directory through a symbolic link; it scans the "
+            "root directly, and a .gitleaksignore naming the root fails the scan"
+        )
+        return None
+    return link
+
+
 # gitleaks 8 reads history with `git log -p -U0` and these options, or with the
 # value of --log-opts split on spaces in their place. When git fails there,
 # gitleaks still exits 0 with an empty report.
@@ -457,7 +600,7 @@ def _run_git(root: Path, *args: str) -> str:
     """Run git in *root* and return its output; any failure raises."""
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), *args],
+            [_git_command(root), "-C", str(root), *args],
             capture_output=True,
             encoding="utf-8",
             errors="surrogateescape",
@@ -547,11 +690,19 @@ class GitleaksPlugin:
     Confidence is computed per finding from gitleaks rule specificity and
     entropy — see ``_compute_confidence`` and the module docstring.
 
+    gitleaks' own suppressions in the scanned repository (``gitleaks:allow``
+    comments, ``.gitleaksignore``, ``.gitleaks.toml``) are not applied:
+    Zeppelin's allow-list is the only way to accept a finding.
+
     Configuration (``[plugins.gitleaks]`` in ``.zeppelin.toml``):
-        binary         Path to gitleaks binary (default: auto-detect via PATH)
+        binary         gitleaks executable: an absolute path, or a command name
+                       looked up on the absolute PATH entries (default:
+                       ``gitleaks``). Org layer or ``ZEPPELIN_GITLEAKS_BINARY``
+                       only, never the repository's own configuration.
         min_confidence Minimum confidence floor for all findings (default: 0.1).
                        Also accepts ``confidence`` for backward compatibility.
-        extra_args     Additional CLI arguments passed to ``gitleaks detect``
+        extra_args     Additional CLI arguments passed to ``gitleaks detect``.
+                       Org layer or ``ZEPPELIN_GITLEAKS_EXTRA_ARGS`` only.
         timeout        Seconds each gitleaks run may take (default: 300)
         suppress_placeholder_values
                        List of placeholder strings to suppress (case-insensitive).
@@ -562,7 +713,7 @@ class GitleaksPlugin:
     """
 
     name = "gitleaks"
-    version = "0.3.1"
+    version = "0.4.0"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
     # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
@@ -580,6 +731,7 @@ class GitleaksPlugin:
         self._min_confidence: float = 0.1
         self._timeout: int = _DEFAULT_TIMEOUT
         self._extra_args: list[str] = []
+        self._run_args: list[str] = []
         self._suppress_placeholder_values: frozenset[str] = frozenset(
             v.upper() for v in _DEFAULT_PLACEHOLDER_VALUES
         )
@@ -646,6 +798,7 @@ class GitleaksPlugin:
         self._timeout = _parse_timeout(config.get("timeout", _DEFAULT_TIMEOUT))
         extra = config.get("extra_args", [])
         self._extra_args = list(extra) if isinstance(extra, (list, tuple)) else []
+        self._run_args = self._extra_args
 
         # Placeholder suppression: when provided in config, fully replaces the
         # default list (not merges). This gives the user complete control — they
@@ -663,13 +816,17 @@ class GitleaksPlugin:
 
     def scan(self, context: ScanContext) -> list[Finding]:
         """Run gitleaks against the repo root and return secret findings."""
-        binary = shutil.which(self._binary)
+        name = os.environ.get(BINARY_ENV) or self._binary
+        binary = _find_binary(name)
         if binary is None:
             raise PluginInitError(
                 "gitleaks",
-                "gitleaks binary not found in PATH; install gitleaks "
-                f"(https://github.com/gitleaks/gitleaks), or {_DISABLE_HINT}",
+                f"gitleaks binary {name!r} not found (only absolute PATH entries are "
+                "searched); install gitleaks (https://github.com/gitleaks/gitleaks), "
+                f"or {_DISABLE_HINT}",
             )
+        env_args = _env_extra_args()
+        self._run_args = self._extra_args if env_args is None else env_args
 
         version = self._get_version(binary)
         logger.info("gitleaks %s found at %s", version or "unknown", binary)
@@ -702,28 +859,63 @@ class GitleaksPlugin:
     def _run_gitleaks(
         self, binary: str, root: Path, *, history: bool, args: list[str] | None = None
     ) -> list[Finding]:
-        """Run one ``gitleaks detect`` over *root* and return its parsed report.
+        """Run one ``gitleaks detect`` and return its parsed report.
 
         ``history=False`` scans the files on disk (``--no-git``); ``True``
         scans the commits of the git repository *root* lies in. *args*
-        replaces the configured ``extra_args``.
+        replaces the effective ``extra_args``.
+
+        No suppression from the scanned repository applies: ``gitleaks:allow``
+        is ignored, the working directory's ``.gitleaksignore`` is not read,
+        and the built-in rules are passed with ``--config`` (unless the
+        environment names a configuration) so ``<source>/.gitleaks.toml`` is
+        not loaded. gitleaks always reads ``<source>/.gitleaksignore``: the
+        history run therefore gets an empty source and reaches the repository
+        through ``GIT_DIR``. The working-tree run scans the root directly when
+        it has no ``.gitleaksignore`` (and fails if one appears meanwhile);
+        otherwise it walks the root through a randomly named link (see
+        ``_linked_source``).
         """
         target = "git history" if history else "working tree"
+        repository = self._git_dir(root) if history else None
+        env = _gitleaks_env(repository)
         with tempfile.TemporaryDirectory() as tmpdir:
             report_path = Path(tmpdir) / "gitleaks-report.json"
+            empty = Path(tmpdir) / "empty"
+            empty.mkdir()
+            source, base = str(empty), root
+            ignore_file = root / ".gitleaksignore"
+            unguarded = not history and not os.path.lexists(ignore_file)
+            if unguarded:
+                source = str(root)
+            elif not history:
+                link = _linked_source(binary, root, Path(tmpdir), env)
+                if link is None:
+                    _refuse_working_tree_ignores(root)
+                    source = str(root)
+                else:
+                    # The trailing separator makes gitleaks walk the link's target.
+                    source, base = str(link) + os.sep, link
             cmd = [
                 binary,
                 "detect",
                 "--source",
-                str(root),
+                source,
                 "--report-format",
                 "json",
                 "--report-path",
                 str(report_path),
+                "--ignore-gitleaks-allow",
+                "--gitleaks-ignore-path",
+                str(empty),
             ]
+            if not any(os.environ.get(name) for name in _GITLEAKS_CONFIG_ENVS):
+                rules = Path(tmpdir) / "gitleaks-default.toml"
+                rules.write_text(_DEFAULT_RULES_CONFIG, encoding="utf-8")
+                cmd.extend(["--config", str(rules)])
             if not history:
                 cmd.append("--no-git")
-            cmd.extend(self._extra_args if args is None else args)
+            cmd.extend(self._run_args if args is None else args)
 
             try:
                 result = subprocess.run(
@@ -732,6 +924,7 @@ class GitleaksPlugin:
                     text=True,
                     timeout=self._timeout,
                     check=False,
+                    env=env,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise PluginExecutionError(
@@ -765,7 +958,23 @@ class GitleaksPlugin:
                     f"extra_args by hand to see it, or {_DISABLE_HINT}",
                 )
 
-            return self._parse_report(report_path, root, returncode=result.returncode)
+            if unguarded and os.path.lexists(ignore_file):
+                raise PluginExecutionError(
+                    "gitleaks",
+                    f"{escape_undecodable(str(ignore_file))} appeared during the scan, and "
+                    f"gitleaks may have applied it; re-run the scan, or {_DISABLE_HINT}",
+                )
+            findings = self._parse_report(report_path, base, returncode=result.returncode)
+            if base != root:
+                if any(Path(f.file_path).is_absolute() for f in findings):
+                    raise _report_error("gitleaks reported a file outside the scanned tree")
+                # gitleaks' fingerprint starts with the walked path: show the root's.
+                linked, real = str(base) + os.sep, _report_spelling(str(root)) + os.sep
+                for finding in findings:
+                    fingerprint = finding.metadata.get("fingerprint")
+                    if isinstance(fingerprint, str) and fingerprint.startswith(linked):
+                        finding.metadata["fingerprint"] = real + fingerprint[len(linked) :]
+            return findings
 
     def _verify_history_walk(self, root: Path, args: list[str]) -> None:
         """Run gitleaks' own git history walk and require it to succeed.
@@ -776,10 +985,13 @@ class GitleaksPlugin:
         with the output discarded costs about half of gitleaks' own history
         run and catches exactly those failures.
         """
-        cmd = ["git", "-C", str(root), "log", "-p", "-U0", *_history_log_opts(args)]
+        git = _git_command(root)
+        cmd = [git, "-C", str(root), "log", "-p", "-U0", *_history_log_opts(args)]
+        env = _gitleaks_env(self._git_dir(root))
         try:
             proc = subprocess.run(
                 cmd,
+                env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 encoding="utf-8",
@@ -799,6 +1011,14 @@ class GitleaksPlugin:
                 f"'git log' could not read all of its history (exit code {proc.returncode})",
                 stderr=proc.stderr,
             )
+
+    @staticmethod
+    def _git_dir(root: Path) -> str:
+        """The absolute git directory of the repository *root* is in; any failure raises."""
+        found = _run_git(root, "rev-parse", "--absolute-git-dir").strip()
+        if not found:
+            raise _git_failure(root, "git named no git directory for it")
+        return found
 
     @staticmethod
     def _git_top_level(root: Path) -> str | None:
@@ -862,7 +1082,7 @@ class GitleaksPlugin:
         }
         kept: list[Finding] = []
         outside = excluded = duplicate = 0
-        args = list(self._extra_args)
+        args = list(self._run_args)
         if context.history_range:
             # Placed last so it is the --log-opts gitleaks and the walk check use.
             args.append(f"--log-opts={context.history_range}")

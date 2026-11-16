@@ -41,6 +41,16 @@ _ADDITIVE_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# Plugin options that decide which program runs, or with which arguments. The
+# scanned repository's own .zeppelin.toml may not set them: only the org layer
+# and the environment variable ZEPPELIN_<PLUGIN>_<OPTION> may.
+TRUSTED_LAYER_ONLY_OPTIONS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("gitleaks", "binary"),
+        ("gitleaks", "extra_args"),
+    }
+)
+
 # Additive fields whose repository entries are edited apart from the merged
 # list (the settings screen's technical-terms editor), so ``load_config``
 # records them in ``ZeppelinConfig.repo_list_entries``.
@@ -546,6 +556,7 @@ def load_config(
     config_path = project_root / ".zeppelin.toml"
     raw = _load_toml_file(config_path, "")
     if raw is not None:
+        _reject_trusted_layer_only_options(raw, config_path)
         _apply_toml_file(config, raw, layer="repo", source_path=config_path)
 
     repo_plugins = _table((raw or {}).get("plugins"))
@@ -555,6 +566,23 @@ def load_config(
 
     config.thresholds.validate()
     return config
+
+
+def _reject_trusted_layer_only_options(raw: Mapping[str, Any], source_path: Path) -> None:
+    """Raise if the repository configuration sets an option in ``TRUSTED_LAYER_ONLY_OPTIONS``."""
+    plugins = raw.get("plugins")
+    if not isinstance(plugins, dict):
+        return
+    for plugin_name, key in sorted(TRUSTED_LAYER_ONLY_OPTIONS):
+        options = plugins.get(plugin_name)
+        if isinstance(options, dict) and key in options:
+            env = f"ZEPPELIN_{plugin_name.upper()}_{key.upper()}"
+            raise ZeppelinConfigError(
+                f"[plugins.{plugin_name}] {key} may not be set in the repository "
+                f"configuration {source_path}: it controls a command Zeppelin runs on "
+                f"the machine scanning the repository. Remove it, and set it in the org "
+                f"configuration (--org-config) or with the {env} environment variable"
+            )
 
 
 def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
@@ -1375,6 +1403,8 @@ def _config_to_toml_dict(
         section: dict[str, Any] = {}
         # Schema keys first (stable order), then hand-edited keys.
         for key in [*schema, *(k for k in pconf if k not in schema)]:
+            if (plugin_name, key) in TRUSTED_LAYER_ONLY_OPTIONS:
+                continue
             default = schema[key].default if key in schema else _MISSING
             current = pconf.get(key, default)
             if current is _MISSING:

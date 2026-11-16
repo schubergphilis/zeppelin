@@ -455,18 +455,21 @@ class TestGitFailuresFailLoud:
         with pytest.raises(PluginExecutionError, match="'git rev-parse' failed"):
             _scan(root)
 
-    def test_git_failure_in_the_history_walk_fails_loud(self, tmp_path, monkeypatch):
+    def test_git_failure_in_the_history_walk_fails_loud(self, tmp_path):
         repo = self._repo_with_history_secret(tmp_path)
-        _assume_different_owner(monkeypatch)
-        # Only the history walk fails: the preflight is bypassed.
+        not_a_git_dir = tmp_path / "not-a-git-dir"
+        not_a_git_dir.mkdir()
+        # Only the history walk fails: the preflights are bypassed. The walk
+        # runs with an explicit GIT_DIR, which git does not check for
+        # ownership; the preflight does (test_dubious_ownership_fails_loud).
         with (
             patch.object(GitleaksPlugin, "_git_top_level", return_value=str(repo)),
+            patch.object(GitleaksPlugin, "_git_dir", return_value=str(not_a_git_dir)),
             pytest.raises(PluginExecutionError) as exc_info,
         ):
             _scan(repo)
         message = str(exc_info.value)
         assert "'git log' could not read all of its history" in message
-        assert "safe.directory" in message
         assert _token("a") not in message
 
 
@@ -683,14 +686,17 @@ def _healthy_outer_with_submodule(tmp_path: Path) -> tuple[Path, list[str]]:
     return outer, []
 
 
+_TRUSTED_RULES = "org-gitleaks.toml"
+
+
 def _healthy_allowlisted_path_only(tmp_path: Path) -> tuple[Path, list[str]]:
     repo = _repo(tmp_path / "repo")
-    _write(
-        repo,
-        ".gitleaks.toml",
-        '[extend]\nuseDefault = true\n[allowlist]\npaths = ["^vendor/"]\n',
+    # A repository's own .gitleaks.toml is not loaded; this one comes from a trusted layer.
+    (tmp_path / _TRUSTED_RULES).write_text(
+        '[extend]\nuseDefault = true\n[allowlist]\npaths = ["^vendor/"]\n'
     )
-    _commit(repo, "config")
+    _write(repo, "app.py", "print('ok')\n")
+    _commit(repo, "init")
     _write(repo, "vendor/lib.env", _env("vendored"))
     _commit(repo, "vendored only")
     _git(repo, "rm", "-q", "vendor/lib.env")
@@ -724,6 +730,9 @@ class TestHealthyRepositoriesScanNormally:
     def test_scans(self, tmp_path, monkeypatch, build):
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         root, expected = build(tmp_path)
+        if (tmp_path / _TRUSTED_RULES).exists():
+            rules = tmp_path / _TRUSTED_RULES
+            monkeypatch.setenv("ZEPPELIN_GITLEAKS_EXTRA_ARGS", f"--config '{rules}'")
         found = sorted(f"{f.file_path}@history" if f.commit else f.file_path for f in _scan(root))
         assert found == sorted(expected)
 

@@ -1,6 +1,9 @@
-"""Path helpers: segment-aware glob matching and the printable spelling of file names."""
+"""Path helpers: segment-aware glob matching, the printable spelling of file names,
+and finding executables without searching the working directory."""
 
 import codecs
+import os
+import shutil
 from collections.abc import Iterable
 from fnmatch import fnmatch as _fnmatch_segment
 from os import PathLike, fspath
@@ -158,3 +161,24 @@ def _match_parts(path_parts: list[str], pat_parts: list[str]) -> bool:
             return True
 
     return False
+
+
+def absolute_path_entries() -> list[str]:
+    """The ``PATH`` entries that are absolute directories, in order.
+
+    Empty and relative entries resolve against the working directory, which
+    is usually the repository being scanned, so they are left out.
+    """
+    return [e for e in os.environ.get("PATH", os.defpath).split(os.pathsep) if os.path.isabs(e)]
+
+
+def find_executable(name: str) -> str | None:
+    """Absolute path of the command *name* in the absolute ``PATH`` entries, or None.
+
+    Never the current directory, which ``shutil.which`` searches first on Windows.
+    """
+    for entry in absolute_path_entries():
+        found = shutil.which(os.path.join(entry, name))
+        if found is not None:
+            return found
+    return None

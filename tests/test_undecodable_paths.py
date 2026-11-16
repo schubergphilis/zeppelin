@@ -1092,9 +1092,9 @@ def _b64_token_line() -> bytes:
 class TestTwinGitleaksDidNotReport:
     """gitleaks skipped the excluded twin, so its one report item is the in-scope file's.
 
-    Zeppelin does not evaluate why gitleaks skipped a file (an inline ignore
-    comment, a symbolic link, the repository's gitleaks configuration): no
-    file outside the scan ever takes a report item away.
+    Zeppelin does not evaluate why gitleaks skipped a file (a symbolic link,
+    a gitleaks configuration from a trusted layer): no file outside the scan
+    ever takes a report item away.
     """
 
     def _assert_in_scope_flagged(self, repo: Path, xdg: Path, shown: str) -> None:
@@ -1104,7 +1104,11 @@ class TestTwinGitleaksDidNotReport:
         assert found == [(shown, 1)]
         assert payload["findings"][0]["metadata"]["file_attribution"] == "ambiguous-file-name"
 
-    def test_twin_line_carries_the_inline_ignore_comment(self, tmp_path: Path, xdg: Path) -> None:
+    def test_twin_line_carrying_the_inline_ignore_comment_is_still_reported(
+        self, tmp_path: Path, xdg: Path
+    ) -> None:
+        # gitleaks no longer skips the excluded twin's line, so it reports the
+        # secret twice under the shared name; both items land on the in-scope file.
         config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
         repo = _repo(tmp_path, config)
         _make_file(repo, b"conf\xe9.env", _b64_token_line())
@@ -1137,11 +1141,13 @@ class TestTwinGitleaksDidNotReport:
         self._assert_in_scope_flagged(repo, xdg, "d\\xe9/app.env")
 
     def test_twin_muted_by_a_gitleaks_configuration_allow_list(
-        self, tmp_path: Path, xdg: Path
+        self, tmp_path: Path, xdg: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
         repo = _repo(tmp_path, config)
-        (repo / ".gitleaks.toml").write_text(
+        rules = tmp_path / "org-gitleaks.toml"
+        monkeypatch.setenv("ZEPPELIN_GITLEAKS_EXTRA_ARGS", f"--config '{rules}'")
+        rules.write_text(
             "[extend]\nuseDefault = true\n\n"
             '[allowlist]\nregexTarget = "line"\nregexes = ["^GITHUB_TOKEN"]\n',
             encoding="utf-8",
@@ -1151,16 +1157,18 @@ class TestTwinGitleaksDidNotReport:
         self._assert_in_scope_flagged(repo, xdg, "conf\\xe9.env")
 
     def test_value_on_the_line_after_its_key_beside_a_muted_twin(
-        self, tmp_path: Path, xdg: Path
+        self, tmp_path: Path, xdg: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The excluded twin holds the value as written on line 1, muted by the
-        # repository's gitleaks configuration. The in-scope file holds the key
+        # The excluded twin holds the value as written on line 1, muted by a
+        # trusted gitleaks configuration. The in-scope file holds the key
         # on line 1 and the value on line 2; gitleaks reports it on line 1,
         # the muted twin's line. The in-scope file holds the value, so the
         # finding is its own, unflagged.
         config = 'exclude_paths = ["conf\\\\xe8.env"]\n[plugins]\nenabled = ["gitleaks"]\n'
         repo = _repo(tmp_path, config)
-        (repo / ".gitleaks.toml").write_text(
+        rules = tmp_path / "org-gitleaks.toml"
+        monkeypatch.setenv("ZEPPELIN_GITLEAKS_EXTRA_ARGS", f"--config '{rules}'")
+        rules.write_text(
             "[extend]\nuseDefault = true\n\n"
             '[allowlist]\nregexTarget = "line"\nregexes = ["^MUTED_KEY"]\n',
             encoding="utf-8",
@@ -1248,13 +1256,11 @@ class TestReportProjectionAndPrintableNames:
     """
 
     @pytest.fixture
-    def twins(self, tmp_path: Path) -> Path:
+    def twins(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         """Two in-scope files gitleaks cannot tell apart; neither holds the token literally."""
         binary = _stand_in_gitleaks(tmp_path, [_report_item("conf�.env")])
-        repo = _repo(
-            tmp_path,
-            f'[plugins]\nenabled = ["gitleaks"]\n[plugins.gitleaks]\nbinary = "{binary}"\n',
-        )
+        monkeypatch.setenv("ZEPPELIN_GITLEAKS_BINARY", str(binary))
+        repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
         _make_file(repo, b"conf\xe9.env", b"NOTHING = here\n")
         _make_file(repo, b"conf\xe8.env", b"NOTHING = there\n")
         return repo
@@ -1300,7 +1306,7 @@ class TestReportProjectionAndPrintableNames:
         assert "[redacted" not in out
 
     def test_wrong_typed_item_fails_the_scan_beside_a_lossy_named_item(
-        self, tmp_path: Path, xdg: Path
+        self, tmp_path: Path, xdg: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A wrong-typed item fails the scan even when a well-typed, lossily
         named item beside it would map to a file.
@@ -1316,10 +1322,8 @@ class TestReportProjectionAndPrintableNames:
                 _report_item("conf�.env", line=2),
             ],
         )
-        repo = _repo(
-            tmp_path,
-            f'[plugins]\nenabled = ["gitleaks"]\n[plugins.gitleaks]\nbinary = "{binary}"\n',
-        )
+        monkeypatch.setenv("ZEPPELIN_GITLEAKS_BINARY", str(binary))
+        repo = _repo(tmp_path, '[plugins]\nenabled = ["gitleaks"]\n')
         _make_file(repo, b"conf\xe9.env", f'A = 1\nGITHUB_TOKEN = "{_TOKEN}"\n'.encode())
 
         proc = _zeppelin("scan", ".", "--no-cache", "--format", "json", cwd=repo, xdg=xdg)

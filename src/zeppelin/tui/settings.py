@@ -28,6 +28,7 @@ from textual.widgets import (
 )
 
 from zeppelin.config import (
+    TRUSTED_LAYER_ONLY_OPTIONS,
     CommandLineOverrides,
     ContextAdjustmentConfig,
     RepoConfigSave,
@@ -1145,10 +1146,14 @@ class SettingsScreen(ZeppelinScreen):
                     else:
                         display_val = _format_value(current_val)
 
+                    trusted_only = (plugin_name, opt.key) in TRUSTED_LAYER_ONLY_OPTIONS
+                    if trusted_only:
+                        suffix += " [dim](org config or environment only)[/dim]"
                     list_items.append(
                         ListItem(
                             Label(f"  {opt.key}: [{style}]{display_val}[/{style}]{suffix}"),
                             name=f"pp::{plugin_name}::{opt.key}",
+                            disabled=trusted_only,
                         )
                     )
                     # Description

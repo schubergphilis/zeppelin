@@ -557,6 +557,16 @@ When the user changes the plugin selection while flags are in effect, the save S
 - **WHEN** the user also switches gitleaks off in Settings and saves
 - **THEN** the repository file's `plugins.enabled` leaves out gitleaks
 
+### Requirement: settings-trusted-layer-only-options
+
+The Settings screen SHALL show a trusted-layer-only plugin option (`shared-config` `trusted-layer-only-options`) with its current value, marked as set by the org config or the environment only, and SHALL NOT let it be edited. Saving SHALL never write such an option to the repository `.zeppelin.toml`.
+
+#### Scenario: gitleaks binary set by the org layer
+
+- GIVEN the org layer sets `[plugins.gitleaks] binary`
+- WHEN the user opens the gitleaks panel, selects `binary` and saves
+- THEN no editor opens and the saved `.zeppelin.toml` has no `binary` key
+
 ### Requirement: settings-technical-terms-edit-keeps-effective-list
 
 Editing `presidio_pii.technical_terms` in `SettingsScreen` SHALL change only the repository's own entries. The session's effective list SHALL remain the shipped and org entries plus the repository's entries, as a restart would load it, and the save SHALL keep repository entries that an inherited layer also lists.
