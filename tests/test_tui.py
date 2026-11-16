@@ -11678,17 +11678,14 @@ low = 0.3
 pii_dataset_threshold = 5
 name_confidence = 0.6
 
-[plugins.gitleaks]
-binary = "/opt/tools/gitleaks"
-
 [tui]
 hide_low_trust = true
 """
 
-    def _clear(self, tmp_path, plugin_name: str, key: str):
+    def _clear(self, tmp_path, plugin_name: str, key: str, extra: str = ""):
         repo = tmp_path / "repo"
         repo.mkdir()
-        (repo / ".zeppelin.toml").write_text(self._REPO, encoding="utf-8")
+        (repo / ".zeppelin.toml").write_text(self._REPO + extra, encoding="utf-8")
         state: dict = {}
 
         async def _steps(pilot, app):
@@ -11721,10 +11718,16 @@ hide_low_trust = true
             ("gitleaks", "binary", "gitleaks"),
         ],
     )
-    def test_clearing_a_plugin_option(self, tmp_path, plugin_name, key, default):
+    def test_clearing_a_plugin_option(self, tmp_path, monkeypatch, plugin_name, key, default):
         from zeppelin.config import load_config
 
-        repo, state = self._clear(tmp_path, plugin_name, key)
+        extra = ""
+        if plugin_name == "gitleaks":
+            # The only shipped str option is trusted-layer-only; lift that to reach the str input.
+            monkeypatch.setattr("zeppelin.config.TRUSTED_LAYER_ONLY_OPTIONS", frozenset())
+            monkeypatch.setattr("zeppelin.tui.settings.TRUSTED_LAYER_ONLY_OPTIONS", frozenset())
+            extra = '\n[plugins.gitleaks]\nbinary = "/opt/tools/gitleaks"\n'
+        repo, state = self._clear(tmp_path, plugin_name, key, extra)
 
         assert key not in state["pconf"], state["pconf"]
         assert not [msg for sev, msg in state["notes"] if sev == "error"], state["notes"]
