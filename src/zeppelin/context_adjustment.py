@@ -136,7 +136,11 @@ def _apply_structured_lowering(
     # Collect hardcoded-secret findings that have line numbers
     candidates: dict[str, list[Finding]] = defaultdict(list)
     for finding in findings:
-        if finding.rule_id == "hardcoded-secret" and finding.line_number is not None:
+        if (
+            finding.rule_id == "hardcoded-secret"
+            and finding.line_number is not None
+            and finding.commit is None
+        ):
             candidates[finding.file_path].append(finding)
 
     if not candidates:
@@ -214,21 +218,24 @@ def _apply_file_type_adjustment(
         by_file[finding.file_path].append(finding)
 
     for file_path, file_findings in by_file.items():
+        # Handlers that read the file see only working-tree findings: a
+        # finding from git history is about the file as it was.
+        current = [finding for finding in file_findings if finding.commit is None]
         try:
             file_type = detect_file_type(file_path)
             if file_type is None:
                 continue
 
             if file_type == "env":
-                _handle_env_file(file_findings, config, root, file_path)
+                _handle_env_file(current, config, root, file_path)
             elif file_type == "credential":
                 _handle_credential_file(file_findings, config, file_path)
             elif file_type == "ini":
-                _handle_ini_file(file_findings, config, root, file_path)
+                _handle_ini_file(current, config, root, file_path)
             elif file_type == "csv":
-                _handle_csv_file(file_findings, config, root, file_path)
+                _handle_csv_file(current, config, root, file_path)
             elif file_type in ("json", "yaml"):
-                _handle_json_yaml_file(file_findings, config, root, file_path, file_type)
+                _handle_json_yaml_file(current, config, root, file_path, file_type)
         except Exception:
             # Never crash the pipeline on a file-type adjustment error
             logger.debug("File-type adjustment failed for %s, skipping", file_path)
@@ -642,11 +649,12 @@ def _apply_cooccurrence_boosting(
     boosts once. Each unique (category, rule_id) neighbor contributes at most
     one boost at its closest distance tier.
     """
-    # Index findings by (file_path, line_number)
-    line_index: dict[tuple[str, int], list[Finding]] = defaultdict(list)
+    # Index findings by (file_path, commit, line_number): line numbers of
+    # different commits, or of a commit and the working tree, are unrelated.
+    line_index: dict[tuple[str, str | None, int], list[Finding]] = defaultdict(list)
     for finding in findings:
         if finding.line_number is not None:
-            line_index[(finding.file_path, finding.line_number)].append(finding)
+            line_index[(finding.file_path, finding.commit, finding.line_number)].append(finding)
 
     if not line_index:
         return
@@ -690,7 +698,7 @@ def _apply_cooccurrence_boosting(
         for offsets, amount in tiers:
             for offset in offsets:
                 line = finding.line_number + offset
-                neighbors = line_index.get((finding.file_path, line), [])
+                neighbors = line_index.get((finding.file_path, finding.commit, line), [])
                 for neighbor in neighbors:
                     if neighbor is finding:
                         continue

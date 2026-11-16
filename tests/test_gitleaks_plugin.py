@@ -23,6 +23,7 @@ pytestmark = pytest.mark.real_gitleaks
 _PATCH_WHICH = "zeppelin.plugins.gitleaks.shutil.which"
 _PATCH_RUN = "subprocess.run"
 _BINARY = "/usr/local/bin/gitleaks"
+_PATCH_TOPLEVEL = "zeppelin.plugins.gitleaks.GitleaksPlugin._git_top_level"
 
 
 def _make_run(report_data, *, returncode: int = 0):
@@ -230,6 +231,46 @@ class TestRaisesOnExecutionFailure:
         msg = str(exc_info.value).lower()
         assert "timeout" in msg or "timed out" in msg or "300" in msg
 
+    # SPEC plugins-gitleaks/plugin-configuration: timeout out of range
+    @pytest.mark.parametrize(
+        "value", [0, -5, 604801, 99999999999999999999, "abc", True, None, 1.5e300]
+    )
+    def test_invalid_timeout_rejected_in_configure(self, value):
+        with pytest.raises(PluginInitError, match="timeout option must be a whole number"):
+            GitleaksPlugin().configure({"timeout": value})
+
+    @pytest.mark.parametrize(("value", "expected"), [(1, 1), (604800, 604800), ("30", 30)])
+    def test_valid_timeout_accepted(self, value, expected):
+        plugin = GitleaksPlugin()
+        plugin.configure({"timeout": value})
+        assert plugin._timeout == expected
+
+    # SPEC plugins-gitleaks/plugin-configuration: timeout
+    def test_configured_timeout_is_used_and_named(self, tmp_path):
+        plugin = GitleaksPlugin()
+        plugin.configure({"timeout": 42})
+        seen: list[float] = []
+
+        def fake_run(cmd, **kwargs):
+            if "version" in cmd:
+                result = MagicMock(returncode=0, stdout="v8.30.0", stderr="")
+                return result
+            seen.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(cmd="gitleaks", timeout=kwargs["timeout"])
+
+        with (
+            patch(_PATCH_WHICH, return_value=_BINARY),
+            patch(_PATCH_RUN, side_effect=fake_run),
+            pytest.raises(PluginExecutionError) as exc_info,
+        ):
+            plugin.scan(ScanContext(root=tmp_path))
+
+        assert seen == [42]
+        message = str(exc_info.value)
+        assert "timed out after 42s" in message
+        assert "timeout option of the gitleaks plugin" in message
+        assert "extra_args" not in message
+
     # SPEC plugins-gitleaks/cli-invocation: unexpected subprocess error raises PluginExecutionError
     def test_oserror_raises_plugin_execution_error(self, tmp_path):
         plugin = GitleaksPlugin()
@@ -389,8 +430,11 @@ class TestPluginVersion:
     # cached results, so plugin.version must bump per the cache-invalidation
     # convention in CLAUDE.md. 0.2.2: a finding in a file whose name is not
     # valid UTF-8 is mapped back to that file instead of being filtered out.
-    def test_version_is_0_2_2(self):
-        assert GitleaksPlugin().version == "0.2.2"
+    # 0.3.0: scan_history adds a history run to the working-tree run, and a
+    # report that cannot be read in full fails the scan.
+    # 0.3.1: a diff scan with scan_history scans the history of its range.
+    def test_version_is_0_3_1(self):
+        assert GitleaksPlugin().version == "0.3.1"
 
 
 class TestConvert:
@@ -515,10 +559,11 @@ class TestConvert:
         finding = plugin._convert(item, tmp_path)
         assert finding.commit == "abc123def456"
 
-    # SPEC plugins-gitleaks/report-parsing: malformed item skipped
-    def test_returns_none_on_malformed_item(self, tmp_path):
+    # SPEC plugins-gitleaks/report-parsing: malformed item fails the scan
+    def test_malformed_item_raises(self, tmp_path):
         plugin = GitleaksPlugin()
-        assert plugin._convert(None, tmp_path) is None
+        with pytest.raises(PluginExecutionError):
+            plugin._convert(None, tmp_path)
 
 
 class TestParseReport:
@@ -570,19 +615,61 @@ class TestParseReport:
         plugin = GitleaksPlugin()
         assert plugin._parse_report(tmp_path / "nonexistent.json", tmp_path) == []
 
-    # SPEC plugins-gitleaks/report-parsing: (invalid JSON returns empty)
-    def test_invalid_json_returns_empty(self, tmp_path):
+    # SPEC plugins-gitleaks/report-parsing: missing report after exit 1
+    def test_missing_file_after_exit_1_raises(self, tmp_path):
+        plugin = GitleaksPlugin()
+        with pytest.raises(PluginExecutionError, match="wrote no report file"):
+            plugin._parse_report(tmp_path / "nonexistent.json", tmp_path, returncode=1)
+
+    # SPEC plugins-gitleaks/report-parsing: corrupt report fails the scan
+    @pytest.mark.parametrize("returncode", [0, 1])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "{invalid json content",
+            '[\n {\n  "RuleID": "github-pat",\n  "Secret": "ghp_tr',
+            '{"RuleID": "github-pat"}',
+            '"text"',
+            "[" * 100_000,
+        ],
+        ids=["invalid", "truncated", "object", "string", "deeply-nested"],
+    )
+    def test_corrupt_report_raises(self, tmp_path, content, returncode):
         plugin = GitleaksPlugin()
         report = tmp_path / "report.json"
-        report.write_text("{invalid json content")
-        assert plugin._parse_report(report, tmp_path) == []
+        report.write_text(content)
+        with pytest.raises(PluginExecutionError) as exc_info:
+            plugin._parse_report(report, tmp_path, returncode=returncode)
+        assert exc_info.value.plugin_name == "gitleaks"
+        assert "ghp_tr" not in str(exc_info.value)
+        assert exc_info.value.__cause__ is None
 
-    # SPEC plugins-gitleaks/report-parsing: malformed item skipped
-    def test_skips_malformed_items_keeps_valid(self, tmp_path):
+    def test_report_not_utf8_raises(self, tmp_path):
+        report = tmp_path / "report.json"
+        report.write_bytes(b'[{"RuleID": "x\xff"}]')
+        with pytest.raises(PluginExecutionError, match="could not be read"):
+            GitleaksPlugin()._parse_report(report, tmp_path, returncode=1)
+
+    def test_unreadable_report_raises(self, tmp_path):
+        report = tmp_path / "report.json"
+        report.mkdir()
+        with pytest.raises(PluginExecutionError, match="could not be read"):
+            GitleaksPlugin()._parse_report(report, tmp_path, returncode=1)
+
+    # SPEC plugins-gitleaks/report-parsing: report without findings after exit 1
+    @pytest.mark.parametrize("content", ["", "null", "[]", "  \n"])
+    def test_report_without_findings_after_exit_1_raises(self, tmp_path, content):
+        report = tmp_path / "report.json"
+        report.write_text(content)
+        with pytest.raises(PluginExecutionError, match="lists none"):
+            GitleaksPlugin()._parse_report(report, tmp_path, returncode=1)
+
+    # SPEC plugins-gitleaks/report-parsing: malformed item fails the scan
+    def test_malformed_item_beside_valid_raises(self, tmp_path):
         plugin = GitleaksPlugin()
         report = tmp_path / "report.json"
         data = [
-            None,  # malformed — should be skipped
+            None,
             {
                 "RuleID": "aws-access-key-id",
                 "File": "ok.py",
@@ -594,9 +681,8 @@ class TestParseReport:
             },
         ]
         report.write_text(json.dumps(data))
-        findings = plugin._parse_report(report, tmp_path)
-        assert len(findings) == 1
-        assert findings[0].rule_id == "aws-access-key-id"
+        with pytest.raises(PluginExecutionError, match="at index 0 could not be converted"):
+            plugin._parse_report(report, tmp_path, returncode=1)
 
 
 class TestExcludePathFiltering:
@@ -902,14 +988,15 @@ class TestScanIntegration:
 
         assert "--no-git" in captured
 
-    # SPEC plugins-gitleaks/cli-invocation: --no-git flag absent when history enabled
-    def test_no_git_flag_absent_when_history_enabled(self, tmp_path):
+    # SPEC plugins-gitleaks/cli-invocation: history adds a run, it does not replace one
+    def test_history_runs_in_addition_to_working_tree(self, tmp_path):
         plugin = GitleaksPlugin()
         context = ScanContext(root=tmp_path, scan_history=True)
-        captured: list[str] = []
+        captured: list[list[str]] = []
 
         def fake_run(cmd, **kwargs):
-            captured.extend(cmd)
+            if "detect" in cmd:
+                captured.append(list(cmd))
             result = MagicMock()
             result.returncode = 0
             result.stdout = ""
@@ -923,10 +1010,13 @@ class TestScanIntegration:
         with (
             patch(_PATCH_WHICH, return_value=_BINARY),
             patch(_PATCH_RUN, side_effect=fake_run),
+            patch(_PATCH_TOPLEVEL, return_value=str(tmp_path)),
         ):
             plugin.scan(context)
 
-        assert "--no-git" not in captured
+        assert len(captured) == 2
+        assert "--no-git" in captured[0]
+        assert "--no-git" not in captured[1]
 
     # SPEC plugins-gitleaks/cli-invocation: error exit code raises (converted)
     def test_error_exit_code_raises(self, tmp_path):
@@ -1119,6 +1209,8 @@ class TestConfigSchema:
         assert "min_confidence" in keys
         assert "extra_args" in keys
         assert "suppress_placeholder_values" in keys
+        timeout = next(opt for opt in schema if opt.key == "timeout")
+        assert (timeout.type, timeout.default, timeout.min, timeout.max) == ("int", 300, 1, 604800)
 
     # SPEC plugins-gitleaks/plugin-configuration: non-list suppress value rejected
     def test_non_list_suppress_value_logs_warning_and_keeps_defaults(self):
@@ -1129,14 +1221,14 @@ class TestConfigSchema:
 
 
 # ---------------------------------------------------------------------------
-# Conversion-failure warning is content-free
+# Conversion-failure error is content-free
 # ---------------------------------------------------------------------------
 #
 # An item that fails conversion is malformed, so ANY of its fields may hold
 # the secret or commit author data, including RuleID, File and StartLine.
 # Every field of the crafted items below carries a distinct marker, as a
 # string, as a number, inside a list, and as a dict key, and no marker may
-# ever reach the log.
+# ever reach the error message or the log.
 
 _MARK = "zpmark"  # every string marker starts with this
 _NUM_MARKS = {
@@ -1228,11 +1320,11 @@ _FAILING_ITEMS = {
     "item-list": [_mark("item"), _NUM_MARKS["item"], {_mark("item-key"): 1}],
 }
 
-# The whole warning, with nothing but fixed vocabulary in it.
+# The whole error message, with nothing but fixed vocabulary in it.
 _TYPE = r"(?:str|int|float|bool|NoneType|list|dict|absent)"
-_WARNING_RE = re.compile(
-    r"Skipped gitleaks report item at index (?:\?|\d+) that could not be converted"
-    r" \(\w+\): (?:item is " + _TYPE + r"|"
+_ERROR_RE = re.compile(
+    r"gitleaks report item at index (?:\?|\d+) could not be converted"
+    r" \(\w+: (?:item is " + _TYPE + r"|"
     r"RuleID="
     + _TYPE
     + r" File="
@@ -1251,16 +1343,23 @@ _WARNING_RE = re.compile(
     + _TYPE
     + r" Fingerprint="
     + _TYPE
-    + r")"
+    + r")\); the detected secrets would be lost, so the scan is not reported\. "
+    r"Re-run the scan, or disable the gitleaks plugin to scan without secret detection "
+    r"\(CLI: --disable-plugin gitleaks; TUI: Settings screen\)"
 )
 
 
-def _gitleaks_warnings(caplog):
-    return [
-        r
-        for r in caplog.records
-        if r.name == "zeppelin.plugins.gitleaks" and r.levelno == logging.WARNING
-    ]
+def _conversion_error(plugin, report, root, caplog) -> str:
+    """Parse *report*, which must fail conversion, and return the error message."""
+    with (
+        caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"),
+        pytest.raises(PluginExecutionError) as exc_info,
+    ):
+        plugin._parse_report(report, root, returncode=1)
+    # Not chained: a cause's text could quote the value.
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__
+    return str(exc_info.value)
 
 
 def _assert_no_marker(text: str) -> None:
@@ -1268,67 +1367,41 @@ def _assert_no_marker(text: str) -> None:
         assert marker not in text, f"log output contains {marker!r}: {text!r}"
 
 
-class TestConversionWarningIsContentFree:
-    """SPEC plugins-gitleaks/report-parsing: the warning for an item that
-    fails conversion contains no value from the item."""
+class TestConversionErrorIsContentFree:
+    """SPEC plugins-gitleaks/report-parsing: an item that fails conversion
+    fails the scan with an error that contains no value from the item."""
 
     @pytest.mark.parametrize("item", list(_FAILING_ITEMS.values()), ids=list(_FAILING_ITEMS))
-    def test_failing_item_warning_contains_no_value(self, tmp_path, caplog, item):
+    def test_failing_item_error_contains_no_value(self, tmp_path, caplog, item):
         report = tmp_path / "report.json"
-        report.write_text(json.dumps([None, None, None, item]))
-        plugin = GitleaksPlugin()
-        with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
-            result = plugin._parse_report(report, tmp_path)
+        report.write_text(json.dumps([_VALID_ITEM, _VALID_ITEM, _VALID_ITEM, item]))
+        message = _conversion_error(GitleaksPlugin(), report, tmp_path, caplog)
 
-        # Skip behaviour is unchanged: the item is dropped.
-        assert result == []
-        _assert_no_marker(caplog.text)
-        warnings = _gitleaks_warnings(caplog)
-        # One warning per item: the three null fillers, then the crafted item.
-        assert len(warnings) == 4
-        message = warnings[3].getMessage()
-        assert _WARNING_RE.fullmatch(message), message
+        assert _ERROR_RE.fullmatch(message), message
         assert "at index 3 " in message
-        # No traceback either: it would carry the exception text.
-        assert warnings[0].exc_info is None
+        _assert_no_marker(message)
+        _assert_no_marker(caplog.text)
 
-    def test_warning_describes_field_types(self, caplog):
-        plugin = GitleaksPlugin()
+    def test_error_describes_field_types(self, tmp_path, caplog):
         item = _marked_item(RuleID=[], StartLine=_NUM_MARKS["StartLine"], Entropy=None)
         del item["Fingerprint"]
-        with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
-            plugin._convert(item, Path("/repo"), index=0)
-        assert _gitleaks_warnings(caplog)[0].getMessage() == (
-            "Skipped gitleaks report item at index 0 that could not be converted (TypeError): "
-            "RuleID=list File=str StartLine=int Commit=str Secret=str Match=str "
-            "Description=str Entropy=NoneType Fingerprint=absent"
-        )
-
-    def test_non_object_item_reports_type_only(self, caplog):
-        plugin = GitleaksPlugin()
-        with caplog.at_level(logging.WARNING, logger="zeppelin.plugins.gitleaks"):
-            plugin._convert(_mark("item"), Path("/repo"), index=5)
-        assert _gitleaks_warnings(caplog)[0].getMessage() == (
-            "Skipped gitleaks report item at index 5 that could not be converted "
-            "(AttributeError): item is str"
-        )
-
-    def test_parse_report_names_position_skips_bad_keeps_good(self, tmp_path, caplog):
         report = tmp_path / "report.json"
-        good = {
-            "RuleID": "aws-access-key-id",
-            "File": "config/settings.py",
-            "StartLine": 7,
-            "Secret": "AKIA0000000000000000",
-            "Entropy": 3.9,
-        }
-        report.write_text(json.dumps([good, _marked_item(), good]))
-        plugin = GitleaksPlugin()
-        with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
-            findings = plugin._parse_report(report, tmp_path)
-        assert [f.rule_id for f in findings] == ["aws-access-key-id", "aws-access-key-id"]
-        assert "at index 1 " in _gitleaks_warnings(caplog)[0].getMessage()
-        _assert_no_marker(caplog.text)
+        report.write_text(json.dumps([item]))
+        message = _conversion_error(GitleaksPlugin(), report, tmp_path, caplog)
+        assert message.startswith(
+            "gitleaks report item at index 0 could not be converted (TypeError: "
+            "RuleID=list File=str StartLine=int Commit=str Secret=str Match=str "
+            "Description=str Entropy=NoneType Fingerprint=absent); "
+        )
+
+    def test_non_object_item_reports_type_only(self, tmp_path, caplog):
+        report = tmp_path / "report.json"
+        report.write_text(json.dumps([_VALID_ITEM] * 5 + [_mark("item")]))
+        message = _conversion_error(GitleaksPlugin(), report, tmp_path, caplog)
+        assert message.startswith(
+            "gitleaks report item at index 5 could not be converted "
+            "(AttributeError: item is str); "
+        )
 
 
 # A fully valid gitleaks item: the right type in every field the plugin reads.
@@ -1377,28 +1450,22 @@ _WRONG_TYPED_ITEMS = {
 }
 
 
-class TestWrongTypedFieldIsSkipped:
+class TestWrongTypedFieldFailsTheScan:
     """SPEC plugins-gitleaks/report-parsing: an item with a field of the wrong
-    JSON type fails conversion like any other malformed item. It is skipped
-    with the content-free warning and the other items are kept; nothing after
-    conversion raises on it."""
+    JSON type fails conversion like any other malformed item, and fails the
+    scan with the content-free error; nothing after conversion sees it."""
 
     @pytest.mark.parametrize(
         "item", list(_WRONG_TYPED_ITEMS.values()), ids=list(_WRONG_TYPED_ITEMS)
     )
-    def test_wrong_typed_item_skipped_valid_items_kept(self, tmp_path, caplog, item):
+    def test_wrong_typed_item_fails_the_scan(self, tmp_path, caplog, item):
         report = tmp_path / "report.json"
         report.write_text(json.dumps([_VALID_ITEM, item, _VALID_ITEM]))
-        plugin = GitleaksPlugin()
-        with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
-            findings = plugin._parse_report(report, tmp_path)
+        message = _conversion_error(GitleaksPlugin(), report, tmp_path, caplog)
 
-        assert [f.file_path for f in findings] == ["config/settings.py"] * 2
-        warnings = _gitleaks_warnings(caplog)
-        assert len(warnings) == 1
-        message = warnings[0].getMessage()
-        assert _WARNING_RE.fullmatch(message), message
+        assert _ERROR_RE.fullmatch(message), message
         assert "at index 1 " in message
+        _assert_no_marker(message)
         _assert_no_marker(caplog.text)
 
     @pytest.mark.parametrize(
@@ -1427,15 +1494,35 @@ class TestWrongTypedFieldIsSkipped:
         finding = GitleaksPlugin()._convert({**_VALID_ITEM, "Secret": None}, tmp_path)
         assert finding.match == _VALID_ITEM["Match"]
 
-    def test_absent_fields_take_defaults(self, tmp_path):
-        finding = GitleaksPlugin()._convert({}, tmp_path)
-        assert finding.rule_id == "unknown"
-        assert finding.file_path == ""
+    def test_absent_optional_fields_take_defaults(self, tmp_path):
+        finding = GitleaksPlugin()._convert({"RuleID": "github-pat", "File": "a.env"}, tmp_path)
+        assert finding.rule_id == "github-pat"
+        assert finding.file_path == "a.env"
         assert finding.line_number is None
         assert finding.commit is None
         assert finding.match == ""
         assert finding.description == ""
-        assert finding.metadata == {"gitleaks_rule": "", "entropy": 0.0, "fingerprint": ""}
+        assert finding.metadata == {
+            "gitleaks_rule": "github-pat",
+            "entropy": 0.0,
+            "fingerprint": "",
+        }
+
+    # SPEC plugins-gitleaks/report-parsing: an item without RuleID or File
+    @pytest.mark.parametrize(
+        "item",
+        [
+            {},
+            {"RuleID": "github-pat"},
+            {"File": "a.env"},
+            {"RuleID": "", "File": "a.env"},
+            {"RuleID": "github-pat", "File": ""},
+        ],
+        ids=["empty", "no-file", "no-rule", "empty-rule", "empty-file"],
+    )
+    def test_item_without_rule_or_file_fails(self, tmp_path, item):
+        with pytest.raises(PluginExecutionError, match="ValueError"):
+            GitleaksPlugin()._convert({**item, "Secret": "s3cr3t-value"}, tmp_path, index=0)
 
 
 class TestLogSafe:
@@ -1509,8 +1596,9 @@ def test_placeholder_debug_line_escapes_hostile_file_name_real_gitleaks(tmp_path
 
 _STANDIN_GITLEAKS = """\
 #!{python}
-# Stand-in for the gitleaks binary: answers "version" and copies a crafted
-# report to the --report-path target, then exits 1 ("leaks found").
+# Stand-in for the gitleaks binary: answers "version", copies a crafted
+# report to the --report-path target, writes the given stderr and exits with
+# the given code (1: "leaks found").
 import shutil, sys
 
 args = sys.argv[1:]
@@ -1518,93 +1606,29 @@ if args[:1] == ["version"]:
     print("v8.30.0-standin")
     sys.exit(0)
 shutil.copyfile({report!r}, args[args.index("--report-path") + 1])
-sys.exit(1)
+sys.stderr.write({stderr!r})
+sys.exit({exit_code})
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
-@pytest.mark.parametrize("verbose", [False, True], ids=["default", "verbose"])
-def test_cli_scan_does_not_leak_unconvertible_item(tmp_path, verbose):
-    """End to end: a real ``zeppelin scan`` subprocess, with a stand-in
-    ``gitleaks`` on PATH writing a report whose items fail conversion, prints
-    no value from those items to stderr or stdout."""
+def _run_cli_with_standin(tmp_path, report_text, *, stderr="", exit_code=1, extra=()):
+    """Run a real ``zeppelin scan`` subprocess against a one-file repository,
+    with a stand-in ``gitleaks`` on PATH that writes *report_text*."""
     import os
 
     import zeppelin
 
     report = tmp_path / "crafted-report.json"
-    report.write_text(
-        json.dumps(
-            [
-                _marked_item(File="settings.py"),
-                _marked_item(RuleID=_as("dict", "RuleID"), File=_as("num", "File")),
-                _marked_item(StartLine=_as("num", "StartLine"), Entropy=_as("str", "Entropy")),
-                _mark("item"),
-            ]
-        )
-    )
+    report.write_text(report_text)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     standin = bin_dir / "gitleaks"
-    standin.write_text(_STANDIN_GITLEAKS.format(python=sys.executable, report=str(report)))
-    standin.chmod(0o755)
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "settings.py").write_text("DEBUG = False\n")
-    (repo / ".zeppelin.toml").write_text('[plugins]\nenabled = ["gitleaks"]\n')
-
-    env = dict(os.environ)
-    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    src_dir = str(Path(zeppelin.__file__).resolve().parent.parent)
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (src_dir, env.get("PYTHONPATH")) if p)
-
-    cmd = [
-        sys.executable,
-        "-c",
-        "from zeppelin.cli import _cli_entry; _cli_entry()",
-        "scan",
-        str(repo),
-        "--no-cache",
-        "--non-interactive",
-    ]
-    if verbose:
-        cmd.append("-v")
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120, check=False)
-
-    _assert_no_marker(proc.stderr)
-    _assert_no_marker(proc.stdout)
-    # The conversion path was really exercised, once per item.
-    for index in range(4):
-        assert f"Skipped gitleaks report item at index {index} " in proc.stderr, proc.stderr
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
-def test_cli_scan_keeps_valid_finding_beside_wrong_typed_items(tmp_path):
-    """End to end: a real ``zeppelin scan`` subprocess, with a stand-in
-    ``gitleaks`` writing one valid item beside items whose Secret is a list
-    and whose RuleID is a number. The valid finding is reported, the bad items
-    are skipped with a warning, and the plugin does not error."""
-    import os
-
-    import zeppelin
-
-    report = tmp_path / "crafted-report.json"
-    report.write_text(
-        json.dumps(
-            [
-                {**_VALID_ITEM, "File": "settings.py", "StartLine": 2},
-                {**_WRONG_TYPED_ITEMS["Secret-list"], "File": "settings.py"},
-                {**_WRONG_TYPED_ITEMS["RuleID-int"], "File": "settings.py"},
-            ]
+    standin.write_text(
+        _STANDIN_GITLEAKS.format(
+            python=sys.executable, report=str(report), stderr=stderr, exit_code=exit_code
         )
     )
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    standin = bin_dir / "gitleaks"
-    standin.write_text(_STANDIN_GITLEAKS.format(python=sys.executable, report=str(report)))
     standin.chmod(0o755)
 
     repo = tmp_path / "repo"
@@ -1625,21 +1649,126 @@ def test_cli_scan_keeps_valid_finding_beside_wrong_typed_items(tmp_path):
         str(repo),
         "--no-cache",
         "--non-interactive",
-        "--format",
-        "json",
+        *extra,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120, check=False)
+    return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120, check=False)
 
-    assert "raised an error" not in proc.stderr, proc.stderr
-    assert "Traceback" not in proc.stderr, proc.stderr
-    for index in (1, 2):
-        assert f"Skipped gitleaks report item at index {index} " in proc.stderr, proc.stderr
-    assert "at index 0 " not in proc.stderr
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
+@pytest.mark.parametrize("verbose", [False, True], ids=["default", "verbose"])
+def test_cli_scan_does_not_leak_unconvertible_item(tmp_path, verbose):
+    """End to end: a report whose items fail conversion fails the scan (exit
+    255), and no value from those items reaches stderr or stdout."""
+    report = json.dumps(
+        [
+            _marked_item(File="settings.py"),
+            _marked_item(RuleID=_as("dict", "RuleID"), File=_as("num", "File")),
+            _marked_item(StartLine=_as("num", "StartLine"), Entropy=_as("str", "Entropy")),
+            _mark("item"),
+        ]
+    )
+    proc = _run_cli_with_standin(tmp_path, report, extra=["-v"] if verbose else [])
+
     _assert_no_marker(proc.stderr)
     _assert_no_marker(proc.stdout)
-    result = json.loads(proc.stdout)
-    assert result["tlp_level"] == "red", proc.stdout
-    gitleaks_findings = [f for f in result["findings"] if f["plugin"] == "gitleaks"]
-    assert [(f["rule_id"], f["file_path"], f["line_number"]) for f in gitleaks_findings] == [
-        ("aws-access-key-id", "settings.py", 2)
-    ]
+    assert proc.returncode == 255, proc.stderr
+    assert "gitleaks report item at index 0 could not be converted" in proc.stderr, proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
+def test_cli_scan_fails_on_wrong_typed_item_beside_valid_ones(tmp_path):
+    """End to end: one valid item beside an item whose Secret is a list fails
+    the scan (exit 255) instead of reporting the valid one alone."""
+    report = json.dumps(
+        [
+            {**_VALID_ITEM, "File": "settings.py", "StartLine": 2},
+            {**_WRONG_TYPED_ITEMS["Secret-list"], "File": "settings.py"},
+        ]
+    )
+    proc = _run_cli_with_standin(tmp_path, report, extra=["--format", "json"])
+
+    assert proc.returncode == 255, proc.stderr
+    assert "at index 1 could not be converted" in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+    assert proc.stdout == ""
+    _assert_no_marker(proc.stderr)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
+@pytest.mark.parametrize(
+    ("report", "exit_code"),
+    [
+        (
+            '[\n {\n  "RuleID": "aws-access-key-id",\n  "File": "settings.py",'
+            '\n  "Secret": "AKIA00',
+            1,
+        ),
+        ("{invalid", 0),
+        ("null", 1),
+        ('[{"RuleID": "aws-access-key-id", "StartLine": 2, "Secret": "AKIA00"}]', 1),
+        ('[{"File": "settings.py", "StartLine": 2, "Secret": "AKIA00"}]', 1),
+    ],
+    ids=["truncated-exit-1", "invalid-exit-0", "null-exit-1", "no-file", "no-rule"],
+)
+def test_cli_scan_fails_on_corrupt_report(tmp_path, report, exit_code):
+    """End to end: a report that cannot be read in full is not a GREEN scan."""
+    proc = _run_cli_with_standin(tmp_path, report, exit_code=exit_code)
+
+    assert proc.returncode == 255, proc.stderr + proc.stdout
+    assert "plugin 'gitleaks' failed" in proc.stderr, proc.stderr
+    assert "AKIA00" not in proc.stderr + proc.stdout
+    assert "GREEN" not in proc.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stand-in executable uses a POSIX shebang")
+def test_cli_error_exit_does_not_echo_gitleaks_stderr(tmp_path):
+    """End to end: gitleaks exits 3 after writing a trace line that carries a
+    matched value; Zeppelin's error names the exit code and none of stderr."""
+    trace = (
+        "7:23AM TRC skipping finding: low entropy entropy=0.39 "
+        f"finding={_mark('trace')} path=settings.py rule-id=generic-api-key\n"
+        "7:23AM ERR something failed\n"
+    )
+    proc = _run_cli_with_standin(tmp_path, "[]", stderr=trace, exit_code=3)
+
+    assert proc.returncode == 255, proc.stderr
+    assert "gitleaks exited with code 3" in proc.stderr, proc.stderr
+    assert "gitleaks detect --source" in proc.stderr
+    _assert_no_marker(proc.stderr)
+    _assert_no_marker(proc.stdout)
+    assert "TRC" not in proc.stderr
+
+
+_TRACE_PASSWORD = "aaaaaaaaaaaa1"
+
+
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="needs the real gitleaks binary")
+def test_real_gitleaks_trace_output_not_in_error(tmp_path):
+    """Real gitleaks at trace level, exiting 3 on a leak: its stderr names the
+    low-entropy value it skipped, and Zeppelin's error must not."""
+    import hashlib
+
+    root = tmp_path / "r"
+    root.mkdir()
+    token = "ghp_" + hashlib.sha256(b"synthetic").hexdigest()[:36]
+    (root / "config.env").write_text(f'password = "{_TRACE_PASSWORD}"\nGITHUB_TOKEN={token}\n')
+    extra = ["--log-level", "trace", "--exit-code", "3", "--no-banner", "--no-color"]
+    direct = subprocess.run(
+        [shutil.which("gitleaks"), "detect", "--source", str(root), "--no-git", *extra],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    # The premise: gitleaks itself prints the value on stderr.
+    assert direct.returncode == 3
+    assert f"finding={_TRACE_PASSWORD}" in direct.stderr
+
+    plugin = GitleaksPlugin()
+    plugin.configure({"extra_args": extra})
+    with pytest.raises(PluginExecutionError) as exc_info:
+        plugin.scan(ScanContext(root=root, files=[Path("config.env")]))
+    message = str(exc_info.value)
+    assert "gitleaks exited with code 3" in message
+    assert _TRACE_PASSWORD not in message
+    assert token not in message

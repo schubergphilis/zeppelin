@@ -1,12 +1,16 @@
 """Gitleaks wrapper plugin for secret scanning.
 
 Wraps the Gitleaks CLI tool (https://github.com/gitleaks/gitleaks) to detect
-secrets in a repository. The plugin fails loud: if gitleaks cannot start
-(binary absent) it raises ``PluginInitError``; if it started but could not
-complete (timeout, error exit, unexpected subprocess error) it raises
-``PluginExecutionError``. A configured secret scanner that did not actually
-run must never be reported as a clean result — operators opt out explicitly
-(``--disable-plugin gitleaks`` on the CLI, or the Settings screen in the TUI).
+secrets in a repository. The working tree is always scanned; with
+``scan_history`` the git history is scanned as well, in a second gitleaks run.
+
+The plugin fails loud: if gitleaks cannot start (binary absent) it raises
+``PluginInitError``; if it started but could not complete (timeout, error
+exit, unexpected subprocess error, a report that is missing, unreadable or
+malformed) it raises ``PluginExecutionError``. A configured secret scanner that
+did not actually run must never be reported as a clean result — operators opt
+out explicitly (``--disable-plugin gitleaks`` on the CLI, or the Settings
+screen in the TUI).
 
 Confidence model:
     Gitleaks rules vary enormously in specificity. A flat confidence score
@@ -55,7 +59,7 @@ from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
 from zeppelin.models import Category, Finding, ScanContext, Severity
-from zeppelin.pathutil import escape_undecodable
+from zeppelin.pathutil import escape_undecodable, match_glob
 from zeppelin.plugins.base import (
     ConfigOption,
     PluginExecutionError,
@@ -75,6 +79,8 @@ _DISABLE_HINT = (
 
 
 _LOST_BYTE = "\ufffd"
+
+_DEFAULT_TIMEOUT = 300
 
 # Metadata flag on a finding gitleaks reported under a name several files
 # share, when the secret could not be pinned to one of them (see
@@ -369,6 +375,104 @@ def _typed_field(
     return value
 
 
+def _report_error(problem: str) -> PluginExecutionError:
+    """The fail-loud error for a report whose findings cannot all be read."""
+    return PluginExecutionError(
+        "gitleaks",
+        f"{problem}; the detected secrets would be lost, so the scan is not "
+        f"reported. Re-run the scan, or {_DISABLE_HINT}",
+    )
+
+
+def _as_history_finding(finding: Finding, path: str) -> Finding:
+    """*finding* from the history run, at *path* and with its commit in the description."""
+    commit = (finding.commit or "")[:12]
+    note = f"found in git history, commit {commit}; the file and line are as of that commit"
+    description = f"{finding.description} [{note}]" if finding.description else note
+    return dataclasses.replace(finding, file_path=path, description=description)
+
+
+# gitleaks 8 reads history with `git log -p -U0` and these options, or with the
+# value of --log-opts split on spaces in their place. When git fails there,
+# gitleaks still exits 0 with an empty report.
+_DEFAULT_LOG_OPTS = ("--full-history", "--all", "--diff-filter=tuxdb")
+
+# Upper bound for the timeout option; subprocess cannot wait much longer.
+_MAX_TIMEOUT = 7 * 24 * 3600
+
+
+def _history_log_opts(args: list[str]) -> list[str]:
+    """The `git log` options gitleaks' history walk uses, given its arguments."""
+    opts: str | None = None
+    for index, arg in enumerate(args):
+        if arg.startswith("--log-opts="):
+            opts = arg.split("=", 1)[1]
+        elif arg == "--log-opts" and index + 1 < len(args):
+            opts = args[index + 1]
+    return list(_DEFAULT_LOG_OPTS) if opts is None else opts.split()
+
+
+def _parse_timeout(raw: Any) -> int:
+    """The timeout option as whole seconds; anything else raises ``PluginInitError``."""
+    try:
+        if isinstance(raw, bool):
+            raise TypeError
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        value = None
+    if value is None or not 1 <= value <= _MAX_TIMEOUT:
+        raise PluginInitError(
+            "gitleaks",
+            f"the gitleaks timeout option must be a whole number of seconds from 1 to "
+            f"{_MAX_TIMEOUT}, got {_log_safe(raw)}",
+        )
+    return value
+
+
+def _in_git_repository(root: Path) -> bool:
+    """Whether *root* or a parent holds ``.git``, decided without running git."""
+    if os.environ.get("GIT_DIR"):
+        return True
+    return any(os.path.lexists(directory / ".git") for directory in (root, *root.parents))
+
+
+def _git_failure(root: Path, problem: str, *, stderr: str = "") -> PluginExecutionError:
+    """The fail-loud error for a repository whose history could not be read."""
+    shown = escape_undecodable(str(root))
+    hint = ""
+    if "dubious ownership" in stderr:
+        hint = (
+            " git refuses the repository because another user owns it; mark it safe with "
+            f"'git config --global --add safe.directory {shown}'."
+        )
+    return PluginExecutionError(
+        "gitleaks",
+        f"scan_history is set and {shown} is in a git repository, but {problem}, so its "
+        f"history was not scanned.{hint} Fix git access, set scan_history = false, or "
+        f"{_DISABLE_HINT}",
+    )
+
+
+def _run_git(root: Path, *args: str) -> str:
+    """Run git in *root* and return its output; any failure raises."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _git_failure(root, f"git could not be run ({type(exc).__name__})") from None
+    if proc.returncode != 0:
+        raise _git_failure(
+            root, f"'git {args[0]}' failed with exit code {proc.returncode}", stderr=proc.stderr
+        )
+    return proc.stdout
+
+
 # Known high-specificity gitleaks rules (unique prefixes/patterns).
 _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
     {
@@ -448,6 +552,7 @@ class GitleaksPlugin:
         min_confidence Minimum confidence floor for all findings (default: 0.1).
                        Also accepts ``confidence`` for backward compatibility.
         extra_args     Additional CLI arguments passed to ``gitleaks detect``
+        timeout        Seconds each gitleaks run may take (default: 300)
         suppress_placeholder_values
                        List of placeholder strings to suppress (case-insensitive).
                        Findings whose matched value — after stripping surrounding
@@ -457,7 +562,7 @@ class GitleaksPlugin:
     """
 
     name = "gitleaks"
-    version = "0.2.2"
+    version = "0.3.1"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
     # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
@@ -473,6 +578,7 @@ class GitleaksPlugin:
     def __init__(self) -> None:
         self._binary: str = "gitleaks"
         self._min_confidence: float = 0.1
+        self._timeout: int = _DEFAULT_TIMEOUT
         self._extra_args: list[str] = []
         self._suppress_placeholder_values: frozenset[str] = frozenset(
             v.upper() for v in _DEFAULT_PLACEHOLDER_VALUES
@@ -494,6 +600,14 @@ class GitleaksPlugin:
                 description="Minimum confidence floor for findings",
                 min=0.0,
                 max=1.0,
+            ),
+            ConfigOption(
+                key="timeout",
+                type="int",
+                default=_DEFAULT_TIMEOUT,
+                description="Seconds each gitleaks run may take before the scan fails",
+                min=1,
+                max=_MAX_TIMEOUT,
             ),
             ConfigOption(
                 key="extra_args",
@@ -529,6 +643,7 @@ class GitleaksPlugin:
             self._min_confidence = float(config["min_confidence"])
         elif "confidence" in config:
             self._min_confidence = float(config["confidence"])
+        self._timeout = _parse_timeout(config.get("timeout", _DEFAULT_TIMEOUT))
         extra = config.get("extra_args", [])
         self._extra_args = list(extra) if isinstance(extra, (list, tuple)) else []
 
@@ -576,36 +691,54 @@ class GitleaksPlugin:
             return None
 
     def _run_scan(self, binary: str, context: ScanContext) -> list[Finding]:
-        """Invoke gitleaks detect, parse the JSON report, return findings."""
+        """Scan the working tree and, with ``scan_history``, the git history."""
+        findings = self._filter_excluded(
+            self._run_gitleaks(binary, context.root, history=False), context
+        )
+        if not context.scan_history:
+            return findings
+        return findings + self._history_findings(binary, context, findings)
+
+    def _run_gitleaks(
+        self, binary: str, root: Path, *, history: bool, args: list[str] | None = None
+    ) -> list[Finding]:
+        """Run one ``gitleaks detect`` over *root* and return its parsed report.
+
+        ``history=False`` scans the files on disk (``--no-git``); ``True``
+        scans the commits of the git repository *root* lies in. *args*
+        replaces the configured ``extra_args``.
+        """
+        target = "git history" if history else "working tree"
         with tempfile.TemporaryDirectory() as tmpdir:
             report_path = Path(tmpdir) / "gitleaks-report.json"
             cmd = [
                 binary,
                 "detect",
                 "--source",
-                str(context.root),
+                str(root),
                 "--report-format",
                 "json",
                 "--report-path",
                 str(report_path),
             ]
-            if not context.scan_history:
+            if not history:
                 cmd.append("--no-git")
-            cmd.extend(self._extra_args)
+            cmd.extend(self._extra_args if args is None else args)
 
             try:
                 result = subprocess.run(
                     cmd,
                     capture_output=True,
                     text=True,
-                    timeout=300,
+                    timeout=self._timeout,
                     check=False,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise PluginExecutionError(
                     "gitleaks",
-                    "gitleaks timed out after 300s; the secret scan did not "
-                    f"complete. Raise the timeout via extra_args, or {_DISABLE_HINT}",
+                    f"gitleaks timed out after {self._timeout}s scanning the {target}; the "
+                    "secret scan did not complete. Raise the timeout option of the gitleaks "
+                    f"plugin, or {_DISABLE_HINT}",
                 ) from exc
             except Exception as exc:
                 raise PluginExecutionError(
@@ -619,28 +752,144 @@ class GitleaksPlugin:
             # by a signal (e.g. OOM-killed on a huge repo). Both must fail loud
             # — falling through would report a silently clean scan.
             if result.returncode not in (0, 1):
+                # gitleaks' stderr is not shown: at debug and trace log levels
+                # it carries matched values.
+                rerun = f"gitleaks detect --source {escape_undecodable(str(root))}"
+                if not history:
+                    rerun += " --no-git"
                 raise PluginExecutionError(
                     "gitleaks",
-                    f"gitleaks exited with code {result.returncode}: "
-                    f"{result.stderr.strip()[:500]}",
+                    f"gitleaks exited with code {result.returncode} scanning the {target}; "
+                    "the secret scan did not complete. Its output is not shown because it "
+                    f"can contain matched secrets: run '{rerun}' with the configured "
+                    f"extra_args by hand to see it, or {_DISABLE_HINT}",
                 )
 
-            if not report_path.exists():
-                if result.returncode == 1:
-                    # Exit 1 means gitleaks detected leaks but wrote no report
-                    # file — the findings are lost. Fail loud rather than report
-                    # a silently clean scan.
-                    raise PluginExecutionError(
-                        "gitleaks",
-                        "gitleaks reported findings (exit code 1) but wrote no "
-                        "report file; the detected secrets would be lost",
-                    )
-                # Exit 0 with no report: some gitleaks versions omit the report
-                # when there are zero findings — a genuine clean result.
-                return []
+            return self._parse_report(report_path, root, returncode=result.returncode)
 
-            findings = self._parse_report(report_path, context.root)
-            return self._filter_excluded(findings, context)
+    def _verify_history_walk(self, root: Path, args: list[str]) -> None:
+        """Run gitleaks' own git history walk and require it to succeed.
+
+        gitleaks turns a git failure during its walk (a missing or corrupt
+        object, a packfile gone, a partial clone whose remote is gone) into an
+        empty report and exit 0, whatever its log level. Running the same walk
+        with the output discarded costs about half of gitleaks' own history
+        run and catches exactly those failures.
+        """
+        cmd = ["git", "-C", str(root), "log", "-p", "-U0", *_history_log_opts(args)]
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=self._timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise _git_failure(
+                root, f"reading it with git took longer than the {self._timeout}s timeout"
+            ) from None
+        except OSError as exc:
+            raise _git_failure(root, f"git could not be run ({type(exc).__name__})") from None
+        if proc.returncode != 0:
+            raise _git_failure(
+                root,
+                f"'git log' could not read all of its history (exit code {proc.returncode})",
+                stderr=proc.stderr,
+            )
+
+    @staticmethod
+    def _git_top_level(root: Path) -> str | None:
+        """The top level of the repository *root* is in; None when it has no history.
+
+        Only a root with no ``.git`` in it or any parent, or a repository
+        without commits, has no history. Every git failure raises.
+        """
+        if not _in_git_repository(root):
+            logger.warning(
+                "scan_history is set but %s is not in a git repository: there is no "
+                "history to scan, gitleaks scanned the working tree only",
+                escape_undecodable(str(root)),
+            )
+            return None
+        top = _run_git(root, "rev-parse", "--show-toplevel").strip()
+        if not top:
+            raise _git_failure(root, "git named no top level for it")
+        if _run_git(root, "rev-list", "--all", "--count").strip() == "0":
+            logger.info("The git repository has no commits yet: no history to scan")
+            return None
+        if _run_git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+            logger.warning(
+                "%s is a shallow clone: the history scan covers only the commits it "
+                "holds. Fetch the full history (actions/checkout: fetch-depth: 0) to "
+                "scan all of it",
+                escape_undecodable(str(root)),
+            )
+        return top
+
+    def _history_findings(
+        self, binary: str, context: ScanContext, working_tree: list[Finding]
+    ) -> list[Finding]:
+        """Findings of the git history that the working-tree findings do not already report.
+
+        gitleaks reports history paths relative to the top of the repository
+        and covers the whole repository, so paths are rebased onto the scan
+        root and anything outside it is dropped. The file need not exist any
+        more: a history finding is filtered by the exclude patterns, never by
+        ``context.files``. A history finding with the same file, rule and
+        secret as a working-tree finding adds nothing and is dropped.
+        """
+        top = self._git_top_level(context.root)
+        if top is None:
+            return []
+        try:
+            prefix = context.root.resolve().relative_to(Path(top).resolve()).as_posix()
+        except ValueError:
+            # Only reachable if git names a top level that does not contain the
+            # root; fail loud rather than misattribute paths.
+            raise PluginExecutionError(
+                "gitleaks",
+                "could not place the scan root inside its git repository, so the git "
+                f"history was not scanned; set scan_history = false, or {_DISABLE_HINT}",
+            ) from None
+        prefix = "" if prefix == "." else _report_spelling(prefix) + "/"
+
+        known = {
+            (_report_spelling(finding.file_path), finding.rule_id, finding.match)
+            for finding in working_tree
+        }
+        kept: list[Finding] = []
+        outside = excluded = duplicate = 0
+        args = list(self._extra_args)
+        if context.history_range:
+            # Placed last so it is the --log-opts gitleaks and the walk check use.
+            args.append(f"--log-opts={context.history_range}")
+        self._verify_history_walk(context.root, args)
+        for finding in self._run_gitleaks(binary, context.root, history=True, args=args):
+            path = finding.file_path
+            if prefix:
+                if not path.startswith(prefix):
+                    outside += 1
+                    continue
+                path = path[len(prefix) :]
+            if any(match_glob(path, pattern) for pattern in context.exclude_patterns):
+                excluded += 1
+                continue
+            if (path, finding.rule_id, finding.match) in known:
+                duplicate += 1
+                continue
+            kept.append(_as_history_finding(finding, path))
+        logger.debug(
+            "gitleaks history: kept %d finding(s); dropped %d outside the scan root, "
+            "%d in excluded paths, %d also in the working tree",
+            len(kept),
+            outside,
+            excluded,
+            duplicate,
+        )
+        return kept
 
     def _filter_excluded(self, findings: list[Finding], context: ScanContext) -> list[Finding]:
         """Restrict findings to files that are in scope for this scan.
@@ -686,27 +935,52 @@ class GitleaksPlugin:
         stripped = value.strip(_QUOTE_CHARS)
         return stripped.upper() in self._suppress_placeholder_values
 
-    def _parse_report(self, report_path: Path, root: Path) -> list[Finding]:
-        """Parse gitleaks JSON report and convert to Finding objects."""
-        try:
-            content = report_path.read_text()
-            if not content.strip():
-                return []
-            raw = json.loads(content)
-        except (OSError, json.JSONDecodeError):
-            logger.warning("Failed to read gitleaks report from %s", report_path)
-            return []
+    def _parse_report(
+        self, report_path: Path, root: Path, *, returncode: int = 0
+    ) -> list[Finding]:
+        """Parse the gitleaks JSON report of a run that exited with *returncode*.
 
-        # gitleaks writes "null" when no findings are found
-        if not isinstance(raw, list):
+        A report that holds no findings is accepted only after exit 0: exit 1
+        means gitleaks found leaks. A report that cannot be read or parsed, or
+        an item that cannot be converted, raises: its secrets would be lost.
+        """
+        if not report_path.exists():
+            if returncode == 1:
+                raise _report_error(
+                    "gitleaks reported findings (exit code 1) but wrote no report file"
+                )
+            # Some gitleaks versions omit the report when there are zero findings.
+            return []
+        try:
+            content = report_path.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            raise _report_error(
+                f"the gitleaks report could not be read ({type(exc).__name__})"
+            ) from None
+        raw: Any = None
+        if content.strip():
+            try:
+                raw = json.loads(content)
+            except (ValueError, RecursionError) as exc:
+                raise _report_error(
+                    f"the gitleaks report is not valid JSON ({type(exc).__name__})"
+                ) from None
+        # gitleaks writes "null" or "[]" when there are no findings.
+        if raw is not None and not isinstance(raw, list):
+            raise _report_error(
+                f"the gitleaks report is a JSON {type(raw).__name__}, not a list of findings"
+            )
+        if not raw:
+            if returncode == 1:
+                raise _report_error(
+                    "gitleaks reported findings (exit code 1) but its report lists none"
+                )
             return []
 
         findings = []
         suppressed_count = 0
         for index, item in enumerate(raw):
             finding = self._convert(item, root, index=index)
-            if finding is None:
-                continue
             if self._is_placeholder_value(finding.match):
                 suppressed_count += 1
                 logger.debug(
@@ -748,21 +1022,24 @@ class GitleaksPlugin:
 
         return max(self._min_confidence, min(0.99, base))
 
-    def _convert(
-        self, item: dict[str, Any], root: Path, *, index: int | None = None
-    ) -> Finding | None:
+    def _convert(self, item: dict[str, Any], root: Path, *, index: int | None = None) -> Finding:
         """Convert a single gitleaks JSON result to a Finding.
 
-        ``index`` is the item's position in the report, used only to identify
-        an item that fails conversion in the warning.
+        An item that cannot be converted raises ``PluginExecutionError``: a
+        report item gitleaks wrote is a finding, and skipping it could turn a
+        scan GREEN. ``index`` is the item's position in the report, used only
+        to identify the item in the error message.
         """
         try:
             # Every field is type-checked here: Finding does not check types,
             # and a wrong-typed value that got through would raise later
             # (e.g. a list Secret in the placeholder check) outside this
-            # handler and lose every finding of the report, not just this one.
-            rule_id = _typed_field(item, "RuleID", str, "unknown", nullable=False)
+            # handler, with an error that may quote the value.
+            rule_id = _typed_field(item, "RuleID", str, "", nullable=False)
             file_path = _typed_field(item, "File", str, "", nullable=False)
+            if not rule_id or not file_path:
+                # Without a file the finding cannot be placed in scope or shown.
+                raise ValueError("gitleaks report item has an empty RuleID or File")
             line_number = _typed_field(item, "StartLine", int, None)
             commit = _typed_field(item, "Commit", str, None)
             secret = _typed_field(item, "Secret", str, "")
@@ -794,21 +1071,19 @@ class GitleaksPlugin:
                 description=description,
                 plugin=self.name,
                 metadata={
-                    "gitleaks_rule": rule_id if "RuleID" in item else "",
+                    "gitleaks_rule": rule_id,
                     "entropy": entropy,
                     "fingerprint": fingerprint,
                 },
             )
         except Exception as exc:
-            # The warning is content-free: the item's position, the exception
+            # The message is content-free: the item's position, the exception
             # type and the type names of known fields. Never a value from the
             # item (any field of a malformed item may hold the secret or
             # author data) and never the exception text (e.g. float() echoes
-            # the offending value).
-            logger.warning(
-                "Skipped gitleaks report item at index %s that could not be converted (%s): %s",
-                "?" if index is None else index,
-                type(exc).__name__,
-                _describe_unconvertible(item),
-            )
-            return None
+            # the offending value), which is also why the cause is not chained.
+            raise _report_error(
+                f"gitleaks report item at index {'?' if index is None else index} "
+                f"could not be converted ({type(exc).__name__}: "
+                f"{_describe_unconvertible(item)})"
+            ) from None

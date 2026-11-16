@@ -497,7 +497,12 @@ def scan(
         if targets is None:
             # Byte-identical to the pre-multi-path call, down to the argument
             # list: the single-argument invocation never touches `targets`.
-            result = scanner.scan(scan_root, project_root=config_root, changed_files=diff_files)
+            result = scanner.scan(
+                scan_root,
+                project_root=config_root,
+                changed_files=diff_files,
+                history_base=changed_since,
+            )
         else:
             # Explicit-target mode is mutually exclusive with diff mode (the
             # arity check above rejects `--changed-since` with two paths), so
@@ -744,6 +749,8 @@ def _output_rich(
                 flags += " [dim]\\[pii-dataset][/]"
             if finding.metadata.get("file_attribution"):
                 flags += " [yellow]\\[ambiguous-file][/]"
+            if finding.commit:
+                flags += " [yellow]\\[history][/]"
             row = [
                 f"[{cat_style}]{finding.category.value.upper()}[/]",
                 f"{finding.rule_id}{flags}",
@@ -826,6 +833,8 @@ def _output_plain(
             flags += " [pii-dataset]"
         if finding.metadata.get("file_attribution"):
             flags += " [ambiguous-file]"
+        if finding.commit:
+            flags += " [history]"
         line = (
             f"  {finding.category.value.upper()} {finding.rule_id}{flags} "
             f"{finding.display_path}:{finding.line_number or '?'} "

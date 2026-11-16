@@ -3725,6 +3725,36 @@ path = 'tests/test_undecodable_paths.py'
 reason = 'Synthetic test fixture: placeholder file content for the gitleaks file-name mapping tests'
 
 [[allow]]
+rule_id = 'hardcoded-secret'
+match = 'GITHUB_TOKEN={_token(label)}\n"'
+path = 'tests/test_gitleaks_history.py'
+reason = 'Test helper: an f-string that builds a synthetic token line at run time, no literal value'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "nGITHUB_TOKEN={token}\\n')"
+path = 'tests/test_gitleaks_plugin.py'
+reason = 'Test code: an f-string that builds a synthetic token line at run time, no literal value'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "DB_PASSWORD={_token('today')}\\n\")"
+path = 'tests/test_gitleaks_history.py'
+reason = 'Test code: an f-string that builds a synthetic token line at run time, no literal value'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = "nGITHUB_TOKEN = '{_token('"
+path = 'tests/test_gitleaks_history.py'
+reason = 'Test code: an f-string that builds a synthetic token line at run time, no literal value'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'Secret": "s3cr3t-value"'
+path = 'tests/test_gitleaks_plugin.py'
+reason = 'Synthetic placeholder value in a malformed-report-item test'
+
+[[allow]]
 rule_id = 'connection-string'
 match = 'postgres://svc_app:Pw0rdSynth@{HOST}:5432/app'
 path = 'tests/test_cache_hardening.py'

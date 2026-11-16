@@ -3513,8 +3513,10 @@ class TestChangedSinceFlag:
             progress_callback=None,
             changed_files=None,
             targets=None,
+            history_base=None,
         ):
             received_args["changed_files"] = changed_files
+            received_args["history_base"] = history_base
             return _result(TLPLevel.GREEN, scanned_file_count=len(changed_files or []))
 
         mock_scanner_cls = MagicMock()
@@ -3531,6 +3533,7 @@ class TestChangedSinceFlag:
 
         assert result.exit_code == 0
         assert received_args.get("changed_files") == fake_changed
+        assert received_args.get("history_base") == "main"
         # Verify cache_mode="off" was passed to the Scanner constructor
         _, scanner_kwargs = mock_scanner_cls.call_args
         assert scanner_kwargs.get("cache_mode") == "off"

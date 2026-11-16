@@ -5545,12 +5545,12 @@ class TestConfigSchema:
                         f"{name}/{opt.key}: min={opt.min} must be < max={opt.max}"
                     )
 
-    def test_registry_get_schema_gitleaks_returns_four_items(self):
-        """gitleaks schema is known to have exactly 4 options."""
+    def test_registry_get_schema_gitleaks_returns_five_items(self):
+        """gitleaks schema is known to have exactly 5 options."""
         from zeppelin.plugins.base import registry
 
         schema = registry.get_schema("gitleaks")
-        assert len(schema) == 4
+        assert len(schema) == 5
 
     def test_registry_get_schema_nonexistent_returns_empty(self):
         """Requesting schema for an unknown plugin must return []."""
@@ -5596,6 +5596,13 @@ class TestConfigSchema:
         schema = {opt.key: opt for opt in GitleaksPlugin.config_schema()}
         instance = GitleaksPlugin()
         assert schema["extra_args"].default == instance._extra_args
+
+    def test_gitleaks_schema_timeout_default(self):
+        """gitleaks timeout schema default must match __init__ default."""
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        schema = {opt.key: opt for opt in GitleaksPlugin.config_schema()}
+        assert schema["timeout"].default == GitleaksPlugin()._timeout
 
     def test_regex_pii_schema_max_file_size_default(self):
         """regex_pii max_file_size schema default must match __init__ default."""
@@ -11470,6 +11477,34 @@ test_context_enabled = false
         ]
         assert saved["plugins"]["enabled"] == ["structured_pii", "regex_pii", "infrastructure"]
         assert list(saved["thresholds"]) == ["medium", "low", "high"]
+
+
+class TestResultsScreenHistoryFlag:
+    """SPEC plugins-gitleaks/history-presentation: the results table marks a
+    finding from git history with [history]."""
+
+    def test_history_finding_flagged(self):
+        async def _test():
+            from textual.app import App
+            from textual.widgets import DataTable
+
+            history = _finding(file_path="old/.env", commit="0123456789abcdef", plugin="gitleaks")
+            current = _finding(file_path="new.env", plugin="gitleaks")
+            result = _result(TLPLevel.RED, findings=[history, current])
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(ResultsScreen(Path("/tmp"), ZeppelinConfig(), result))
+
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                table = app.screen.query_one(DataTable)
+                rows = [" ".join(map(str, table.get_row_at(i))) for i in range(table.row_count)]
+                assert any("old/.env" in r and "[history]" in r for r in rows), rows
+                assert not any("new.env" in r and "[history]" in r for r in rows), rows
+
+        _run(_test())
 
 
 # ---------------------------------------------------------------------------

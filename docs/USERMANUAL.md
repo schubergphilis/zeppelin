@@ -76,6 +76,8 @@ Or set `gitleaks: "false"` in the composite action input — this passes `--disa
 
 The built-in `secrets_regex` plugin still runs when gitleaks is disabled and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies.
 
+If gitleaks starts but does not finish cleanly, the scan exits 255 instead of reporting a result: an exit code other than 0 or 1, a timeout, or a report that is missing, unreadable, not valid JSON, or holds an entry Zeppelin cannot convert (including one without a file or a rule). The error names the exit code but never repeats gitleaks' own output, because at debug and trace log levels that output contains matched secrets. To see it, run the `gitleaks detect` command named in the error yourself, with the `extra_args` from your configuration.
+
 ---
 
 ## 3. Running a scan
@@ -950,6 +952,7 @@ The flags apply to that one command only. In the TUI (`zeppelin interactive` / `
 min_confidence = 0.5       # Floor for computed confidence (default: 0.1)
 binary = "/opt/gitleaks"   # Path to binary if not on PATH
 extra_args = ["--config", ".gitleaks.toml"]  # Pass extra arguments to gitleaks
+timeout = 600              # Seconds per gitleaks/git process (1-604800, default: 300); see "Scanning git history"
 
 # Values to suppress (case-insensitive, quotes stripped).
 # When a finding's matched value — after stripping surrounding quotes and
@@ -1059,6 +1062,29 @@ The plugin suppresses findings when a value is clearly not a real secret. Three 
 **Relationship to gitleaks**
 
 `gitleaks` has a dedicated team maintaining many provider-specific prefix rules. `secrets_regex` does not try to replicate those. Instead, it covers patterns gitleaks handles poorly or not at all: full URI parsing that enables dual findings, context-aware keyword + entropy detection (gitleaks' `generic-api-key` rule produces many false positives), and structural PEM validation. If gitleaks is installed, both plugins run and the deduplication step merges any overlap.
+
+### Scanning git history
+
+With `scan_history = true` (see [Full example](#full-example)), gitleaks runs twice: once over the files on disk, as always, and once over every commit reachable in the repository. Files that are not committed yet are still scanned. A secret that was committed and later deleted or replaced is reported, even though the file is no longer there:
+
+```
+  SECRET github-pat [history] old/.env:1 CONFIRMED (95%) ghp_************************************ (len=40)
+```
+
+- A finding from history is marked `[history]` in the terminal, plain output and TUI. In JSON its `commit` field holds the full commit SHA, and its description ends with `[found in git history, commit <first 12 characters of the SHA>; the file and line are as of that commit]`.
+- A secret that is still in the same file in the working tree is reported once, as a working-tree finding; history only adds what the working tree no longer shows. A rotated value is reported twice: the current one from the working tree, the old one from history.
+- `exclude_paths` (and the default excludes) apply to history findings by pattern. A history finding is kept even though its file no longer exists.
+- To accept a history finding (the secret was rotated and revoked, say), add an entry to `.zeppelin-allow` by `path` and `rule_id`, or by `match`; see [Allow-listing findings](#8-allow-listing-findings). An inline `# zeppelin: allow(...)` comment never accepts a history finding: its line number is that of an old commit, and today's line at that number may hold something else. For the same reason, the confidence adjustments that read the file (key names in `.env`, INI, JSON and YAML files, CSV columns) are not applied to history findings.
+- When the scan root is a subdirectory of the repository, only history findings under that subdirectory are kept, with paths relative to it.
+- A full scan (`zeppelin scan [PATH]`, and the TUI) scans all of the history. A diff scan (`--changed-since <base>`) scans the history of its own commits, `<base>..HEAD`: a secret added and removed again within a pull request is reported, marked `[history]`, also when the file it was in is gone. Scans of several paths and single-file scans cover the working tree only.
+- A scan root with no `.git` in it or in any parent directory has no history: Zeppelin logs a warning and scans the working tree only. So does a repository without commits.
+- Any other git problem fails the scan (exit 255) instead of reporting a result without history: git not installed, git refusing the repository, a `.git` file pointing at a missing directory, or a history git cannot read in full (a missing or corrupt object or packfile, a partial clone whose remote is gone). gitleaks itself reports such a history as clean, so Zeppelin runs the same `git log` walk gitleaks runs before the history run and fails if git does. A common case in CI containers is git refusing a checkout owned by another user ("dubious ownership"); the error then names the `git config --global --add safe.directory <path>` command that fixes it.
+- Only the history in the clone is scanned. `actions/checkout` fetches one commit by default (`fetch-depth: 1`), and so do the checkout examples in [CI/CD integration](#12-cicd-integration); the composite action scans whatever checkout precedes it. The reusable `scan.yml` workflow fetches the full history for pull requests (`fetch-depth: 0`, needed for the diff) but only one commit for push, schedule and manual runs. On a shallow clone Zeppelin logs a warning that the history is incomplete and scans what is there; set `fetch-depth: 0` on the checkout to scan all of it.
+- Only gitleaks scans history; the other plugins see the working tree only.
+- The history of a nested repository or a submodule is not scanned from the outer repository's root (their current files are); scan it from its own root.
+- gitleaks reads the changes `git log` shows for each commit, and by default git shows none for a merge commit. A secret introduced only in a merge commit's own changes (while resolving a conflict, for example) is therefore not seen by the history walk.
+
+The history run reads every commit, and the check described above reads them once more with git (about a third to half of gitleaks' own history time), so a scan of a large or long-lived repository takes noticeably longer. The `timeout` option under `[plugins.gitleaks]` (300 seconds by default) applies to each of the three processes separately: the working-tree run, the git walk check and the history run. A full scan with history can therefore take about three times `timeout` before it fails, plus a few short git commands (up to 120 seconds each).
 
 ---
 
@@ -1562,9 +1588,13 @@ exclude_paths = ["test/fixtures/**", "docs/examples/**", "vendor/**"]
 # use_default_excludes = false
 
 # Include git history in the scan (default: false)
-# When true, Zeppelin also scans all reachable git commits, not just the working tree.
+# When true, gitleaks also scans all reachable git commits, in addition to the
+# working tree (which, uncommitted files included, is always scanned).
 # Useful because secrets removed from the current tree are still accessible in git history.
+# A diff scan (--changed-since <base>) scans only <base>..HEAD; scans of several
+# paths or a single file scan no history.
 # Increases scan time significantly on large repositories.
+# See "Scanning git history" in section 7 (Plugins).
 # scan_history = false
 
 # Scan cache mode (default: "auto")
