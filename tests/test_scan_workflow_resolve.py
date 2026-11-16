@@ -109,11 +109,15 @@ def _run_resolve(
     github_ref: str = PR_REF,
     job_workflow_ref: str = JOB_WORKFLOW_REF,
     source_repo_input: str = "",
+    org_outcome: str = "skipped",
+    org_config_path: str = "zeppelin",
     expect_exit: int = 0,
 ) -> tuple[dict[str, str], str]:
     """Execute the resolve step; return (its step outputs, stdout + stderr)."""
     script = tmp_path / "resolve.sh"
-    script.write_text(_render(_resolve_step_script(), event=event, base_sha=base_sha))
+    script.write_text(
+        _render(_resolve_step_script(), event=event, base_sha=base_sha, org_outcome=org_outcome)
+    )
     output = tmp_path / "github_output"
     output.write_text("")
 
@@ -128,6 +132,8 @@ def _run_resolve(
             # The step's `env:` block maps the inputs/contexts onto these names.
             "JOB_WORKFLOW_REF": job_workflow_ref,
             "SOURCE_REPO_INPUT": source_repo_input,
+            "ORG_CONFIG_PATH": org_config_path,
+            "PR_BASE_SHA": base_sha,
         },
         capture_output=True,
         text=True,
@@ -305,3 +311,22 @@ def test_underivable_source_repo_fails_before_checkout(consumer_repo, tmp_path, 
     assert "source-repo" not in outputs
     assert "::error::" in stdout
     assert "source-repo" in stdout, "the error must name the input that fixes it"
+
+
+def test_org_config_path_stays_one_literal_argument(consumer_repo, tmp_path):
+    """The scan action evaluates scan-args as shell, so the path must arrive quoted."""
+    repo, _ = consumer_repo(workflow_at_base=True)
+    marker = tmp_path / "pwned"
+    path = f"my configs/zeppelin.toml$(touch {marker})"
+    outputs, _ = _run_resolve(
+        repo, tmp_path, event="push", base_sha="", org_outcome="success", org_config_path=path
+    )
+    assert not marker.exists()
+    words = subprocess.run(
+        [*CI_SHELL, "-c", f'printf "%s\\n" {outputs["scan-args"]}'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert not marker.exists(), "org-config-path was executed when scan-args was evaluated"
+    assert words[words.index("--org-config") + 1] == f".zeppelin-org-config/{path}"

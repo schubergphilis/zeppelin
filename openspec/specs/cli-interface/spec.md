@@ -437,7 +437,7 @@ By default the command SHALL remove duplicate, subsumed, invalid, and stale entr
 
 The command SHALL accept:
 
-- `--dry-run` — report what would be removed and write nothing. This covers the scan cache as well as the allow files: teams commit `.zeppelin-cache.json`, so a preview run that rewrote it would dirty a tracked file.
+- `--dry-run` — report what would be removed and write nothing. This covers the scan cache as well as the allow files: where a team has committed `.zeppelin-cache.json` (possible, though not recommended), a preview run that rewrote it would dirty a tracked file.
 - `--no-cache` and `--refresh-cache` — cache control with the same meaning as on `scan`, and mutually exclusive with each other. Staleness is judged from scan results, so a user who suspects the cache is misleading needs an in-command remedy rather than a separate priming run that may not resolve the same root or config hash. `clean` SHALL NOT accept `--cache-readonly`: it needs no user-facing flag for that mode, because `--dry-run` already selects read-only internally so a preview reads the same cache as the run it previews without writing to it.
 - `--org-config PATH` — directory containing org-level `.zeppelin.toml` and `.zeppelin-allow`, matching the option on `scan` and `baseline`. When given, org-level entries may act as subsumers of repo-level entries, per `pipeline-allow-cleanup`'s `cleanup-org-subsumption`. The directory is otherwise read-only: cleanup never writes to `.zeppelin-allow` or `.zeppelin.toml` inside it.
 - `--verbose` / `-v` — enable verbose logging, matching the other subcommands.

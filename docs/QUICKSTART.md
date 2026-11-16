@@ -178,6 +178,10 @@ chmod +x .claude/hooks/zeppelin-*.sh
 cp docs/examples/claude-code/settings.json .claude/settings.json
 ```
 
+   The example settings set `"onFailure": "block"`, so a hook that cannot start or times out blocks instead of letting content through. `onFailure` needs Claude Code v2.1.295 or later. Both hooks fail closed: without `python3` or `zeppelin` on the PATH they block.
+
+   **Start Claude Code in the repository root** (the directory that holds `.claude/settings.json`). Started from a subdirectory, Claude Code does not load these settings and neither hook runs, with no warning. To cover every start directory, install the hooks in your user settings instead (see the User Manual).
+
 3. Commit `.claude/` to share hooks with your team. See [USERMANUAL.md](USERMANUAL.md#17-claude-code-integration) for details and troubleshooting.
 
 ## Output formats
@@ -187,7 +191,7 @@ cp docs/examples/claude-code/settings.json .claude/settings.json
 zeppelin scan .
 
 # Plain text for CI/CD pipelines
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 
 # JSON for machine consumption
 zeppelin scan . --format json
@@ -196,7 +200,7 @@ zeppelin scan . --format json
 zeppelin scan . --format sarif > results.sarif
 
 # CI/CD: masked findings in the job log AND a summary file for a dashboard
-zeppelin scan . --non-interactive --summary-json-out zeppelin-result.json
+zeppelin scan . --non-interactive --no-cache --summary-json-out zeppelin-result.json
 ```
 
 `--summary-json-out` writes the repository-level summary (no finding detail) to a file, so stdout stays free for the findings table. It works with any `--format`, and exits 255 if the path cannot be written.

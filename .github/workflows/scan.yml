@@ -176,6 +176,8 @@ jobs:
         env:
           SOURCE_REPO_INPUT: ${{ inputs.source-repo }}
           JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
+          ORG_CONFIG_PATH: ${{ inputs.org-config-path }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # Where to fetch the Zeppelin source from: the explicit input, else
           # the repository hosting this workflow file. `job.workflow_ref` is
@@ -196,7 +198,8 @@ jobs:
 
           SCAN_ARGS="--exclude '.zeppelin-source/**' --exclude '.zeppelin-org-config/**'"
           if [ "${{ steps.org-config-checkout.outcome }}" = "success" ]; then
-            SCAN_ARGS="$SCAN_ARGS --org-config .zeppelin-org-config/${{ inputs.org-config-path }}"
+            # %q: the scan action evaluates scan-args as shell.
+            SCAN_ARGS="$SCAN_ARGS --org-config $(printf '%q' ".zeppelin-org-config/${ORG_CONFIG_PATH}")"
           fi
           SCAN_ARGS="$SCAN_ARGS --hide-low-trust"
           # On PRs, constrain to the changed files. Pass the base COMMIT SHA —
@@ -211,7 +214,7 @@ jobs:
           # default branch after merge instead. Detect it by asking whether the
           # caller's workflow existed at the base.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            BASE_SHA="$PR_BASE_SHA"
             # $GITHUB_WORKFLOW_REF names the run's entry-point workflow — the
             # caller's file — as `owner/repo/path@ref`. $GITHUB_JOB_WORKFLOW_REF
             # is the one that names this reusable workflow. Strip the exact ref
