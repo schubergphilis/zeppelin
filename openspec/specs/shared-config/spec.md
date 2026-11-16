@@ -900,3 +900,48 @@ unchanged — this helper governs only invocations with two or more targets.
 - AND one target directly under the repository root and one under `sub/`
 - WHEN the scan root is resolved
 - THEN the helper raises with both project roots identified
+
+### Requirement: repo-config-save
+
+`zeppelin.config.save_repo_config` SHALL write the repository-layer values of an edited configuration to `<project root>/.zeppelin.toml` without importing the TUI framework. It SHALL serialise the whole document before touching the file and replace the file atomically. If reading, loading the org layer, serialising or writing fails, it SHALL raise and leave the file and its directory unchanged (a hard-linked file: see its scenario). The scenarios define which values it writes.
+
+#### Scenario: save without Textual
+
+- **GIVEN** a configuration loaded with `load_config`
+- **WHEN** `save_repo_config` is called in a process that never imports `textual`
+- **THEN** the file is written and `textual` is still not imported
+
+#### Scenario: a save that fails part-way
+
+- **GIVEN** an existing repository `.zeppelin.toml` with hand-written content
+- **WHEN** a save fails while writing the temporary file, at `fsync`, at copying the mode, or at the final replace
+- **THEN** the error is raised, the file holds its old bytes, and no temporary file is left in the directory
+
+#### Scenario: a hard-linked file whose in-place write fails
+
+- **GIVEN** a repository `.zeppelin.toml` with a second hard link
+- **WHEN** the in-place write fails part-way (for example the file-size limit is reached)
+- **THEN** the error is raised and the old bytes SHALL be written back (best effort), so both names hold the old bytes
+
+#### Scenario: a term appended to the effective list
+
+- **GIVEN** a configuration loaded with `load_config` whose effective `technical_terms` list gained a term no layer provides
+- **WHEN** it is saved
+- **THEN** that term SHALL be written as a repository entry, and the repository file lists it
+
+#### Scenario: a None option value
+
+- **GIVEN** a plugin option whose value in the configuration is `None`
+- **WHEN** it is saved
+- **THEN** the value SHALL NOT be written: the key is left out of the repository file and the inherited value applies
+
+### Requirement: repo-technical-terms-tracked
+
+`load_config` SHALL record the repository file's own `presidio_pii.technical_terms` entries in `ZeppelinConfig.repo_list_entries`, separately from the merged list in `plugin_configs`, which stays the effective list (shipped, org and repository entries). A term both the org layer and the repository file list SHALL be recorded as a repository entry.
+
+#### Scenario: repository term also listed by the org layer
+
+- **GIVEN** the org layer sets `technical_terms = ["orgterm"]` and the repository file sets `technical_terms = ["orgterm", "repoterm"]`
+- **WHEN** the configuration is loaded with both layers
+- **THEN** `repo_list_entries` holds `["orgterm", "repoterm"]` for the field
+- **AND** the effective list holds the shipped terms, `orgterm` and `repoterm`

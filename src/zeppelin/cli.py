@@ -40,6 +40,7 @@ from zeppelin.config import (
     find_project_root,
     load_config,
     org_scan_scope_risk,
+    resolve_clean_root,
     resolve_scan_root,
 )
 from zeppelin.models import (
@@ -1328,7 +1329,7 @@ def clean(
         format="%(name)s: %(message)s",
     )
 
-    root = _clean_root(path)
+    root = resolve_clean_root(path)
     # Named before the scan, so the user sees which tree is at stake before any
     # write — PATH locates the repository, it does not bound the operation.
     print(f"Root: {printable_path(root)}")
@@ -1418,45 +1419,6 @@ def clean(
     _clean_report(plan, applied, allow_files_found=allow_files_found)
 
     sys.exit(0 if applied is None or applied.succeeded else 1)
-
-
-def _clean_root(path: Path) -> Path:
-    """Resolve the project root that ``clean`` anchors to.
-
-    Inside a git working tree: the nearest ancestor of *path* holding a
-    ``.zeppelin.toml``, searching no higher than the git top level, else the
-    top level itself. Outside one: *path* itself, never walking upward.
-
-    ``.zeppelin.toml`` outranks the git top level because ``load_config`` reads
-    ``<root>/.zeppelin.toml`` and nothing else, so anchoring a
-    subdirectory-rooted project at the git root would load the wrong config and
-    put finding paths in a different frame from that subdirectory's allow
-    entries — deleting all of them as stale. The walk stops at the top level
-    because an unbounded one would let a ``~/.zeppelin.toml`` become the root
-    and rewrite the allow files of every repository below it.
-
-    Deliberately not ``find_project_root``: that returns a directory target
-    unchanged, and it counts ``.zeppelin-allow`` as a marker — a subdirectory
-    holding an allow file is the case this resolution exists to correct.
-    """
-    start = path.resolve()
-    if not gitutil.is_git_repo(start):
-        return start
-    toplevel = gitutil.git_toplevel(start)
-    if toplevel is None:
-        return start
-
-    top = Path(toplevel).resolve()
-    current = start
-    while current != top:
-        if (current / ".zeppelin.toml").is_file():
-            return current
-        if current.parent == current:
-            # start is not under top (an unusual worktree layout); the bounded
-            # walk ran out without reaching it.
-            return top
-        current = current.parent
-    return top
 
 
 def _has_allow_file(root: Path, exclude_patterns: list[str], org_allow_file: Path | None) -> bool:
