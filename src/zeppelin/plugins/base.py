@@ -248,6 +248,17 @@ class PluginRegistry:
             return []
         return schema_fn()
 
+    def option_schema(self, name: str) -> list[ConfigOption] | None:
+        """Config schema for validating a plugin's options, or None if it cannot be checked.
+
+        Unlike :meth:`get_schema`, tells "not registered" and "declares no
+        ``config_schema()``" (None) apart from "declares no options" ([]).
+        """
+        entry = self._plugins.get(name)
+        if entry is None or getattr(entry[0], "config_schema", None) is None:
+            return None
+        return entry[0].config_schema()
+
     def public_metadata_keys(self, name: str) -> frozenset[str]:
         """Metadata keys a plugin declares safe to print in reports.
 

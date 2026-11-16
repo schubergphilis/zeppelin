@@ -6,15 +6,19 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 
 import copy
 import logging
+import math
 import os
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from zeppelin import gitutil
 from zeppelin.cache import CACHE_FILENAME
+
+if TYPE_CHECKING:
+    from zeppelin.plugins.base import ConfigOption
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +98,12 @@ class TuiConfig:
 
 # Keys recognised under the ``[tui]`` table. Used to validate unknown keys.
 _TUI_KNOWN_KEYS: frozenset[str] = frozenset({"hide_allowed_after_action", "hide_low_trust"})
+
+# Plugin option keys a plugin still accepts but no longer declares in its
+# ``config_schema()``, validated as the option they alias.
+_PLUGIN_OPTION_ALIASES: dict[tuple[str, str], str] = {
+    ("gitleaks", "confidence"): "min_confidence",
+}
 
 
 @dataclass(slots=True)
@@ -471,18 +481,15 @@ def load_config(
     When org_config_dir is a directory that exists but contains no
     `.zeppelin.toml`, the org layer is silently skipped (a warning is logged).
 
-    Raises ZeppelinConfigError if either TOML file is syntactically invalid.
+    Raises ZeppelinConfigError if either file cannot be read, decoded, or
+    parsed, or holds an invalid value.
     """
     config = load_inherited_config(org_config_dir)
 
     config_path = project_root / ".zeppelin.toml"
-    if config_path.is_file():
-        try:
-            with open(config_path, "rb") as f:
-                raw = tomllib.load(f)
-        except tomllib.TOMLDecodeError as e:
-            raise ZeppelinConfigError(f"Failed to parse {config_path}: {e}") from e
-        _apply_toml(config, raw, layer="repo", source_path=config_path)
+    raw = _load_toml_file(config_path, "")
+    if raw is not None:
+        _apply_toml_file(config, raw, layer="repo", source_path=config_path)
 
     config.thresholds.validate()
     return config
@@ -500,7 +507,8 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
     what makes an org-level threshold set consistent, and ``load_config``
     validates the merged result.
 
-    Raises ZeppelinConfigError if the org TOML file is syntactically invalid.
+    Raises ZeppelinConfigError if the org file cannot be read, decoded, or
+    parsed, or holds an invalid value.
     """
     config = ZeppelinConfig()
 
@@ -517,15 +525,52 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
             )
         else:
             org_path = org_config_dir / ".zeppelin.toml"
-            if org_path.is_file():
-                try:
-                    with open(org_path, "rb") as f:
-                        org_raw = tomllib.load(f)
-                except tomllib.TOMLDecodeError as e:
-                    raise ZeppelinConfigError(f"Failed to parse org config {org_path}: {e}") from e
-                _apply_toml(config, org_raw, layer="org", source_path=org_path)
+            org_raw = _load_toml_file(org_path, "org config ")
+            if org_raw is not None:
+                _apply_toml_file(config, org_raw, layer="org", source_path=org_path)
 
     return config
+
+
+def _load_toml_file(path: Path, kind: str) -> dict[str, Any] | None:
+    """Parse the ``.zeppelin.toml`` at *path*, or None when there is none.
+
+    Anything at the path that cannot be read as a TOML file (a directory, a
+    dangling symlink, no permission, bytes that are not UTF-8) is a
+    configuration error rather than an absent file: skipping it would scan
+    with a layer silently missing.
+    """
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
+    except UnicodeDecodeError as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: not valid UTF-8 ({e})") from e
+    # tomllib raises these outside TOMLDecodeError: an integer over Python's
+    # int-to-str digit limit, and nesting deeper than the recursion limit.
+    except (ValueError, RecursionError) as e:
+        raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
+    except OSError as e:
+        raise ZeppelinConfigError(f"Failed to read {kind}{path}: {e.strerror or e}") from e
+
+
+def _apply_toml_file(
+    config: ZeppelinConfig,
+    raw: dict[str, Any],
+    *,
+    layer: Literal["org", "repo"],
+    source_path: Path,
+) -> None:
+    """``_apply_toml`` for a loaded file: no unexpected error escapes as a crash."""
+    try:
+        _apply_toml(config, raw, layer=layer, source_path=source_path)
+    except ZeppelinConfigError:
+        raise
+    except (ValueError, TypeError, OverflowError, OSError) as e:
+        raise ZeppelinConfigError(f"Invalid configuration in {source_path}: {e}") from e
 
 
 # ---------------------------------------------------------------------------
@@ -550,9 +595,8 @@ def toml_adds_exclude_paths(raw: Mapping[str, Any]) -> bool:
     Unlike ``plugins_enabled``, exclude patterns accumulate across layers, so
     a contribution here is never cancelled by a later layer.
 
-    Presence and truthiness only, no type check: ``_apply_toml`` accepts
-    anything ``list()`` accepts, and a guard narrower than the thing it guards
-    would wave through a value that does narrow the scan.
+    Presence and truthiness only: ``_apply_toml`` has already rejected any
+    value that is not a list of strings.
     """
     return bool(raw.get("exclude_paths"))
 
@@ -813,32 +857,48 @@ def _apply_toml(
     ``"repo"`` for backwards compatibility with call sites that only process
     a single project-level config file.
 
-    ``source_path`` is the path of the file the data was loaded from. When
-    supplied it is included in error messages for sections that perform
-    strict per-key validation (currently ``[tui]``).
+    ``source_path`` is the path of the file the data was loaded from; it is
+    named in every validation error.
+
+    Every recognised key is type-checked before it is applied, and plugin
+    options are checked against the plugin's ``config_schema()``. A value of
+    the wrong type raises ``ZeppelinConfigError`` instead of being coerced:
+    Python truthiness would read ``"false"`` as true, and a string where a
+    list belongs would be iterated one character at a time.
     """
     if "exclude_paths" in raw:
-        config.exclude_paths = list(config.exclude_paths) + list(raw["exclude_paths"])
+        patterns = _require_str_list(raw["exclude_paths"], "exclude_paths", source_path)
+        config.exclude_paths = list(config.exclude_paths) + patterns
 
     if "scan_history" in raw:
-        config.scan_history = raw["scan_history"]
+        config.scan_history = _require_bool(raw["scan_history"], "scan_history", source_path)
 
     if "use_default_excludes" in raw:
-        config.use_default_excludes = raw["use_default_excludes"]
+        config.use_default_excludes = _require_bool(
+            raw["use_default_excludes"], "use_default_excludes", source_path
+        )
 
     if "cache" in raw:
         value = raw["cache"]
-        if value not in ("auto", "off", "read-only"):
+        if not isinstance(value, str) or value not in ("auto", "off", "read-only"):
             raise ZeppelinConfigError(
-                f"Invalid cache setting '{value}' — must be 'auto', 'off', or 'read-only'"
+                f"Invalid cache setting '{value}' in {source_path} — "
+                f"must be 'auto', 'off', or 'read-only'"
             )
         config.cache = value
 
     # [plugins] table: "enabled" key + per-plugin subtables
     if "plugins" in raw:
-        plugins_section = raw["plugins"]
+        plugins_section = _require_table(raw["plugins"], "[plugins]", source_path)
         if "enabled" in plugins_section:
-            config.plugins_enabled = plugins_section["enabled"]
+            config.plugins_enabled = _require_str_list(
+                plugins_section["enabled"], "[plugins] enabled", source_path
+            )
+        for name, options in plugins_section.items():
+            if name == "enabled":
+                continue
+            _require_table(options, f"[plugins.{name}]", source_path)
+            _validate_plugin_options(name, options, source_path, layer=layer)
 
         _merge_plugin_configs(
             config.plugin_configs,
@@ -849,12 +909,7 @@ def _apply_toml(
 
     # Convenience shorthand: fans the same list into both PII plugins via _ADDITIVE_LIST_FIELDS.
     if "false_positive_hints" in raw:
-        fph = raw["false_positive_hints"]
-        if not isinstance(fph, list):
-            raise ZeppelinConfigError(
-                f"Invalid false_positive_hints in {source_path}: "
-                f"expected a list of strings, got {type(fph).__name__}"
-            )
+        fph = _require_str_list(raw["false_positive_hints"], "false_positive_hints", source_path)
         _merge_plugin_configs(
             config.plugin_configs,
             {
@@ -867,81 +922,197 @@ def _apply_toml(
 
     # [thresholds] table
     if "thresholds" in raw:
-        thresholds = raw["thresholds"]
-        if "high" in thresholds:
-            config.thresholds.high = float(thresholds["high"])
-        if "medium" in thresholds:
-            config.thresholds.medium = float(thresholds["medium"])
-        if "low" in thresholds:
-            config.thresholds.low = float(thresholds["low"])
+        thresholds = _require_table(raw["thresholds"], "[thresholds]", source_path)
+        for name in ("high", "medium", "low"):
+            if name in thresholds:
+                value = _require_number(thresholds[name], f"[thresholds] {name}", source_path)
+                setattr(config.thresholds, name, value)
 
-    # [context_adjustment] table
+    # [context_adjustment] table: each key is typed by its dataclass field.
     if "context_adjustment" in raw:
-        ca = raw["context_adjustment"]
+        ca = _require_table(raw["context_adjustment"], "[context_adjustment]", source_path)
         adj = config.context_adjustment
-        if "boost_same_line" in ca:
-            adj.boost_same_line = float(ca["boost_same_line"])
-        if "boost_adjacent" in ca:
-            adj.boost_adjacent = float(ca["boost_adjacent"])
-        if "boost_nearby" in ca:
-            adj.boost_nearby = float(ca["boost_nearby"])
-        if "boost_cap" in ca:
-            adj.boost_cap = float(ca["boost_cap"])
-        if "structured_lowering_factor" in ca:
-            adj.structured_lowering_factor = float(ca["structured_lowering_factor"])
-        if "structured_lowering_enabled" in ca:
-            adj.structured_lowering_enabled = bool(ca["structured_lowering_enabled"])
-        if "test_context_enabled" in ca:
-            adj.test_context_enabled = bool(ca["test_context_enabled"])
-        if "file_type_adjustment_enabled" in ca:
-            adj.file_type_adjustment_enabled = bool(ca["file_type_adjustment_enabled"])
-        if "env_boost_secret" in ca:
-            adj.env_boost_secret = float(ca["env_boost_secret"])
-        if "env_boost_other" in ca:
-            adj.env_boost_other = float(ca["env_boost_other"])
-        if "csv_boost_pii" in ca:
-            adj.csv_boost_pii = float(ca["csv_boost_pii"])
-        if "csv_lowering_factor" in ca:
-            adj.csv_lowering_factor = float(ca["csv_lowering_factor"])
-        if "json_yaml_boost_secret" in ca:
-            adj.json_yaml_boost_secret = float(ca["json_yaml_boost_secret"])
-        if "json_yaml_boost_other" in ca:
-            adj.json_yaml_boost_other = float(ca["json_yaml_boost_other"])
-        if "ini_boost_secret" in ca:
-            adj.ini_boost_secret = float(ca["ini_boost_secret"])
-        if "ini_boost_other" in ca:
-            adj.ini_boost_other = float(ca["ini_boost_other"])
-        if "credential_file_boost_secret" in ca:
-            adj.credential_file_boost_secret = float(ca["credential_file_boost_secret"])
-        if "credential_file_boost_other" in ca:
-            adj.credential_file_boost_other = float(ca["credential_file_boost_other"])
+        for adj_field in fields(ContextAdjustmentConfig):
+            if adj_field.name not in ca:
+                continue
+            label = f"[context_adjustment] {adj_field.name}"
+            if adj_field.type is bool:
+                value = _require_bool(ca[adj_field.name], label, source_path)
+            else:
+                # Every number is a boost added to, a cap on, or a factor
+                # multiplied into a confidence, so only [0, 1] is meaningful:
+                # a negative boost or a factor above 1 inverts its purpose.
+                value = _require_number(ca[adj_field.name], label, source_path, low=0.0, high=1.0)
+            setattr(adj, adj_field.name, value)
 
     # [tui] table — strict-key validation: unknown keys or wrong types raise.
     if "tui" in raw:
-        tui_section = raw["tui"]
-        if not isinstance(tui_section, dict):
-            raise ZeppelinConfigError(
-                f"Invalid [tui] section in {source_path}: expected a table, "
-                f"got {type(tui_section).__name__}"
-            )
+        tui_section = _require_table(raw["tui"], "[tui]", source_path)
         unknown = set(tui_section) - _TUI_KNOWN_KEYS
         if unknown:
             raise ZeppelinConfigError(
                 f"Unknown key(s) in [tui] section of {source_path}: {', '.join(sorted(unknown))}"
             )
         if "hide_allowed_after_action" in tui_section:
-            value = tui_section["hide_allowed_after_action"]
-            if not isinstance(value, bool):
-                raise ZeppelinConfigError(
-                    f"Invalid value for [tui] hide_allowed_after_action in "
-                    f"{source_path}: expected bool, got {type(value).__name__}"
-                )
-            config.tui.hide_allowed_after_action = value
+            config.tui.hide_allowed_after_action = _require_bool(
+                tui_section["hide_allowed_after_action"],
+                "[tui] hide_allowed_after_action",
+                source_path,
+            )
         if "hide_low_trust" in tui_section:
-            value = tui_section["hide_low_trust"]
-            if not isinstance(value, bool):
-                raise ZeppelinConfigError(
-                    f"Invalid value for [tui] hide_low_trust in "
-                    f"{source_path}: expected bool, got {type(value).__name__}"
+            config.tui.hide_low_trust = _require_bool(
+                tui_section["hide_low_trust"], "[tui] hide_low_trust", source_path
+            )
+
+
+# ---------------------------------------------------------------------------
+# Value validation
+# ---------------------------------------------------------------------------
+
+
+def _invalid(label: str, source_path: Path | None, expected: str, got: str) -> ZeppelinConfigError:
+    return ZeppelinConfigError(
+        f"Invalid value for {label} in {source_path}: expected {expected}, got {got}"
+    )
+
+
+def _require_table(value: Any, label: str, source_path: Path | None) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ZeppelinConfigError(
+            f"Invalid {label} section in {source_path}: expected a table, "
+            f"got {type(value).__name__}"
+        )
+    return value
+
+
+def _require_bool(value: Any, label: str, source_path: Path | None) -> bool:
+    if not isinstance(value, bool):
+        raise _invalid(label, source_path, "bool", type(value).__name__)
+    return value
+
+
+def _is_number(value: Any) -> bool:
+    # bool is an int subclass; true/false is never a valid number here.
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _require_number(
+    value: Any,
+    label: str,
+    source_path: Path | None,
+    *,
+    low: float | None = None,
+    high: float | None = None,
+) -> float:
+    """A finite number, optionally within ``[low, high]``, as a float."""
+    if not _is_number(value):
+        raise _invalid(label, source_path, "a number", type(value).__name__)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise _invalid(
+            label, source_path, "a number", "an integer too large for a float"
+        ) from None
+    if not math.isfinite(number):
+        raise _invalid(label, source_path, "a finite number", repr(value))
+    if (low is not None and number < low) or (high is not None and number > high):
+        raise _invalid(label, source_path, f"a number between {low} and {high}", repr(value))
+    return number
+
+
+def _require_str_list(value: Any, label: str, source_path: Path | None) -> list[str]:
+    if not isinstance(value, list):
+        raise _invalid(label, source_path, "a list of strings", type(value).__name__)
+    for item in value:
+        if not isinstance(item, str):
+            raise _invalid(
+                label, source_path, "a list of strings", f"a list containing {type(item).__name__}"
+            )
+    return value
+
+
+def _validate_plugin_options(
+    plugin_name: str,
+    options: dict[str, Any],
+    source_path: Path | None,
+    *,
+    layer: Literal["shipped", "org", "repo"] = "repo",
+) -> None:
+    """Check ``[plugins.<plugin_name>]`` against the plugin's ``config_schema()``.
+
+    Values that do not match the declared type, range, or choices raise
+    ``ZeppelinConfigError``. An unknown key raises too, except in the org
+    layer: one org file is shared by repositories pinned to different
+    Zeppelin versions, so an option added for a newer version is logged and
+    removed from *options* instead of failing every older pipeline. A plugin
+    that is not registered
+    (an optional dependency is missing, or the name is wrong) or that declares
+    no schema cannot be checked, and its options are left as they are.
+    """
+    from zeppelin.plugins.base import discover_plugins, registry
+
+    discover_plugins()
+    schema = registry.option_schema(plugin_name)
+    if schema is None:
+        return
+    by_key = {option.key: option for option in schema}
+    unknown = sorted(
+        key
+        for key in options
+        if key not in by_key and (plugin_name, key) not in _PLUGIN_OPTION_ALIASES
+    )
+    if unknown and layer == "org":
+        logger.warning(
+            "Ignoring unknown key(s) in [plugins.%s] section of %s: %s "
+            "(not options of this Zeppelin version)",
+            plugin_name,
+            source_path,
+            ", ".join(unknown),
+        )
+        for key in unknown:
+            del options[key]
+    elif unknown:
+        raise ZeppelinConfigError(
+            f"Unknown key(s) in [plugins.{plugin_name}] section of {source_path}: "
+            f"{', '.join(unknown)}"
+        )
+    for key, value in options.items():
+        option = by_key[_PLUGIN_OPTION_ALIASES.get((plugin_name, key), key)]
+        _check_plugin_option(option, value, f"[plugins.{plugin_name}] {key}", source_path)
+
+
+def _check_plugin_option(
+    option: "ConfigOption", value: Any, label: str, source_path: Path | None
+) -> None:
+    match option.type:
+        case "bool":
+            _require_bool(value, label, source_path)
+        case "int" | "float":
+            expected = "an integer" if option.type == "int" else "a number"
+            if not _is_number(value) or (option.type == "int" and not isinstance(value, int)):
+                raise _invalid(label, source_path, expected, type(value).__name__)
+            if option.type == "float":
+                _require_number(value, label, source_path)
+            # Written as "not >=" so that NaN fails both bounds.
+            if option.min is not None and not value >= option.min:
+                raise _invalid(label, source_path, f"{expected} >= {option.min}", repr(value))
+            if option.max is not None and not value <= option.max:
+                raise _invalid(label, source_path, f"{expected} <= {option.max}", repr(value))
+        case "str":
+            if not isinstance(value, str):
+                raise _invalid(label, source_path, "a string", type(value).__name__)
+            if option.choices is not None and value not in option.choices:
+                raise _invalid(
+                    label, source_path, f"one of {', '.join(option.choices)}", repr(value)
                 )
-            config.tui.hide_low_trust = value
+        case "list[str]":
+            _require_str_list(value, label, source_path)
+        case "detectors":
+            names = _require_str_list(value, label, source_path)
+            if option.choices is not None:
+                unknown = [name for name in names if name not in option.choices]
+                if unknown:
+                    raise ZeppelinConfigError(
+                        f"Invalid value for {label} in {source_path}: unknown "
+                        f"detector(s) {', '.join(unknown)}; valid: {', '.join(option.choices)}"
+                    )

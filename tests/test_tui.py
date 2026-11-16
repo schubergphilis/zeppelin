@@ -10003,7 +10003,7 @@ class TestSaveWritesRepoLayerOnly:
             'exclude_paths = ["build/**"]\n'
             "[tui]\nhide_low_trust = true\n"
             "[context_adjustment]\nboost_cap = 0.9\n"
-            '[plugins.infrastructure]\nmy_custom_key = "preserve_me"\n',
+            '[plugins.acme_plugin]\nmy_custom_key = "preserve_me"\n',
             encoding="utf-8",
         )
 
@@ -10017,7 +10017,7 @@ class TestSaveWritesRepoLayerOnly:
             "cache": "off",
             "tui": {"hide_low_trust": True},
             "context_adjustment": {"boost_cap": 0.9},
-            "plugins": {"infrastructure": {"my_custom_key": "preserve_me"}},
+            "plugins": {"acme_plugin": {"my_custom_key": "preserve_me"}},
         }
 
     def test_cli_launch_with_org_config_saves_repo_layer_only(self, tmp_path):

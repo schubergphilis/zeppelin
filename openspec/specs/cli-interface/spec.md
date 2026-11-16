@@ -27,6 +27,12 @@ gate configured to tolerate AMBER (exit 1) must not mistake "the scan aborted
 and a detector never ran" for "findings present but reviewed". No TLP
 classification is produced in this case.
 
+The scan, baseline, clean, interactive, and ui commands SHALL exit with code
+255, with a `Configuration error: ...` line on stderr naming the file, when
+the org or repo `.zeppelin.toml` cannot be loaded (invalid TOML, or a value
+rejected by configuration validation). Nothing is scanned in this case, so no
+TLP exit code (0/1/2) is emitted.
+
 The exit code SHALL reflect the TLP level regardless of the output format selected.
 
 #### Scenario: GREEN scan exits 0
@@ -53,6 +59,19 @@ The exit code SHALL reflect the TLP level regardless of the output format select
 - WHEN the user runs `zeppelin scan`
 - THEN the process exits with code 255 with a one-line stderr message
 - AND no TLP exit code (0/1/2) is emitted
+
+#### Scenario: configuration error exits 255
+
+- GIVEN a repository whose `.zeppelin.toml` contains `[tui] hide_low_trust = "yes"`
+- WHEN the user runs `zeppelin scan --non-interactive`
+- THEN the process exits with code 255 with a `Configuration error:` message on stderr naming the file
+- AND no TLP exit code (0/1/2) is emitted
+
+#### Scenario: org configuration error exits 255
+
+- GIVEN an `--org-config` directory whose `.zeppelin.toml` contains `scan_history = "false"`
+- WHEN the user runs `zeppelin scan`, `zeppelin baseline`, or `zeppelin clean` with `--org-config`
+- THEN the process exits with code 255
 
 #### Scenario: exit code consistent across output formats
 
@@ -448,7 +467,7 @@ The path argument locates the repository; it does not bound the operation. Clean
 
 The command SHALL run a full scan to support stale detection, using the scan cache where valid. It SHALL resolve configuration exactly as the `scan` command does, so its view of the repository matches the team's normal scan.
 
-The command SHALL exit 0 when it completes, including when it removes nothing, when `--dry-run` is given, and when stale removal is skipped. It SHALL exit 1 on a configuration error or a failed rewrite, 2 on a usage error — mutually exclusive cache flags, or a `PATH` that does not exist or is not a directory, all reported before any scanning starts — and 255 when a `FatalPluginError` aborts its scan, matching `scan` and `baseline` so a CI gate reading 255 as "a detector never ran" treats `clean` the same way. Cleanup reports maintenance state, not repository classification, so it SHALL NOT use the TLP-based exit codes of `scan`.
+The command SHALL exit 0 when it completes, including when it removes nothing, when `--dry-run` is given, and when stale removal is skipped. It SHALL exit 1 on a failed rewrite, 255 on a configuration error (as `scan-exit-codes` requires), 2 on a usage error — mutually exclusive cache flags, or a `PATH` that does not exist or is not a directory, all reported before any scanning starts — and 255 when a `FatalPluginError` aborts its scan, matching `scan` and `baseline` so a CI gate reading 255 as "a detector never ran" treats `clean` the same way. Cleanup reports maintenance state, not repository classification, so it SHALL NOT use the TLP-based exit codes of `scan`.
 
 The command SHALL apply its removals **before** emitting the report, and the report SHALL describe what actually happened rather than what was planned. A file whose rewrite failed SHALL be named, its entries SHALL NOT be listed as removed, and the command SHALL exit non-zero. Emitting the report first would make the only audit trail of a destructive run claim removals that a read-only file or mount silently prevented.
 

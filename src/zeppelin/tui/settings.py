@@ -1990,6 +1990,10 @@ class SettingsScreen(ZeppelinScreen):
             except ValueError:
                 self._show_inline_error("Must be a number")
                 return
+            # NaN passes every min/max comparison, and the loader rejects it.
+            if val != val:
+                self._show_inline_error("Must be a number")
+                return
             min_v = self._inline_edit_min
             max_v = self._inline_edit_max
             if min_v is not None and val < float(min_v):

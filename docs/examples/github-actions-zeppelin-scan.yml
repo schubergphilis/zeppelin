@@ -1,8 +1,8 @@
 # .github/workflows/zeppelin-scan.yml
 #
 # Scans the repository for sensitive data using Zeppelin.
-# Fails if the result is not GREEN (exit code 1 = AMBER, 2 = RED) or if the
-# scan aborts on a fatal plugin error (exit code 255).
+# Fails if the result is not GREEN (exit code 1 = AMBER, 2 = RED) or if no
+# result was produced (exit code 255: invalid configuration, fatal plugin error).
 #
 name: Zeppelin Scan # zeppelin: allow(person-name, reason="tool name, not a person")
 
