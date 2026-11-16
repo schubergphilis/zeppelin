@@ -35,10 +35,10 @@ Replace `v4.0.0` with the [release tag](https://github.com/schubergphilis/zeppel
 zeppelin scan /path/to/repo
 ```
 
-For CI/CD pipelines (plain output, meaningful exit codes):
+For CI/CD pipelines (plain output, meaningful exit codes, and no scan cache: a `.zeppelin-cache.json` in the checkout is untrusted input):
 
 ```bash
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 ```
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention: `0` = GREEN (no findings), `1` = AMBER (findings, no secrets/PCI), `2` = RED (secrets/credentials or PCI present), `255` = scan aborted by a fatal plugin error (a configured detector could not run — no TLP classification produced).
