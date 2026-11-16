@@ -710,3 +710,25 @@ The no-follow reader refuses a symlink in the last path component only (`O_NOFOL
 - GIVEN a symlink to a repository directory
 - WHEN the symlink is scanned
 - THEN the repository's regular files are scanned and reported
+
+### Requirement: history-only-in-full-scans
+
+The scanner SHALL pass the configured `scan_history` when it walked the scan root itself, and for a diff scan given its base ref, with `ScanContext.history_range` set to `<base>..HEAD`. A single-file or explicit-target scan, or a diff scan without a base, SHALL get `scan_history` False. Every scan SHALL pass its exclude patterns, defaults included, as `ScanContext.exclude_patterns`.
+
+#### Scenario: full walk
+
+- GIVEN `scan_history = true` and `exclude_paths = ["vendor/**"]`
+- WHEN a directory is scanned without changed files or targets
+- THEN plugins get scan_history True and exclude_patterns holding `vendor/**` and the default excludes
+
+#### Scenario: diff, single-file and explicit-target scans
+
+- GIVEN `scan_history = true`
+- WHEN the scan is given a single file, explicit targets, or changed files without a base ref
+- THEN plugins get scan_history False
+
+#### Scenario: diff scan with a base ref
+
+- GIVEN `scan_history = true`
+- WHEN the scan is given changed files and the base ref `origin/main`
+- THEN plugins get scan_history True and history_range `origin/main..HEAD`

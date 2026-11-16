@@ -77,7 +77,7 @@ def apply_allow_list(
 
     org_entries: list[dict] = []
     if org_config_dir is not None:
-        org_entries, org_errors = _load_org_allow_file(org_config_dir)
+        org_entries, org_errors = load_org_allow_file(org_config_dir)
         errors.extend(org_errors)
 
     for finding in findings:
@@ -216,7 +216,7 @@ def _load_allow_files(root: Path) -> tuple[dict[Path, list[dict]], list[tuple[Pa
     return entries, errors
 
 
-def _load_org_allow_file(
+def load_org_allow_file(
     org_config_dir: Path,
 ) -> tuple[list[dict], list[tuple[Path, str]]]:
     """Load the org-level .zeppelin-allow file.
@@ -396,8 +396,12 @@ def _entry_matches(
 
 
 def _check_inline_comment(finding: Finding, root: Path) -> str | None:
-    """Check if the finding's source line has an inline allow comment."""
-    if finding.line_number is None:
+    """Check if the finding's source line has an inline allow comment.
+
+    Never for a finding from git history: its line number is that of a past
+    commit, and today's line there may accept a different value.
+    """
+    if finding.line_number is None or finding.commit is not None:
         return None
 
     file_path = root / finding.file_path

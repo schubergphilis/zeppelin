@@ -469,6 +469,13 @@ Increases confidence when findings with different (category, rule_id) pairs appe
 - WHEN co-occurrence boosting runs
 - THEN both are boosted (different (category, rule_id) pairs)
 
+#### Scenario: findings of different commits do not co-occur
+
+- GIVEN a finding from git history (commit set) and a working-tree finding with a different rule on the same line of the same file
+- WHEN co-occurrence boosting runs
+- THEN neither is boosted: only findings of the same commit, or both from the working tree, are neighbours
+
+
 ### Requirement: test-context-flagging
 
 The system SHALL set metadata test_context=True for findings in recognized test directories or test files.
@@ -531,7 +538,7 @@ Test context flagging does not suppress findings. Real PII in test files is stil
 
 The system SHALL provide configurable boost amounts for each co-occurrence distance tier (default: 0.08, 0.06, 0.04).
 
-The system SHALL provide a configurable boost cap (default: 0.95).
+The system SHALL provide a configurable boost cap (default: 0.95). The cap limits how far a boost (file-type or co-occurrence) can raise a confidence; it SHALL never lower one. A finding whose confidence is already at or above the cap keeps it, apart from removing float noise below 1e-9 (0.9500000000000001 becomes 0.95). A raised confidence is rounded to 4 decimals.
 
 The system SHALL provide a configurable structured lowering factor (default: 0.5).
 
@@ -556,6 +563,13 @@ All pass behaviors are configurable with sensible defaults. Configuration is pro
 - AND a finding at confidence 0.84 with a same-line neighbor
 - WHEN co-occurrence boosting runs
 - THEN confidence is capped at 0.85
+
+#### Scenario: boost never lowers a confidence above the cap
+
+- GIVEN boost_cap configured as 0.3
+- AND a SECRET finding at confidence 0.92 with a same-line neighbor of a different rule
+- WHEN co-occurrence boosting runs
+- THEN the finding keeps confidence 0.92 and its trust level
 
 ### Requirement: pipeline-safety
 

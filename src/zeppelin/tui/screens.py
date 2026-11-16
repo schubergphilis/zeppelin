@@ -737,6 +737,8 @@ class ResultsScreen(ZeppelinScreen):
             rule += " [dim]\\[pii-dataset][/dim]"
         if finding.metadata.get("file_attribution"):
             rule += " [yellow]\\[ambiguous-file][/yellow]"
+        if finding.commit:
+            rule += " [yellow]\\[history][/yellow]"
 
         # File:Line — truncated or full
         if self._truncate_paths:

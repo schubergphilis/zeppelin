@@ -8,21 +8,23 @@ Wraps the Gitleaks CLI tool to detect secrets in a repository. Converts Gitleaks
 
 ### Requirement: cli-invocation
 
-The system SHALL locate the gitleaks binary via `shutil.which` using the configured binary path (default: "gitleaks").
+The system SHALL locate the gitleaks binary as `binary-lookup` specifies, taking its name from the `ZEPPELIN_GITLEAKS_BINARY` environment variable when set and otherwise from the `binary` option (default: "gitleaks").
 
-The system SHALL raise `PluginInitError` (plugin name "gitleaks") with installation guidance when the binary is not found in PATH — the detector cannot start. Under the fatal-plugin-error policy a configured, default-enabled detector that cannot run MUST fail the scan loudly rather than return an empty result that a clean verdict would hide. Operators who do not want secret scanning MUST disable the plugin explicitly (`--disable-plugin gitleaks` or configuration).
+The system SHALL raise `PluginInitError` (plugin name "gitleaks") with installation guidance when the binary is not found — the detector cannot start. Under the fatal-plugin-error policy a configured, default-enabled detector that cannot run MUST fail the scan loudly rather than return an empty result that a clean verdict would hide. Operators who do not want secret scanning MUST disable the plugin explicitly (`--disable-plugin gitleaks` or configuration).
 
-The system SHALL invoke `gitleaks detect` with `--source`, `--report-format json`, and `--report-path` pointing to a temporary file.
+The system SHALL invoke `gitleaks detect` with `--source`, `--report-format json`, `--report-path` pointing to a temporary file, and the flags `repository-suppressions-ignored` specifies.
 
-The system SHALL append `--no-git` when `context.scan_history` is False.
+The system SHALL always run gitleaks over the working tree, with `--no-git`. When `context.scan_history` is True the system SHALL run gitleaks a second time, without `--no-git`, over the git history (see `history-scan`). The history run SHALL add to the working-tree run and never replace it, so files that are not committed are scanned in either case.
 
-The system SHALL append any user-configured `extra_args` to the command.
+The system SHALL append the arguments of the `ZEPPELIN_GITLEAKS_EXTRA_ARGS` environment variable, split like a POSIX shell would, when it is set, and otherwise the configured `extra_args`, after its own flags, so that a `--config` there takes precedence over the built-in rules. An `ZEPPELIN_GITLEAKS_EXTRA_ARGS` value that cannot be split SHALL raise `PluginInitError`.
 
-The system SHALL treat exit code 0 (no findings) and exit code 1 (findings found) as normal completion. A missing report file after an exit-0 SHALL yield an empty findings list — some gitleaks versions write no report when there are zero findings, a genuine "ran and found nothing". A missing report file after an exit-1 SHALL raise `PluginExecutionError`: gitleaks reported leaks but produced no report, so the detected secrets would be silently lost — the fail-loud policy applies.
+The system SHALL treat exit code 0 (no findings) and exit code 1 (findings found) as normal completion of each run. What a report must hold after each exit code is specified in `report-parsing`.
 
 The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the exit status is anything other than 0 or 1 — positive codes (gitleaks itself errored) and negative statuses (the process was killed by a signal, e.g. OOM-killed on a large repo) alike. In both cases the scan did not complete.
 
-The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess times out (300-second timeout).
+The error message SHALL name the exit code and which run failed (working tree or git history), and SHALL NOT contain any of gitleaks' stderr or stdout: at debug and trace log levels gitleaks writes matched values there (for example `finding=<value>` on a skipped low-entropy match). Instead the message SHALL name the `gitleaks detect --source <root>` command (with `--no-git` for the working-tree run) for the user to re-run by hand with the configured `extra_args`.
+
+The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess times out (the `timeout` option, 300 seconds by default, for each run). The message SHALL name the timeout and the option that raises it.
 
 The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when the subprocess raises an unexpected error (e.g., the binary is present but not executable).
 
@@ -32,7 +34,7 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 
 #### Scenario: binary not installed raises
 
-- GIVEN gitleaks is not found in PATH
+- GIVEN gitleaks is not found in any absolute PATH entry
 - WHEN scan() is called
 - THEN `PluginInitError` is raised with plugin name "gitleaks" and a message that includes installation guidance and the `--disable-plugin gitleaks` opt-out
 
@@ -67,6 +69,13 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 - WHEN scan() is called
 - THEN `PluginExecutionError` is raised with plugin name "gitleaks" and the exit code in the message
 
+#### Scenario: gitleaks stderr is not echoed
+
+- GIVEN `extra_args` sets `--log-level trace` and `--exit-code 3`, and a scanned file holds a low-entropy password assignment and a detectable token
+- WHEN scan() is called and gitleaks exits 3, its stderr naming the skipped password value
+- THEN `PluginExecutionError` names exit code 3 and the command to re-run
+- AND neither the password nor the token appears in the message
+
 #### Scenario: signal-killed process raises
 
 - GIVEN the gitleaks process is killed by a signal (e.g. SIGKILL from the OOM killer), yielding a negative exit status such as -9
@@ -76,9 +85,9 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 
 #### Scenario: timeout raises
 
-- GIVEN gitleaks does not complete within 300 seconds
+- GIVEN gitleaks does not complete within the configured timeout (300 seconds by default)
 - WHEN scan() is called
-- THEN `PluginExecutionError` is raised with plugin name "gitleaks" and a timeout message
+- THEN `PluginExecutionError` is raised with plugin name "gitleaks" and a message naming the timeout and the plugin's `timeout` option
 
 #### Scenario: unexpected subprocess error raises
 
@@ -89,32 +98,34 @@ Invokes the gitleaks binary via subprocess. A detector that cannot start (binary
 #### Scenario: --no-git flag when history disabled
 
 - GIVEN context.scan_history is False
-- WHEN gitleaks detect is invoked
-- THEN the command includes --no-git
+- WHEN scan() is called
+- THEN gitleaks detect is invoked once, with --no-git
 
-#### Scenario: --no-git flag absent when history enabled
+#### Scenario: history run added when history enabled
 
 - GIVEN context.scan_history is True
-- WHEN gitleaks detect is invoked
-- THEN the command does not include --no-git
+- WHEN scan() is called
+- THEN gitleaks detect is invoked twice: first with --no-git over the working tree, then without --no-git over the git history
 
 #### Scenario: extra_args passed to command
 
-- GIVEN extra_args is configured as ["--config", "custom.toml"]
+- GIVEN extra_args is configured as ["--config", "/etc/acme/gitleaks.toml"]
 - WHEN gitleaks detect is invoked
-- THEN the command includes "--config" and "custom.toml"
+- THEN the command ends with "--config" and "/etc/acme/gitleaks.toml", after the built-in rules' `--config`
+
+#### Scenario: extra_args from the environment
+
+- GIVEN the org layer sets extra_args and `ZEPPELIN_GITLEAKS_EXTRA_ARGS` is `--config '/etc/acme/gitleaks rules.toml'`
+- WHEN gitleaks detect is invoked
+- THEN the command ends with "--config" and "/etc/acme/gitleaks rules.toml", and the org layer's extra_args are not used
 
 ### Requirement: report-parsing
 
 The system SHALL parse the JSON report file written by gitleaks.
 
-The system SHALL return an empty list when the report file does not exist.
+After an exit 0, the system SHALL return an empty list when the report file does not exist (some gitleaks versions write no report when there are zero findings), is empty, contains "null" (gitleaks writes "null" for zero findings) or an empty JSON array. After an exit 1 (gitleaks found leaks) each of these SHALL raise `PluginExecutionError`: the detected secrets would be lost.
 
-The system SHALL return an empty list when the report file is empty.
-
-The system SHALL return an empty list when the report contains "null" (gitleaks writes "null" for zero findings).
-
-The system SHALL return an empty list when the report contains an empty JSON array.
+The system SHALL raise `PluginExecutionError` (plugin name "gitleaks"), whatever the exit code, when the report cannot be read or decoded as UTF-8, is not valid JSON (including a truncated report), or is valid JSON other than null or an array. The message SHALL name the kind of failure only (for example the exception type) and SHALL NOT contain any report content; the exception SHALL NOT be chained to the parser's exception, whose text could quote the report.
 
 The system SHALL map the gitleaks RuleID field to Finding.rule_id.
 
@@ -136,11 +147,11 @@ The system SHALL store gitleaks_rule, entropy, and fingerprint in Finding.metada
 
 The system SHALL set Finding.plugin to "gitleaks".
 
-The system SHALL skip malformed report items (returning None) without crashing, and continue processing remaining items.
+The system SHALL raise `PluginExecutionError` (plugin name "gitleaks") when a report item is malformed: an item gitleaks wrote is a finding, and skipping it could turn the scan GREEN. No item of the report is returned in that case and no fallback finding is made.
 
-An item is malformed when it is not a JSON object or when a field the conversion reads has the wrong JSON type. RuleID and File SHALL be strings; StartLine an integer or null; Entropy a number; Commit, Secret, Match, Description and Fingerprint strings or null. A boolean is not a number. An absent field takes its default (RuleID "unknown", File "", Entropy 0.0, the others empty); null is accepted only where listed and means the same as absent. Such an item SHALL be skipped at conversion, so no later step (placeholder check, logging, output) can raise on it and lose the other findings of the report.
+An item is malformed when it is not a JSON object or when a field the conversion reads has the wrong JSON type. RuleID and File SHALL be non-empty strings (absent or empty is malformed: a finding without a rule or a file cannot be placed in scope or shown); StartLine an integer or null; Entropy a number; Commit, Secret, Match, Description and Fingerprint strings or null. A boolean is not a number. Any other absent field takes its default (Entropy 0.0, the others empty); null is accepted only where listed and means the same as absent. Such an item SHALL be rejected at conversion, so no later step (placeholder check, logging, output) sees it.
 
-The system SHALL log one warning for each skipped item that contains no value taken from the item. An item that fails conversion is malformed, so none of its fields can be trusted to hold what its name says: RuleID, File and StartLine may carry the secret or commit author data just like Secret, Match, Author, Email or Message. The warning SHALL consist only of the item's position in the report, the exception type, and the JSON type name (or "absent") of each field in a fixed list of known gitleaks field names (RuleID, File, StartLine, Commit, Secret, Match, Description, Entropy, Fingerprint); for an item that is not a JSON object, only its type name. The warning SHALL NOT contain any field value, whole or truncated, escaped or not, any of the item's own keys, the exception message, or a traceback.
+The error message SHALL contain no value taken from the item. An item that fails conversion is malformed, so none of its fields can be trusted to hold what its name says: RuleID, File and StartLine may carry the secret or commit author data just like Secret, Match, Author, Email or Message. The message SHALL consist only of the item's position in the report, the exception type, and the JSON type name (or "absent") of each field in a fixed list of known gitleaks field names (RuleID, File, StartLine, Commit, Secret, Match, Description, Entropy, Fingerprint); for an item that is not a JSON object, only its type name; followed by fixed text. It SHALL NOT contain any field value, whole or truncated, escaped or not, any of the item's own keys, or the exception message, and the exception SHALL NOT be chained to the conversion exception.
 
 Parses the JSON report written by gitleaks detect and converts each entry into a Zeppelin Finding object.
 
@@ -180,19 +191,24 @@ Parses the JSON report written by gitleaks detect and converts each entry into a
 - WHEN the finding is converted
 - THEN Finding.commit is "abc123def456"
 
-#### Scenario: malformed item skipped
+#### Scenario: malformed item fails the scan
 
 - GIVEN a report containing [null, {valid finding}]
 - WHEN the report is parsed
-- THEN one Finding is returned (the valid one) and the malformed item is skipped
+- THEN `PluginExecutionError` is raised naming index 0, and no finding is returned
 
-#### Scenario: item with a wrong-typed field skipped, others kept
+#### Scenario: item with a wrong-typed field fails the scan
 
 - GIVEN a report with a valid item, then an item that is valid except that one field has the wrong JSON type (for example Secret ["x"], RuleID 7, StartLine "12", Entropy true, File null), then a valid item
 - WHEN the report is parsed
-- THEN the two valid items are returned as Findings
-- AND the wrong-typed item is skipped with the content-free warning naming index 1
-- AND the plugin does not raise, so the scan does not record a gitleaks plugin error
+- THEN `PluginExecutionError` is raised with the content-free message naming index 1, and the valid items are not returned either
+- AND `zeppelin scan` exits 255
+
+#### Scenario: item without a file or a rule fails the scan
+
+- GIVEN gitleaks exits 1 with a report item whose File or RuleID is absent or empty
+- WHEN scan() is called, for the working-tree run or the history run
+- THEN `PluginExecutionError` is raised and `zeppelin scan` exits 255
 
 #### Scenario: null in an optional field
 
@@ -200,36 +216,49 @@ Parses the JSON report written by gitleaks detect and converts each entry into a
 - WHEN the item is converted
 - THEN a Finding is returned with that field at its default (line None, commit None, empty text; a null Secret falls back to Match)
 
-#### Scenario: conversion warning contains no value from the item
+#### Scenario: conversion error contains no value from the item
 
 - GIVEN a report whose item at index 3 has a distinct marker string in every field (RuleID, File, StartLine, Secret, Match, Author, Email, Message and all others, plus an unknown key whose name is itself a marker) and Entropy null
-- WHEN the item fails conversion and is skipped
-- THEN a warning is logged that names index 3, the exception type, and the type of each known field (for example RuleID=str, StartLine=str, Entropy=NoneType)
-- AND no marker appears anywhere in the log
+- WHEN the item fails conversion
+- THEN the error names index 3, the exception type, and the type of each known field (for example RuleID=str, StartLine=str, Entropy=NoneType)
+- AND no marker appears in the error, in the log, or in the output of `zeppelin scan`
 
-#### Scenario: malformed identifying fields cannot carry content into the warning
+#### Scenario: malformed identifying fields cannot carry content into the error
 
 - GIVEN a report item that fails conversion whose RuleID, File or StartLine holds a marker as a string, as a number, inside a list, or as the key of an object
-- WHEN the warning is logged
-- THEN the warning shows only the field's type name (str, int, list, dict) and no marker appears in the log
+- WHEN the error is raised
+- THEN the error shows only the field's type name (str, int, list, dict) and no marker appears in it
 
 #### Scenario: item that is not an object
 
 - GIVEN a report whose item is a string, a number, a list or null
 - WHEN the item fails conversion
-- THEN the warning names its position and exception type and describes the item only as "item is <type>"
+- THEN the error names its position and exception type and describes the item only as "item is <type>"
 
 #### Scenario: null report
 
-- GIVEN a report file containing "null"
+- GIVEN gitleaks exits 0 and the report file contains "null"
 - WHEN the report is parsed
 - THEN an empty list is returned
 
 #### Scenario: empty report file
 
-- GIVEN an empty report file
+- GIVEN gitleaks exits 0 and the report file is empty or "[]"
 - WHEN the report is parsed
 - THEN an empty list is returned
+
+#### Scenario: report without findings after exit 1
+
+- GIVEN gitleaks exits 1 and the report file is missing, empty, "null" or "[]"
+- WHEN the report is parsed
+- THEN `PluginExecutionError` is raised: the detected secrets would be lost
+
+#### Scenario: corrupt report fails the scan
+
+- GIVEN gitleaks exits 0 or 1 and the report is truncated JSON, not JSON, a JSON object, not valid UTF-8, or cannot be read
+- WHEN the report is parsed
+- THEN `PluginExecutionError` is raised with no report content in its message
+- AND `zeppelin scan` exits 255 instead of reporting a TLP level
 
 ### Requirement: confidence-computation
 
@@ -387,7 +416,7 @@ The gitleaks plugin uses exact blocklist matching only. It does not detect struc
 
 ### Requirement: excluded-path-filtering
 
-The system SHALL filter findings to only include files present in context.files.
+The system SHALL filter the findings of the working-tree run to only include files present in context.files. Findings of the history run are filtered as specified in `history-scan`.
 
 The system SHALL treat an empty context.files as "nothing is in scope" and return no findings — it SHALL NOT interpret an empty file set as "no restrictions, keep all findings."
 
@@ -431,7 +460,7 @@ The plugin declares supports_cache=False because gitleaks scans the entire repos
 
 ### Requirement: plugin-configuration
 
-The system SHALL accept a "binary" option (str, default "gitleaks") for the path to the gitleaks binary.
+The system SHALL accept a "binary" option (str, default "gitleaks") for the gitleaks executable. It is a trusted-layer-only option (`shared-config` `trusted-layer-only-options`): the org layer may set it, the scanned repository's `.zeppelin.toml` may not, and `ZEPPELIN_GITLEAKS_BINARY` overrides it.
 
 The system SHALL accept a "min_confidence" option (float, default 0.1, range 0.0-1.0) as the confidence floor.
 
@@ -439,7 +468,9 @@ The system SHALL accept the legacy "confidence" key as an alias for "min_confide
 
 The system SHALL prefer "min_confidence" over "confidence" when both are present.
 
-The system SHALL accept an "extra_args" option (list[str], default []) for additional CLI arguments.
+The system SHALL accept an "extra_args" option (list[str], default []) for additional CLI arguments. It is a trusted-layer-only option like "binary"; `ZEPPELIN_GITLEAKS_EXTRA_ARGS` overrides it.
+
+The system SHALL accept a "timeout" option (int, default 300, from 1 to 604800): the seconds each gitleaks run may take. Any other value SHALL raise `PluginInitError` from configure().
 
 The system SHALL accept a "suppress_placeholder_values" option (list[str]) that replaces the default blocklist when set.
 
@@ -447,7 +478,7 @@ The system SHALL log a warning and retain defaults when suppress_placeholder_val
 
 The system SHALL expose all configurable options via config_schema() as ConfigOption objects.
 
-The plugin is configurable via `[plugins.gitleaks]` in `.zeppelin.toml`. Configuration options are declared via config_schema() for dynamic TUI rendering.
+The plugin is configurable via `[plugins.gitleaks]` in `.zeppelin.toml`, except "binary" and "extra_args", which only the org layer's `.zeppelin.toml` may set. Configuration options are declared via config_schema() for dynamic TUI rendering.
 
 #### Scenario: default configuration
 
@@ -475,9 +506,9 @@ The plugin is configurable via `[plugins.gitleaks]` in `.zeppelin.toml`. Configu
 
 #### Scenario: extra_args
 
-- GIVEN config {"extra_args": ["--config", "custom.toml"]}
+- GIVEN config {"extra_args": ["--config", "/etc/acme/gitleaks.toml"]}
 - WHEN configure() is called
-- THEN extra_args is ["--config", "custom.toml"]
+- THEN extra_args is ["--config", "/etc/acme/gitleaks.toml"]
 
 #### Scenario: custom suppress list
 
@@ -622,12 +653,12 @@ The candidate index and directory listings SHALL be built once per scan, so the 
 
 ### Requirement: lossy-name-never-dropped
 
-Filtering SHALL never drop a report item whose lossy name has at least one candidate: the item is confirmed in a candidate, or reported against every candidate, flagged. A finding SHALL be unflagged only when its file holds the secret or is the only path with that reported name, so a guess is always flagged. An absolute reported path SHALL also be made relative when the scan root's own name appears in its report spelling.
+Filtering of the working-tree run SHALL never drop a report item whose lossy name has at least one candidate: the item is confirmed in a candidate, or reported against every candidate, flagged. A finding SHALL be unflagged only when its file holds the secret or is the only path with that reported name, so a guess is always flagged. An absolute reported path SHALL also be made relative when the scan root's own name appears in its report spelling.
 
 #### Scenario: every item reaches an in-scope candidate
 
 - GIVEN any set of files sharing the report spelling `conf�.env`, at least one of them in scope, whatever each holds
-- AND a report item under `conf�.env`, with or without a commit, on any line
+- AND a report item of the working-tree run under `conf�.env`, on any line
 - WHEN excluded-path filtering runs
 - THEN at least one finding is returned, only for in-scope files
 - AND each returned finding is flagged `ambiguous-file-name` unless its file holds the secret or no other file shares the name
@@ -642,25 +673,264 @@ Filtering SHALL never drop a report item whose lossy name has at least one candi
 #### Scenario: an excluded twin that gitleaks itself skipped
 
 - GIVEN in-scope `conf\xe9.env` holds the secret base64-encoded on line 1
-- AND excluded `conf\xe8.env` holds it literally on line 1 but gitleaks does not report that file (its line carries `gitleaks:allow`, it is or lies behind a symbolic link, or the repository's `.gitleaks.toml` or `.gitleaksignore` mutes it), so gitleaks reports the secret once
+- AND excluded `conf\xe8.env` holds it literally on line 1 but gitleaks does not report that file (it is or lies behind a symbolic link, or a gitleaks configuration from the org layer mutes it), so gitleaks reports the secret once
 - WHEN excluded-path filtering runs
 - THEN the item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`
 
 #### Scenario: a value on the line after its key beside a muted excluded twin
 
 - GIVEN in-scope `conf\xe9.env` holds a key name and `=` on line 1 and the quoted value on line 2, and excluded `conf\xe8.env` holds the same value on line 1
-- AND an allow-list in the repository's `.gitleaks.toml` makes gitleaks skip the excluded file's line, so gitleaks reports the value once under `conf�.env`, on line 1
+- AND an allow-list in a gitleaks configuration from the org layer makes gitleaks skip the excluded file's line, so gitleaks reports the value once under `conf�.env`, on line 1
 - WHEN excluded-path filtering runs
 - THEN one finding is returned, for `conf\xe9.env`, with no `file_attribution` metadata
 
 #### Scenario: a history finding whose secret is gone from the working tree
 
-- GIVEN an item with a commit reported under `conf�.env`, an in-scope `conf\xe9.env` that no longer holds the secret, and an excluded `conf\xe8.env` that holds it on the reported line
-- WHEN excluded-path filtering runs
-- THEN the item is returned for `conf\xe9.env`, flagged `ambiguous-file-name`
+- GIVEN an item of the history run reported under `conf�.env`, an in-scope `conf\xe9.env` that no longer holds the secret, and an excluded `conf\xe8.env`
+- WHEN the history findings are filtered
+- THEN the item is returned under the reported name `conf�.env`, with its commit, and is not attributed to either file (see `history-scan`)
 
 #### Scenario: scan root whose name is not valid UTF-8
 
 - GIVEN a scan root named with the bytes `r\xe9po` and gitleaks reporting the absolute path `r�po/app.env` under its parent
 - WHEN the report is parsed and filtered
 - THEN the finding is returned for `app.env`
+
+### Requirement: history-scan
+
+gitleaks reports history paths relative to the repository top level. The system SHALL rebase them onto the scan root and drop findings outside it, then drop findings whose path matches `context.exclude_patterns`. It SHALL NOT drop a finding because its file is not in `context.files` or not on disk. A lossy name SHALL be kept as reported. Which repositories have no history is in `history-git-failures`.
+
+#### Scenario: secret in a deleted file is reported
+
+- GIVEN a repository where `old/.env` held a token in one commit and was deleted in the next, and an uncommitted `new.env` holds another token
+- WHEN scan() is called with scan_history True
+- THEN both tokens are reported, `old/.env` with the commit that added it
+
+#### Scenario: exclude patterns apply to history by pattern
+
+- GIVEN deleted files `fixtures/old.env` and `deploy/old.env` held tokens, and `fixtures/**` is excluded
+- WHEN scan() is called with scan_history True
+- THEN only the `deploy/old.env` history finding is returned
+
+#### Scenario: scan root below the repository top level
+
+- GIVEN the scan root is `service/` and deleted files `service/gone.env` and `other/gone.env` held tokens
+- WHEN scan() is called with scan_history True
+- THEN one history finding is returned, for `gone.env`
+
+### Requirement: history-deduplication
+
+A history finding SHALL be dropped when a working-tree finding has the same file (compared in report spelling), rule id and matched value: the secret is still there and is reported once, without a commit. A value that differs (a rotated secret), a different rule, or another file SHALL keep the history finding.
+
+#### Scenario: secret still in the working tree is reported once
+
+- GIVEN `config/app.env` holds a committed token that is still in the file
+- WHEN scan() is called with scan_history True
+- THEN one finding is returned for `config/app.env`, with no commit
+
+#### Scenario: rotated secret
+
+- GIVEN `app.env` held token A in one commit and token B in the next
+- WHEN scan() is called with scan_history True
+- THEN token B is reported from the working tree and token A from history
+
+### Requirement: history-presentation
+
+A history finding SHALL keep gitleaks' commit SHA in `Finding.commit`, and its description SHALL end with `[found in git history, commit <first 12 characters>; the file and line are as of that commit]`. The terminal table, the plain output and the TUI results table SHALL mark a finding with a commit `[history]`. JSON output carries `commit` as before.
+
+#### Scenario: history finding in non-interactive output
+
+- GIVEN `scan_history = true` and a token only in a deleted `old/.env`
+- WHEN `zeppelin scan --non-interactive` runs
+- THEN it exits 2 and the line for `old/.env:1` reads `github-pat [history]`, with the match redacted
+
+### Requirement: binary-lookup
+
+The system SHALL accept as the gitleaks binary an absolute path, or a bare command name that it looks up only in the absolute entries of `PATH`, in order. It SHALL NOT search the current directory or relative or empty `PATH` entries, since they resolve against the working directory, usually the scanned repository. A relative path with a directory part SHALL raise `PluginInitError`.
+
+#### Scenario: relative PATH entry is not searched
+
+- GIVEN the scanned repository commits an executable `tools/gitleaks`, `PATH` starts with `tools`, and Zeppelin runs in the repository
+- WHEN scan() is called
+- THEN the gitleaks found in an absolute `PATH` entry runs and `tools/gitleaks` does not
+
+#### Scenario: relative binary path
+
+- GIVEN `ZEPPELIN_GITLEAKS_BINARY` is `./tools/gitleaks`
+- WHEN scan() is called
+- THEN `PluginInitError` is raised and nothing is executed
+
+### Requirement: git-lookup
+
+The system SHALL find `git` as `binary-lookup` finds gitleaks, in the absolute `PATH` entries only, for every git command it runs (`gitutil`, so also diff mode, and the gitleaks plugin's preflight and history walk). It SHALL run gitleaks with a `PATH` holding only those entries, so the `git` gitleaks starts is not taken from the scanned repository either.
+
+#### Scenario: planted git
+
+- GIVEN the scanned repository commits an executable `tools/git`, `PATH` starts with `tools`, Zeppelin runs in the repository, and `scan_history` is set
+- WHEN the repository is scanned
+- THEN `tools/git` is run neither by Zeppelin nor by gitleaks
+
+### Requirement: repository-suppressions-ignored
+
+The system SHALL run gitleaks so that no suppression from the scanned repository applies, in the working-tree and the history run: `--ignore-gitleaks-allow`; `--gitleaks-ignore-path` naming an empty directory; `--config` with gitleaks' built-in rules unless `GITLEAKS_CONFIG` or `GITLEAKS_CONFIG_TOML` is set; and for the history run an empty `--source`, with `GIT_DIR` naming the scan root's git directory. Zeppelin's allow-list is the only way to accept a finding.
+
+#### Scenario: inline gitleaks:allow comment
+
+- GIVEN a line holding a token only gitleaks detects ends with `# gitleaks:allow`, in the working tree or in a commit
+- WHEN the repository is scanned, with and without `scan_history`
+- THEN the token is reported
+
+#### Scenario: repository .gitleaksignore in the history run
+
+- GIVEN `.gitleaksignore` lists the fingerprints of a token in the history, and the token is gone from the working tree
+- WHEN the repository is scanned with `scan_history`
+- THEN the token is reported
+
+#### Scenario: repository .gitleaks.toml
+
+- GIVEN `.gitleaks.toml` allow-lists the file holding a token
+- WHEN the repository is scanned, with and without `scan_history`
+- THEN the token is reported
+
+#### Scenario: gitleaks configuration from a trusted layer
+
+- GIVEN the org layer's `extra_args` is `--config` and the absolute path of a gitleaks configuration that allow-lists that file
+- WHEN the repository is scanned
+- THEN the token is not reported
+
+#### Scenario: committed -diff attribute
+
+- GIVEN a committed `.gitattributes` marks a since-deleted file holding a token `-diff`
+- WHEN the repository is scanned with `scan_history`
+- THEN the token is reported
+
+### Requirement: working-tree-ignore-file-unreachable
+
+gitleaks always applies `<source>/.gitleaksignore`. When the scan root has a `.gitleaksignore` of any file type, the working-tree run SHALL use as `--source` a randomly named link to the root in a private temporary directory, with a trailing separator, and SHALL rebase reported paths and fingerprints onto the root; a path outside the link SHALL fail the scan. Otherwise it SHALL scan the root directly and SHALL fail if the file appears before the run ends.
+
+#### Scenario: entries naming the scan root
+
+- GIVEN `.gitleaksignore` holds `<root>/app.py:github-pat:1`, `app.py:github-pat:1` and `./app.py:github-pat:1`, `app.py` holds a token on line 1, and the root's name contains a form feed
+- WHEN scan() is called
+- THEN the token is reported, as `app.py`, with a fingerprint naming the root
+
+#### Scenario: no ignore file
+
+- GIVEN the scan root has no `.gitleaksignore`
+- WHEN scan() is called
+- THEN gitleaks runs once, on the root, with no canary run
+
+#### Scenario: ignore file appearing during the run
+
+- GIVEN the scan root has no `.gitleaksignore` when the run starts and has one when it ends
+- WHEN scan() is called
+- THEN `PluginExecutionError` says the file appeared during the scan
+
+#### Scenario: links inside the tree
+
+- GIVEN the tree holds a symbolic link to a file and one to a directory, both outside the tree and holding a token
+- WHEN scan() is called
+- THEN nothing is reported, as without the link
+
+### Requirement: working-tree-link-canary
+
+Before using the link, the system SHALL run gitleaks once over a canary directory holding a random token, reached through a link the same way, and SHALL use the link only if gitleaks reports the token under it: a gitleaks that walked nothing through a link must not yield a clean scan.
+
+#### Scenario: gitleaks that cannot walk the link
+
+- GIVEN a gitleaks that scans nothing through a link, and `.gitleaksignore` naming the root
+- WHEN scan() is called
+- THEN a warning is logged and `working-tree-ignore-fallback` applies
+
+### Requirement: working-tree-ignore-fallback
+
+Where a link cannot be created or the canary fails, the system SHALL scan the root directly and SHALL raise `PluginInitError` before the run when the root's `.gitleaksignore` contains the scan root path (in either slash form) anywhere in its text. The message SHALL name the file and point to `.zeppelin-allow`.
+
+#### Scenario: fallback without links
+
+- GIVEN links cannot be created and `.gitleaksignore` contains the root path, whatever characters the root's name holds
+- WHEN scan() is called
+- THEN `PluginInitError` names `.gitleaksignore`, and gitleaks is not run
+
+### Requirement: history-git-failures
+
+Only a root with no `.git` in it or any parent (decided without running git), or a repository without commits, SHALL have no history: a warning or info line and the working-tree findings. Any git failure (git missing or refusing the repository, a broken gitdir) SHALL raise `PluginExecutionError` naming what failed. Before the history run the system SHALL run gitleaks' own walk (`git log -p -U0` with its log options) and raise if it fails. gitleaks' log SHALL NOT be read.
+
+#### Scenario: scan root outside a git repository
+
+- GIVEN scan_history True and no `.git` in the scan root or any parent
+- WHEN scan() is called
+- THEN the working-tree findings are returned and a warning says there is no history to scan
+
+#### Scenario: git refuses a repository owned by another user
+
+- GIVEN scan_history True and git reporting dubious ownership for the repository
+- WHEN `zeppelin scan` runs
+- THEN it exits 255 with a message that the history was not scanned and that names `safe.directory`
+
+#### Scenario: git not installed, or the gitdir unreachable
+
+- GIVEN scan_history True, a `.git` in the scan root, and no git on PATH or a `.git` file whose gitdir does not exist
+- WHEN scan() is called
+- THEN `PluginExecutionError` is raised
+
+#### Scenario: damaged object store
+
+- GIVEN a commit or blob object of the history is missing or corrupt, the packfile is missing or corrupt, or a partial clone's remote is gone, so gitleaks exits 0 with an empty report
+- WHEN scan() is called, with or without `--log-level fatal` in `extra_args`
+- THEN `PluginExecutionError` is raised, not an empty result
+
+#### Scenario: history without text changes
+
+- GIVEN a repository whose commits are empty, add only a binary file or an empty file, or touch only a path gitleaks' configuration allow-lists (gitleaks logs "0 commits scanned")
+- WHEN scan() is called
+- THEN it completes and returns the working-tree findings
+
+#### Scenario: log options narrow the walk
+
+- GIVEN `extra_args` sets `--log-opts`
+- WHEN the walk is checked
+- THEN it uses those options in place of the defaults, as gitleaks does
+
+### Requirement: history-not-judged-by-working-tree
+
+A history finding's line number is that of a past commit. An inline allow comment (same line or the line above) SHALL NOT accept a finding with a commit; `.zeppelin-allow` entries by path, match or rule still SHALL. Context adjustments that read the file (structured lowering, file-type handlers that read lines, CSV column assignment) SHALL skip it, and co-occurrence SHALL only pair findings of the same commit.
+
+#### Scenario: inline allow in today's file
+
+- GIVEN `inl.py:2` held a token in one commit and holds a dummy with `# zeppelin: allow(github-pat, ...)` today
+- WHEN `zeppelin scan` runs with `scan_history = true`
+- THEN the history finding for `inl.py:2` is active and the scan is RED
+
+#### Scenario: allow file entry accepts a history finding
+
+- GIVEN a `.zeppelin-allow` entry with rule_id `github-pat` and path `old/.env`
+- WHEN a history finding for `old/.env` is checked
+- THEN it is allowed
+
+#### Scenario: today's key name does not boost a history finding
+
+- GIVEN `.env` line 1 is `DB_PASSWORD=...` today and a history finding reports `.env:1`
+- WHEN context adjustment runs
+- THEN the history finding's confidence is unchanged
+
+### Requirement: history-in-diff-scans
+
+When `context.history_range` is set, the history run and the walk check SHALL cover only that range, passed as the last `--log-opts` so a `--log-opts` in `extra_args` cannot widen it. Its findings are filtered, de-duplicated and marked `[history]` as in a full scan, and are not limited to the diff's changed files.
+
+#### Scenario: secret added and removed within a pull request
+
+- GIVEN commits after `base` that add a token to `app.py` and remove it, and add and delete `gone.env` holding another
+- WHEN `zeppelin scan --changed-since base` runs with `scan_history = true`
+- THEN both tokens are reported, marked `[history]`, and a token committed before `base` is not
+
+### Requirement: history-shallow-clone-warning
+
+When the repository is a shallow clone (`git rev-parse --is-shallow-repository`), the history scan SHALL still run and SHALL log one warning that it covers only the commits the clone holds, recommending a full fetch (`fetch-depth: 0`). The scan SHALL NOT fail for it.
+
+#### Scenario: depth-1 clone
+
+- GIVEN a `--depth 1` clone of a repository whose older commit held a token
+- WHEN scan() is called with scan_history True
+- THEN no history finding is returned and exactly one warning names the shallow clone and `fetch-depth: 0`
+

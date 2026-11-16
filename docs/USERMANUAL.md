@@ -76,6 +76,17 @@ Or set `gitleaks: "false"` in the composite action input — this passes `--disa
 
 The built-in `secrets_regex` plugin still runs when gitleaks is disabled and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies.
 
+If gitleaks starts but does not finish cleanly, the scan exits 255 instead of reporting a result: an exit code other than 0 or 1, a timeout, or a report that is missing, unreadable, not valid JSON, or holds an entry Zeppelin cannot convert (including one without a file or a rule). The error names the exit code but never repeats gitleaks' own output, because at debug and trace log levels that output contains matched secrets. To see it, run the `gitleaks detect` command named in the error yourself, with the `extra_args` from your configuration.
+
+The scanned repository cannot choose which gitleaks runs or how:
+
+- `[plugins.gitleaks] binary` and `extra_args` may be set in the org configuration (`--org-config`) or with the environment variables `ZEPPELIN_GITLEAKS_BINARY` and `ZEPPELIN_GITLEAKS_EXTRA_ARGS` (split like a shell would; it replaces the configured `extra_args`). The environment wins over the org configuration. A repository's own `.zeppelin.toml` that sets either is a configuration error: it would let anyone who can commit decide what program runs on the machine that scans the repository.
+- `binary` is an absolute path or a command name. A command name is looked up in the absolute `PATH` entries only, never in the current directory or a relative `PATH` entry such as `node_modules/.bin`. A relative path such as `./tools/gitleaks` is refused.
+- Paths in `extra_args` are resolved against the directory Zeppelin runs in, usually the repository being scanned, so give absolute paths.
+- gitleaks' own suppressions in the repository are not applied: `gitleaks:allow` comments, `.gitleaksignore` and `.gitleaks.toml`. gitleaks runs with its built-in rules unless the org configuration or the environment supplies a configuration (`--config` in `extra_args`, or gitleaks' `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML`). To accept a finding, use Zeppelin's allow-list; see [Converting gitleaks suppressions](#converting-gitleaks-suppressions).
+- gitleaks always reads the `.gitleaksignore` at the scan root and cannot be told not to. When the scan root has a `.gitleaksignore`, Zeppelin therefore lets gitleaks walk the working tree through a symbolic link with a random name in a private temporary directory, so no entry in the file can match; without one, gitleaks scans the root directly, and the scan fails if the file appears while gitleaks runs. Where symbolic links cannot be created (Windows without the privilege), or the installed gitleaks does not scan through one (checked with a canary file on every scan that uses the link), Zeppelin scans the root directly instead, and a `.gitleaksignore` that contains the scan root's absolute path (the only kind of entry that can then match) makes the scan exit 255 with an error naming the file.
+- Zeppelin runs `git`, and gitleaks runs `git`, only from absolute `PATH` entries.
+
 ---
 
 ## 3. Running a scan
@@ -254,7 +265,7 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data. Human review required. |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected. Do not expose to AI tooling until resolved. |
 
-The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result.
+The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned.
 
 ### Confidence and trust levels
 
@@ -419,7 +430,7 @@ Both name findings are lifted from REVIEW (0.70) to CONFIRMED (0.80) by the sibl
 
 **2. Co-occurrence boosting**
 
-When two findings with different detectors appear close together, that co-location is corroborating evidence. A BSN and an email on the same line is more likely to be real PII data than either finding alone. Boosts are additive and capped at 0.95:
+When two findings with different detectors appear close together, that co-location is corroborating evidence. A BSN and an email on the same line is more likely to be real PII data than either finding alone. Boosts are additive and capped at 0.95 (`boost_cap`); the cap only limits how far a boost raises a confidence, it never lowers a finding that is already higher:
 
 | Proximity | Confidence boost |
 |-----------|-----------------|
@@ -971,8 +982,9 @@ The flags apply to that one command only. In the TUI (`zeppelin interactive` / `
 # .zeppelin.toml
 [plugins.gitleaks]
 min_confidence = 0.5       # Floor for computed confidence (default: 0.1)
-binary = "/opt/gitleaks"   # Path to binary if not on PATH
-extra_args = ["--config", ".gitleaks.toml"]  # Pass extra arguments to gitleaks
+# binary and extra_args are org configuration (--org-config) or environment only;
+# see "Gitleaks for secret detection" in section 2.
+timeout = 600              # Seconds per gitleaks/git process (1-604800, default: 300); see "Scanning git history"
 
 # Values to suppress (case-insensitive, quotes stripped).
 # When a finding's matched value — after stripping surrounding quotes and
@@ -1082,6 +1094,29 @@ The plugin suppresses findings when a value is clearly not a real secret. Three 
 **Relationship to gitleaks**
 
 `gitleaks` has a dedicated team maintaining many provider-specific prefix rules. `secrets_regex` does not try to replicate those. Instead, it covers patterns gitleaks handles poorly or not at all: full URI parsing that enables dual findings, context-aware keyword + entropy detection (gitleaks' `generic-api-key` rule produces many false positives), and structural PEM validation. If gitleaks is installed, both plugins run and the deduplication step merges any overlap.
+
+### Scanning git history
+
+With `scan_history = true` (see [Full example](#full-example)), gitleaks runs twice: once over the files on disk, as always, and once over every commit reachable in the repository. Files that are not committed yet are still scanned. A secret that was committed and later deleted or replaced is reported, even though the file is no longer there:
+
+```
+  SECRET github-pat [history] old/.env:1 CONFIRMED (95%) ghp_************************************ (len=40)
+```
+
+- A finding from history is marked `[history]` in the terminal, plain output and TUI. In JSON its `commit` field holds the full commit SHA, and its description ends with `[found in git history, commit <first 12 characters of the SHA>; the file and line are as of that commit]`.
+- A secret that is still in the same file in the working tree is reported once, as a working-tree finding; history only adds what the working tree no longer shows. A rotated value is reported twice: the current one from the working tree, the old one from history.
+- `exclude_paths` (and the default excludes) apply to history findings by pattern. A history finding is kept even though its file no longer exists.
+- To accept a history finding (the secret was rotated and revoked, say), add an entry to `.zeppelin-allow` by `path` and `rule_id`, or by `match`; see [Allow-listing findings](#8-allow-listing-findings). An inline `# zeppelin: allow(...)` comment never accepts a history finding: its line number is that of an old commit, and today's line at that number may hold something else. For the same reason, the confidence adjustments that read the file (key names in `.env`, INI, JSON and YAML files, CSV columns) are not applied to history findings.
+- When the scan root is a subdirectory of the repository, only history findings under that subdirectory are kept, with paths relative to it.
+- A full scan (`zeppelin scan [PATH]`, and the TUI) scans all of the history. A diff scan (`--changed-since <base>`) scans the history of its own commits, `<base>..HEAD`: a secret added and removed again within a pull request is reported, marked `[history]`, also when the file it was in is gone. Scans of several paths and single-file scans cover the working tree only.
+- A scan root with no `.git` in it or in any parent directory has no history: Zeppelin logs a warning and scans the working tree only. So does a repository without commits.
+- Any other git problem fails the scan (exit 255) instead of reporting a result without history: git not installed, git refusing the repository, a `.git` file pointing at a missing directory, or a history git cannot read in full (a missing or corrupt object or packfile, a partial clone whose remote is gone). gitleaks itself reports such a history as clean, so Zeppelin runs the same `git log` walk gitleaks runs before the history run and fails if git does. A common case in CI containers is git refusing a checkout owned by another user ("dubious ownership"); the error then names the `git config --global --add safe.directory <path>` command that fixes it.
+- Only the history in the clone is scanned. `actions/checkout` fetches one commit by default (`fetch-depth: 1`), and so do the checkout examples in [CI/CD integration](#12-cicd-integration); the composite action scans whatever checkout precedes it. The reusable `scan.yml` workflow fetches the full history for pull requests (`fetch-depth: 0`, needed for the diff) but only one commit for push, schedule and manual runs. On a shallow clone Zeppelin logs a warning that the history is incomplete and scans what is there; set `fetch-depth: 0` on the checkout to scan all of it.
+- Only gitleaks scans history; the other plugins see the working tree only.
+- The history of a nested repository or a submodule is not scanned from the outer repository's root (their current files are); scan it from its own root.
+- gitleaks reads the changes `git log` shows for each commit, and by default git shows none for a merge commit. A secret introduced only in a merge commit's own changes (while resolving a conflict, for example) is therefore not seen by the history walk.
+
+The history run reads every commit, and the check described above reads them once more with git (about a third to half of gitleaks' own history time), so a scan of a large or long-lived repository takes noticeably longer. The `timeout` option under `[plugins.gitleaks]` (300 seconds by default) applies to each of the three processes separately: the working-tree run, the git walk check and the history run. A full scan with history can therefore take about three times `timeout` before it fails, plus a few short git commands (up to 120 seconds each).
 
 ---
 
@@ -1200,6 +1235,42 @@ Safety rails:
   ```
 
   A finding for `203.0.113.5` in `terraform/dev/main.tf` gets `allow_reason = "generic"` — not `"specific"` — because the wildcard appears first. If you want the specific reason to win, put the exact-match entry above the wildcard.
+
+### Converting gitleaks suppressions
+
+gitleaks' own suppressions in the scanned repository have no effect (see [Gitleaks for secret detection](#gitleaks-for-secret-detection)): a finding hidden by a `gitleaks:allow` comment, a `.gitleaksignore` entry or a `.gitleaks.toml` allow-list is reported. To keep accepting it, record it in Zeppelin:
+
+- **`gitleaks:allow` on a line in the working tree**: replace it with a Zeppelin comment naming the rule ID from the report. A comment covers one rule; gitleaks often reports two rules on the same line (for example `github-pat` and `generic-api-key`), so put the second on the line above:
+
+  ```python
+  # zeppelin: allow(generic-api-key, reason="synthetic token in test fixture")
+  TOKEN = "..."  # zeppelin: allow(github-pat, reason="synthetic token in test fixture")
+  ```
+
+- **A finding from git history, or a file without comments**: add a `.zeppelin-allow` entry. `rule_id` plus `path` accepts that rule in that file; add `match` to accept one value only.
+
+  ```toml
+  [[allow]]
+  rule_id = "github-pat"
+  path = "old/.env"
+  reason = "Revoked on 2026-11-02; history not rewritten"
+  ```
+
+- In `zeppelin interactive`, press `a` on the finding to write the entry for you.
+
+Remove the `.gitleaksignore` and `gitleaks:allow` comments once converted, unless the team's own gitleaks run still needs them. A `.gitleaks.toml` that should apply to every repository belongs in the org configuration (`extra_args = ["--config", "/absolute/path/gitleaks.toml"]`).
+
+### Way of working for teams
+
+An allow-list entry is a decision that a finding is acceptable, and anyone who can commit can make one. Zeppelin does not keep its own audit trail: git does. Make that trail worth something:
+
+- Nobody commits directly to the main branch. Every change goes through a pull request with peer review.
+- That review includes the Zeppelin allow-listings: new or changed `zeppelin: allow(...)` comments and every `.zeppelin-allow` change. Each acceptance is then seen by two people.
+- Give a reason on every entry. A `.zeppelin-allow` entry without one is skipped; an inline comment without one is accepted and shown as "inline allow (no reason given)", so ask for a reason in review.
+- Accepted findings stay visible: they are counted as "accepted" in the summary, listed with `zeppelin scan --show-allowed`, and shown in the TUI's allow-list screen.
+- Run `zeppelin clean` now and then to remove `.zeppelin-allow` entries that no longer match anything.
+
+Build this into the team's way of working, for example with branch protection that requires a review.
 
 ### Mechanism 3: `zeppelin baseline` command
 
@@ -1403,7 +1474,7 @@ zeppelin clean --refresh-cache   # full scan, fresh results overwrite the cache
 
 Reach for `--refresh-cache` when a stale-removal result looks wrong because you suspect the cache is misleading you — for example, results cached before a plugin's detection logic changed. `--no-cache` also forces a full scan, but it never writes the cache back, so the same misleading entries are still served to the next ordinary `zeppelin scan`. `--refresh-cache` repairs the cache in the same run that judges staleness, rather than requiring a separate priming scan that might not resolve to the same root or configuration.
 
-**`--dry-run` never writes the cache.** A preview has to leave the working tree alone, and `.zeppelin-cache.json` is part of it — teams commit that file, so a preview that rewrote it would dirty a tracked file and fail a CI step gated on `git diff --exit-code`. Under `--dry-run`, `clean` reads the cache but does not write it, and `--dry-run --refresh-cache` reads nothing either, so it keeps refresh's "do not trust the cache" behaviour without the write. That also means **`--dry-run --refresh-cache` does not repair a poisoned cache** — run `zeppelin clean --refresh-cache` for real, or `zeppelin scan --refresh-cache`, when repair is what you want. A configured `cache = "off"` is never upgraded for a preview, so the dry run reads exactly what the real run would.
+**`--dry-run` never writes the cache.** A preview has to leave the working tree alone, and `.zeppelin-cache.json` is part of it — where a team has committed that file (possible, though not recommended), a preview that rewrote it would dirty a tracked file and fail a CI step gated on `git diff --exit-code`. Under `--dry-run`, `clean` reads the cache but does not write it, and `--dry-run --refresh-cache` reads nothing either, so it keeps refresh's "do not trust the cache" behaviour without the write. That also means **`--dry-run --refresh-cache` does not repair a poisoned cache** — run `zeppelin clean --refresh-cache` for real, or `zeppelin scan --refresh-cache`, when repair is what you want. A configured `cache = "off"` is never upgraded for a preview, so the dry run reads exactly what the real run would.
 
 ### When stale removal is skipped
 
@@ -1438,7 +1509,7 @@ Stale removal skipped — the org config set options for plugins this repository
   evaluate stale entries. Other removals were unaffected.
 ```
 
-**Fix**: set the same option in your own repository's `.zeppelin.toml`, or run `zeppelin clean` without `--org-config`, then run it again.
+**Fix**: set the same option in your own repository's `.zeppelin.toml`, or run `zeppelin clean` without `--org-config`, then run it again. `[plugins.gitleaks] binary` and `extra_args` cannot be set by a repository: run without `--org-config`, with `ZEPPELIN_GITLEAKS_BINARY` set if gitleaks is not on `PATH`.
 
 **No plugin ran at all** — `plugins_enabled` resolved to an empty set, or no plugin module loaded, so nothing was there to run:
 
@@ -1563,9 +1634,9 @@ This matters because allow-entry `path` values are relative to the scan root. In
 | Code | Meaning |
 |------|---------|
 | 0 | Completed — including when nothing was removed, `--dry-run`, and when stale removal was skipped. |
-| 1 | A configuration error, or a `.zeppelin-allow` file could not be rewritten. |
+| 1 | A `.zeppelin-allow` file could not be rewritten. |
 | 2 | A usage error — conflicting cache flags, or `PATH` does not exist or is not a directory. |
-| 255 | A configured plugin aborted the scan (`FatalPluginError`) — the same signal `scan` and `baseline` use for "a detector never ran." |
+| 255 | A configuration error (the org or repo `.zeppelin.toml` is invalid), or a configured plugin aborted the scan (`FatalPluginError`) — the same signal `scan` and `baseline` use for "no scan result was produced." |
 
 `clean` does not use the TLP-based exit codes (0/1/2 for GREEN/AMBER/RED) that `scan` uses — it reports allow-file maintenance, not repository classification. A repository with active RED findings and a freshly tidied allow file still exits 0.
 
@@ -1585,9 +1656,13 @@ exclude_paths = ["test/fixtures/**", "docs/examples/**", "vendor/**"]
 # use_default_excludes = false
 
 # Include git history in the scan (default: false)
-# When true, Zeppelin also scans all reachable git commits, not just the working tree.
+# When true, gitleaks also scans all reachable git commits, in addition to the
+# working tree (which, uncommitted files included, is always scanned).
 # Useful because secrets removed from the current tree are still accessible in git history.
+# A diff scan (--changed-since <base>) scans only <base>..HEAD; scans of several
+# paths or a single file scan no history.
 # Increases scan time significantly on large repositories.
+# See "Scanning git history" in section 7 (Plugins).
 # scan_history = false
 
 # Scan cache mode (default: "auto")
@@ -1616,8 +1691,8 @@ low    = 0.4   # >= this: LOW (reported, no classification impact)
 # Plugin-specific configuration
 [plugins.gitleaks]
 confidence = 0.92
-binary = "/usr/local/bin/gitleaks"
-extra_args = ["--config", ".gitleaks.toml"]
+# binary = "/usr/local/bin/gitleaks"                      # org config only
+# extra_args = ["--config", "/etc/acme/gitleaks.toml"]    # org config only
 # suppress_placeholder_values = ["REDACTED", "CHANGEME", "PLACEHOLDER"]
 # (default list; replace entirely or set [] to disable)
 
@@ -1695,15 +1770,45 @@ hide_low_trust = true              # focus on TLP-driving findings only
 
 The `[tui]` section participates in the standard layered merge: an org-level `.zeppelin.toml` can set a default, and individual repos can override it field-by-field. Unknown keys or incorrect types raise a configuration error identifying the file and the offending key.
 
+### Validation
+
+Every `.zeppelin.toml` — the repository's and the one in an `--org-config` directory — is checked when it is loaded. A value of the wrong type is an error, never converted: `scan_history = "false"` is a string, not a boolean, and `exclude_paths = "vendor/**"` is a string, not a list (read as a list it would become one exclude pattern per character). The error names the file and the key, and every command exits **255** without scanning. The same applies to a `.zeppelin.toml` that exists but cannot be read — no permission, a directory or dangling symlink at that path, or bytes that are not UTF-8 — instead of the layer being skipped:
+
+```
+Configuration error: Invalid value for exclude_paths in /repo/.zeppelin.toml: expected a list of strings, got str
+```
+
+| Key | Must be |
+|-----|---------|
+| `exclude_paths`, `false_positive_hints`, `[plugins] enabled` | a list of strings |
+| `scan_history`, `use_default_excludes` | `true` or `false` |
+| `cache` | `"auto"`, `"read-only"` or `"off"` |
+| `[thresholds]` `high` / `medium` / `low` | a finite number from 0.0 to 1.0, ordered `high > medium > low` |
+| `[context_adjustment]` boosts (`boost_same_line`, `boost_adjacent`, `boost_nearby`, `env_boost_*`, `csv_boost_pii`, `json_yaml_boost_*`, `ini_boost_*`, `credential_file_boost_*`) | a finite number from 0.0 to 1.0 |
+| `[context_adjustment]` lowering factors (`structured_lowering_factor`, `csv_lowering_factor`) | a finite number from 0.0 to 1.0 |
+| `[context_adjustment]` `boost_cap` | a finite number from 0.0 to 1.0 |
+| `[context_adjustment]` `structured_lowering_enabled`, `test_context_enabled`, `file_type_adjustment_enabled` | `true` or `false` |
+| `[plugins]`, `[plugins.<name>]`, `[thresholds]`, `[context_adjustment]`, `[tui]` | a table |
+| `[tui]` keys | see above; unknown keys are an error |
+
+No number may be `nan`, `inf` or `-inf`. The `[context_adjustment]` ranges follow from what the values do: a boost is added to a confidence, so a negative boost would lower it; a lowering factor multiplies a confidence, so a factor above 1 would raise it; and `boost_cap` is the most a boost may raise a confidence to. A boost never lowers a confidence: a finding already at or above the cap keeps it.
+
+Plugin options under `[plugins.<name>]` are checked against the options the plugin declares (the ones listed in [§7](#7-plugins) and on the TUI settings screen): the type, the allowed range (for example `min_score` between 0.0 and 1.0, `max_file_size` not negative) and, for `enabled_detectors`, that every name is one of the plugin's detectors. An option the plugin does not declare is an error in the repository's `.zeppelin.toml`, so a misspelt key such as `flag_common_default` is reported instead of silently doing nothing. In an `--org-config` file it is only a warning (`Ignoring unknown key(s) in [plugins.<name>] section of <file>`) and the key is ignored: one org file serves repositories pinned to different Zeppelin versions, and an option that only newer versions know must not fail the older ones. A wrong type or out-of-range value of a known option is an error in both files. Integers are accepted where a number is expected; `max_file_size` and the other integer options do not accept `1.5` or `true`. The gitleaks plugin still accepts its old `confidence` key as another name for `min_confidence`. Options for a plugin name Zeppelin does not know (or whose module could not be loaded) are not checked.
+
+Unknown top-level keys and unknown keys under `[thresholds]` and `[context_adjustment]` are ignored.
+
 ### Configuration hierarchy
 
 ```
 Built-in defaults
-  └── .zeppelin.toml (project config, checked into the repo)
-        └── CLI flags (runtime overrides)
+  └── org .zeppelin.toml (--org-config, optional; see §12.2)
+        └── .zeppelin.toml (project config, checked into the repo)
+              └── CLI flags (runtime overrides)
 ```
 
 CLI flags always take precedence. `.zeppelin.toml` settings override built-in defaults.
+
+The project `.zeppelin.toml` is written by whoever can commit to the repository, so it may not set options that choose a program Zeppelin runs or its arguments: `[plugins.gitleaks] binary` and `extra_args`. Set those in the org configuration or with `ZEPPELIN_GITLEAKS_BINARY` / `ZEPPELIN_GITLEAKS_EXTRA_ARGS`; a project file that sets them is a configuration error naming the key and the file.
 
 ---
 
@@ -1724,9 +1829,11 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | Scan aborted: a configured plugin could not start or complete (fatal plugin error), or every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)). No TLP classification was produced |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
+
+> **Migration note:** a configuration error (invalid TOML, or a value rejected by [validation](#validation)) exits 255 in every command — `scan`, `baseline`, `clean`, `interactive` and `ui`. It used to exit 1, which `scan` also uses for AMBER. Scripts that treated exit 1 as "findings to review" no longer pass a run that scanned nothing. The same release starts validating configuration values, so a file that used to load can now fail. Plugin options that this version does not know only fail in the repository `.zeppelin.toml`; in a shared `--org-config` file they produce a warning, so an org file can carry options for newer versions.
 
 > **Migration note:** the `baseline` command shares the 255 behaviour — a fatal plugin error during baseline generation also exits 255 (previously 1). `baseline` does not emit TLP codes, so 255 is its only non-zero scan-failure exit. Scripts that matched `baseline` exiting 1 on a plugin failure should now match 255.
 
@@ -1768,12 +1875,21 @@ All inputs are optional — defaults give you full scanning out of the box.
 |-------|---------|-------------|
 | `python-version` | `"3.13"` | Python version to use |
 | `gitleaks-version` | `"8.30.0"` | Gitleaks version to install |
+| `gitleaks-sha256` | digest of the 8.30.0 tarball | SHA-256 of `gitleaks_<version>_linux_x64.tar.gz`. Required when you change `gitleaks-version` |
 | `spacy-model-version` | `"3.8.0"` | spaCy English NER model version |
+| `spacy-model-sha256` | digest of the 3.8.0 wheel | SHA-256 of `en_core_web_lg-<version>-py3-none-any.whl`. Required when you change `spacy-model-version` |
 | `presidio` | `"true"` | Install presidio for NER-based person name detection. When `"false"`, the spaCy model is not installed and `--disable-plugin presidio_pii` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
 | `gitleaks` | `"true"` | Install gitleaks for secret detection. When `"false"`, the binary is not installed and `--disable-plugin gitleaks` is passed automatically — the scan proceeds without aborting. Must be exactly `"true"` or `"false"`. |
+| `scan-args` | `""` | Additional arguments for `zeppelin scan`. Bash evaluates them as written, so quotes and redirections work; never put untrusted text such as a PR title in them |
 
 `presidio` and `gitleaks` accept only the lowercase strings `"true"` and `"false"`. Any other value, such as `"True"`, `"1"`, `"yes"` or an empty string, is rejected and the action fails at its first step with an error that names the input. Earlier versions silently read such values as `"false"` in some steps and as `"true"` in others, so a detector could be installed and then disabled in the scan.
-| `scan-args` | `""` | Additional arguments for `zeppelin scan` |
+
+The gitleaks tarball and the spaCy model wheel are downloaded from their GitHub releases and checked against a pinned SHA-256 before they are used; a download that does not match fails the job. The default digests belong to the default versions. If you set `gitleaks-version` or `spacy-model-version` to another version, also set the matching `-sha256` input, or the action fails at its first step with an error that names the file to hash. Take the digest from a download you trust, and for gitleaks compare it with the release's `gitleaks_<version>_checksums.txt`:
+
+```bash
+curl -sSfLO https://github.com/gitleaks/gitleaks/releases/download/v8.29.0/gitleaks_8.29.0_linux_x64.tar.gz
+sha256sum gitleaks_8.29.0_linux_x64.tar.gz
+```
 
 #### Examples
 
@@ -1795,20 +1911,26 @@ All inputs are optional — defaults give you full scanning out of the box.
   with:
     scan-args: "--verbose --show-allowed"
 
+# Another gitleaks version needs its digest too
+- uses: schubergphilis/zeppelin/.github/actions/scan@main
+  with:
+    gitleaks-version: "8.29.0"
+    gitleaks-sha256: "<sha256 of gitleaks_8.29.0_linux_x64.tar.gz>"
+
 # Pin to a specific Zeppelin version
 - uses: schubergphilis/zeppelin/.github/actions/scan@v4.0.0
 ```
 
 #### How the action works
 
-1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and fails otherwise
+1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and that a changed tool version comes with its digest, and fails otherwise
 2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
-3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio` and `spacy-model-version` inputs
-4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv
+3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio`, `spacy-model-version` and `spacy-model-sha256` inputs
+4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv; pip rejects a model wheel that does not match `spacy-model-sha256`
 5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
 6. With `presidio: "true"`, checks that the venv holds exactly the pinned `en_core_web_lg` version and fails the job if it does not, rather than scanning with another model
-7. Installs gitleaks
-8. Runs `zeppelin scan . --non-interactive`
+7. Downloads gitleaks, checks the tarball against `gitleaks-sha256`, and only then extracts it
+8. Runs `zeppelin scan . --non-interactive`, adding `--no-cache` unless `scan-args` holds `--changed-since` (a diff scan, which never uses the cache) or a cache flag of its own: a `.zeppelin-cache.json` in the checkout must not decide a CI result. The action never restores a scan cache, so with `--cache-readonly` in `scan-args` the only cache read is one committed to the checkout; the step then prints a warning that the result depends on that file. `--refresh-cache` serves no cached results, so it gets no warning
 9. Saves the venv cache even if the scan fails (RED/AMBER), but only when the dependency install succeeded, so a half-built venv is never cached
 
 Because the inputs are part of the key, jobs with different `presidio` or `spacy-model-version` values in one repository keep separate cache entries, and changing `spacy-model-version` installs the new model on the next run. If the model check fails on a cache hit, the cache entry is damaged: delete the `zeppelin-deps-…` entries under the repository's **Actions → Caches** (or with `gh cache delete`) and re-run.
@@ -1841,14 +1963,15 @@ Upload findings to GitHub's Security tab:
 ### Failing only on RED (allowing AMBER)
 
 ```bash
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 EXIT=$?
-if [ $EXIT -eq 2 ]; then
-  echo "Scan returned RED — aborting pipeline"
-  exit 1
+if [ $EXIT -eq 0 ] || [ $EXIT -eq 1 ]; then
+  # GREEN (0) or AMBER (1) — continue
+  exit 0
 fi
-# AMBER (1) or GREEN (0) — continue
-exit 0
+# RED (2), or no result at all (255: invalid configuration, aborted scan)
+echo "Scan returned exit $EXIT — aborting pipeline"
+exit 1
 ```
 
 ### GitLab CI
@@ -1858,11 +1981,7 @@ zeppelin:
   image: python:3.13
   script:
     - pip install .
-    - zeppelin scan . --non-interactive
-  cache:
-    key: zeppelin-cache
-    paths:
-      - .zeppelin-cache.json
+    - zeppelin scan . --non-interactive --no-cache
 ```
 
 ### 12.2 Organization-wide
@@ -1947,7 +2066,7 @@ Built-in defaults → org .zeppelin.toml → repo .zeppelin.toml → CLI flags
 | `exclude_paths` | Additive — later layers append to earlier layers (org + repo both contribute) |
 | `plugins_enabled` | Later layer replaces entirely (not merged) |
 | Nested sections (`thresholds`, `context_adjustment`) | Field-level merge — unset fields retain previous layer's value |
-| `plugin_configs` | One-level merge per plugin — repo keys override org keys |
+| `plugin_configs` | One-level merge per plugin — repo keys override org keys. `[plugins.gitleaks] binary` and `extra_args` are org-only: a repository that sets them gets a configuration error |
 | `.zeppelin-allow` entries | Union — both org and repo entries apply |
 
 **Example**: org sets `[thresholds] high = 0.9`, repo sets `[thresholds] low = 0.3`:
@@ -2268,52 +2387,23 @@ cache = "auto"       # default — read and write
 
 ### The cache file
 
-The cache is stored in `.zeppelin-cache.json` at the repository root. It is excluded from scanning by default, so it will never appear as a finding.
+The cache is stored in `.zeppelin-cache.json` at the repository root. It is excluded from scanning by default, so it will never appear as a finding. Add it to `.gitignore`, together with the temporary file a write can leave behind (`.zeppelin-cache.json.*.tmp`):
 
-The cache file uses relative paths and is safe to commit to git. Committing it lets CI/CD benefit from work done in a developer's local scan without needing to restore a pipeline artifact.
-
-**Whether to commit `.zeppelin-cache.json`** is a team decision:
-
-- **Commit it**: CI/CD gets the full benefit of incremental scanning with zero pipeline setup. The tradeoff is that the file changes on every scan and adds noise to commits.
-- **Use a pipeline artifact cache**: Keep `.zeppelin-cache.json` in `.gitignore` and restore it via your CI/CD platform's artifact caching. Cleaner git history, but requires pipeline configuration.
-- **Neither**: The cache is rebuilt from scratch on every CI/CD run. Useful for auditing — guarantees CI always re-scans everything.
-
-### CI/CD workflow with pipeline artifact cache
-
-#### GitHub Actions
-
-```yaml
-- name: Restore scan cache
-  uses: actions/cache@v4
-  with:
-    path: .zeppelin-cache.json
-    key: zeppelin-${{ hashFiles('**/*.py', '**/*.toml', '**/*.env') }}
-    restore-keys: |
-      zeppelin-
-
-- name: Scan repository
-  run: zeppelin scan . --non-interactive
-
-- name: Save scan cache
-  if: always()
-  uses: actions/cache/save@v4
-  with:
-    path: .zeppelin-cache.json
-    key: zeppelin-${{ hashFiles('**/*.py', '**/*.toml', '**/*.env') }}
+```gitignore
+.zeppelin-cache.json
+.zeppelin-cache.json.*.tmp
 ```
 
-#### GitLab CI
+**The cache file holds unmasked findings.** To replay a finding, the cache needs its raw match: finding ids, allow-list entries and unmasking in the TUI all depend on it. Everything else is reduced to what a report prints (descriptions and metadata pass through the same redaction as every output format; the surrounding source lines are not stored). Treat the file like the secrets it lists: it is written with mode `0600`, and it should not leave the machine it was written on.
 
-```yaml
-zeppelin:
-  script:
-    - pip install .
-    - zeppelin scan . --non-interactive
-  cache:
-    key: zeppelin-cache
-    paths:
-      - .zeppelin-cache.json
-```
+**Committing the cache is possible but not recommended.** It used to be suggested as a way to speed up CI/CD; pull requests are now scanned diff-only (`--changed-since`), which needs no cache. Two reasons not to commit it:
+
+- *It is untrusted input.* Anyone who can commit can write the file, and a well-formed cache entry is replayed without rescanning its file — that is what a cache is for. An entry can claim no findings, fewer findings, a lower confidence (within 0–1), or a different rule for a file, and it can relabel or hide what a detector that never uses the cache (gitleaks) reports at the same place: a forged finding at that place can absorb it in deduplication, under a rule that an allow entry accepts. Zeppelin validates every entry when it loads the cache, and rejects an entry it could not have written itself (a malformed field, a finding attributed to another file or plugin, a confidence outside 0–1, metadata or a description that is not what a report would print), rescanning that file instead. That stops a cache from crashing a scan or inventing values, but no check can tell a forged claim from a real one without rescanning the file. A result read from a cache is only as trustworthy as everyone who can write that file — for a committed cache, everyone who can commit to the repository.
+- *It holds unmasked findings* (see above), so committing it publishes every secret it lists to everyone who can read the repository and its history.
+
+For the same reasons, CI/CD and any scan whose result is relied on should pass `--no-cache` (the composite GitHub Action does for full scans). Diff scans already run without the cache.
+
+**Zeppelin never follows a link at the cache path.** If `.zeppelin-cache.json` is a symlink (or anything other than a regular file), it is neither read nor written: the scan warns and runs without the cache. A write goes to a new file in the same directory, which only then gets the cache's name, so a hard link at that path, or a symlink put there while the scan runs, is replaced rather than written through. On Linux that file has no name until it is complete, so a scan killed mid-write leaves nothing behind; elsewhere (or on a file system without `O_TMPFILE`) a hard kill can leave `.zeppelin-cache.json.<random>.tmp`, an ordinary file that the next scan scans and reports — delete it. A cache file in the format of an older Zeppelin version is discarded and rebuilt on the next `auto` scan.
 
 ### Plugin opt-out
 
@@ -2396,7 +2486,7 @@ Set a team goal to reduce the baseline size over time. Track the count in sprint
 If gitleaks is not installed and the plugin is in the active set (the default), **the scan aborts** with:
 
 ```
-Error: plugin 'gitleaks' failed: gitleaks binary not found in PATH; install gitleaks (https://github.com/gitleaks/gitleaks), or disable the gitleaks plugin to scan without secret detection (CLI: --disable-plugin gitleaks; TUI: Settings screen)
+Error: plugin 'gitleaks' failed: gitleaks binary 'gitleaks' not found (only absolute PATH entries are searched); install gitleaks (https://github.com/gitleaks/gitleaks), or disable the gitleaks plugin to scan without secret detection (CLI: --disable-plugin gitleaks; TUI: Settings screen)
 ```
 
 You have two options:
@@ -2429,7 +2519,7 @@ Alternatively, accept the broad scan — AI agents see all files, so broad scann
 
 ### "The scan is slow on a large repository"
 
-1. The scan cache handles this automatically after the first run — only changed files are re-scanned. See [Section 13](#13-scan-cache).
+1. Locally, the scan cache handles this after the first run — only changed files are re-scanned. See [Section 13](#13-scan-cache). In CI/CD, scan pull requests diff-only with `--changed-since`.
 2. Ensure `.venv/`, `node_modules/`, and build outputs are excluded (they are by default).
 3. Add large generated directories to `exclude_paths` in `.zeppelin.toml`.
 4. Disable plugins you do not need: `--disable-plugin presidio_pii` (the NER plugin is the slowest on first run).
@@ -2437,7 +2527,7 @@ Alternatively, accept the broad scan — AI agents see all files, so broad scann
 ### "I need AMBER to also fail CI"
 
 ```bash
-zeppelin scan . --non-interactive
+zeppelin scan . --non-interactive --no-cache
 EXIT=$?
 if [ $EXIT -ne 0 ]; then
   echo "Scan returned non-GREEN result (exit $EXIT)"
@@ -2448,7 +2538,7 @@ fi
 Or simply:
 
 ```bash
-zeppelin scan . --non-interactive  # any non-zero exit fails the pipeline
+zeppelin scan . --non-interactive --no-cache  # any non-zero exit fails the pipeline
 ```
 
 ### "Can I use Zeppelin as a library?"
@@ -2531,17 +2621,23 @@ The screen has two panels: a navigation tree on the left and a settings panel on
 
 **Plugin settings** — select "Plugins" to see all registered plugins with enable/disable toggles. Select a specific plugin to see its configurable options, rendered dynamically from the plugin's own schema. Options include detector selection (checkbox lists), file size limits, confidence thresholds, and plugin-specific parameters. Selecting all detectors where the org configuration restricts them writes the current list of detector IDs to `.zeppelin.toml`, so a detector added by a later Zeppelin release is not included until the list is saved again.
 
+`[plugins.gitleaks] binary` and `extra_args` are shown with their current value, marked "(org config or environment only)", and cannot be edited here; a save never writes them.
+
 Default values are shown dimmed with a "(default)" label. When you save, only values that differ from the default are added to `.zeppelin.toml`, keeping the file minimal; values the file already sets are kept unless you change them.
+
+To reset a number or text option (or a threshold) to its built-in default, clear its input and press Enter; the input says `empty = default (...)` once it is empty, and the option then shows as "(default)". An empty input is never saved as an empty value. If the org configuration sets that option, your `.zeppelin.toml` now sets the built-in default and so overrides the org value; the save notification says so, naming the key and the org value. An option without a built-in value (shown as `unset`) cannot be written that way, so clearing it removes it from your file and the org value, if any, applies.
+
+`presidio_pii` technical terms open a three-part editor: the shipped defaults and the org additions (read-only) and "Your additions", the terms your `.zeppelin.toml` lists. Editing "Your additions" changes only your terms: scans in the same session keep using the shipped and org terms as well, and a term you list that the org configuration also lists stays in your file.
 
 When the TUI was started with `--org-config`, the screen shows the merged configuration, but saving writes only the repository's own values to the repository `.zeppelin.toml`. Values that come from the org configuration are not copied into it, so later changes to the org configuration keep applying. If you change an org value, your override is written; if you add an entry to a list such as exclude paths, only your entry is written. Values your `.zeppelin.toml` already sets are kept as long as you do not change them, even when they equal the org value or the built-in default. If you change such a value to what the org configuration (or the default) would give, the override is removed from the file, so later org changes apply again. List entries from the org configuration cannot be removed from the repository file: if you delete one in a list editor, the save shows a warning that it still applies. A hint that comes from the top-level `false_positive_hints` key of your own `.zeppelin.toml` is not removed by deleting it in a plugin's hint editor either; the warning then tells you to remove it from that top-level key.
 
 "Inherited" means what this TUI session loaded. Without `--org-config` that is only the built-in defaults. So if you set a value back to the default in a local session, the key is removed from `.zeppelin.toml`, and wherever an org configuration is loaded (for example in CI) the org's value applies instead. The save tells you: the "Saved to .zeppelin.toml" notification names each key the save removed and says that its value is now inherited; when no org configuration was loaded, it adds that an org configuration used elsewhere may set a different value. To keep your value regardless of the org configuration, set it to something other than the inherited value, or start the TUI with `--org-config` so you see what the org sets. If you add a list entry that the org configuration (or the shipped defaults) already provides, it is not written, and the notification says it is already inherited and still applies. All of this appears in the one notification of that save, one line each, so nothing is pushed out of view.
 
-A save keeps the order of the keys and tables already in `.zeppelin.toml`; new ones are added after them. Comments and your own formatting are not kept, because the file is rewritten.
+A save keeps the order of the keys and tables already in `.zeppelin.toml`; new ones are added after them (a new top-level key goes before the first table, as TOML requires). Keys the screen does not manage, such as `[tui]` or settings for a plugin this installation does not have, are kept as they are. Comments, blank lines and your own formatting are not kept, because the file is rewritten.
 
 When the TUI was started with `--enable-plugin` or `--disable-plugin`, those flags apply to the scans of this session only and are never saved. The plugin toggles show what the saved `.zeppelin.toml` does; a plugin a flag switches for this session is marked, for example `gitleaks: enabled (disabled this session by --disable-plugin; not saved)`, and the plugins list names the session's flags. Saving without touching the plugins leaves the plugin selection in `.zeppelin.toml` as it was, so the next session without flags runs the configured plugins again. If you do change the plugin selection, your selection is saved as shown by the toggles (without the flags), and for the rest of the session the flags still apply on top of it: a plugin disabled by `--disable-plugin` stays off even if you switch it on in the screen. Switching a flagged plugin off in the screen as well saves it as off, so it stays off in later sessions.
 
-If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was. A read-only `.zeppelin.toml` is not overwritten (the save reports "Permission denied"). If `.zeppelin.toml` is a symlink, the file it points to is updated and the link is kept; a hard-linked file is updated in place, so every name sees the change.
+If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was. A read-only `.zeppelin.toml` is not overwritten (the save reports "Permission denied"). If `.zeppelin.toml` is a symlink, the file it points to is updated and the link is kept; a hard-linked file is updated in place, so every name sees the change. If that in-place update fails part-way, Zeppelin writes the old content back; this is best effort and can itself fail, for example on a full disk.
 
 #### Keybindings
 
@@ -3197,7 +3293,7 @@ In practice, `presidio_pii` is almost always the dominant cost. It runs Microsof
 
 ### Remedies for slow scans (especially in CI/CD)
 
-**Commit `.zeppelin-cache.json` to the repository.** This is the most effective remedy for CI/CD. On the first run after a commit, only new or changed files are scanned; the rest are cache hits. Subsequent runs reuse the committed cache, so the CI/CD job only pays for files that actually changed. See [Section 13](#13-scan-cache) for the trade-offs between committing the cache file versus using a pipeline artifact cache.
+**Scan pull requests diff-only.** `--changed-since <base>` scans only the files a pull request changed, which is what keeps CI/CD fast; the reusable workflow does this for pull requests. Full scans in CI/CD run with `--no-cache`. Committing `.zeppelin-cache.json` to speed them up is not recommended: the file holds unmasked findings and is untrusted input, see [The cache file](#the-cache-file). Locally, the cache makes every scan after the first incremental.
 
 **Understand cache invalidation.** A cached entry is reused only when three things are unchanged: the file content (SHA-256 hash), the plugin's `version` string, and the plugin configuration. When a Zeppelin upgrade bumps plugin versions, the cache for those plugins is invalidated and the next run re-scans everything. This is correct behavior — new detection logic must run against all files — but it means the run immediately after an upgrade will be slower. Subsequent runs return to incremental speed.
 

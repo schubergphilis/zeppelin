@@ -143,6 +143,7 @@ class Scanner:
         progress_callback: Callable[[str], None] | None = None,
         changed_files: list[Path] | None = None,
         targets: list[Path] | None = None,
+        history_base: str | None = None,
     ) -> ScanResult:
         """Run the full scanning pipeline against a repository root or single file.
 
@@ -157,6 +158,8 @@ class Scanner:
                 apply, so an excluded or non-regular path is dropped. An empty
                 or fully-dropped set scans nothing → GREEN. The scan root stays
                 the repo ``root`` (distinct from single-file mode).
+            history_base: The base ref of a diff scan. With ``scan_history``
+                the history scan then covers ``<history_base>..HEAD`` only.
             targets: When provided, file discovery is bypassed and the scan is
                 constrained to the file set these user-named targets expand to
                 (explicit-target mode, multi-path ``zeppelin scan``). Elements
@@ -276,7 +279,17 @@ class Scanner:
             with _phase("discovery"):
                 files = self._discover_files(root)
 
-        context = ScanContext(root=root, files=files, scan_history=self._config.scan_history)
+        # History is scanned when the scan walked the root itself, or for a
+        # diff scan over its own commits; a single-file or explicit-target scan
+        # covers a chosen file set.
+        diff_history = changed_files is not None and history_base is not None
+        context = ScanContext(
+            root=root,
+            files=files,
+            scan_history=self._config.scan_history and (not explicit_file_set or diff_history),
+            exclude_patterns=self._build_exclude_patterns(),
+            history_range=f"{history_base}..HEAD" if diff_history else None,
+        )
 
         _progress("Loading plugins...")
         plugins, plugins_skipped = self._load_plugins()
@@ -636,6 +649,7 @@ class Scanner:
                         root=context.root,
                         files=missed_files,
                         scan_history=context.scan_history,
+                        exclude_patterns=context.exclude_patterns,
                     )
                     start = time.perf_counter()
                     fresh_findings = plugin.scan(reduced_context)
@@ -684,14 +698,46 @@ class Scanner:
     def _deduplicate(self, findings: list[Finding]) -> list[Finding]:
         """Remove duplicate findings (same id from overlapping plugins).
 
-        When duplicates exist, keep the one with the highest confidence.
+        Exactly one finding survives per id: the highest-confidence one, except
+        that a finding of a higher natural TLP level wins regardless of
+        confidence. A shared id means a shared rule_id, which real plugins only
+        ever report under one category, so the exception only matters for a
+        forged cache entry; keeping one finding keeps ids unique in output.
         """
-        seen: dict[str, Finding] = {}
+        best: dict[str, Finding] = {}
         for finding in findings:
-            existing = seen.get(finding.id)
-            if existing is None or finding.confidence > existing.confidence:
-                seen[finding.id] = finding
-        return list(seen.values())
+            existing = best.get(finding.id)
+            if existing is None or self._outranks(finding, existing):
+                best[finding.id] = finding
+        return list(best.values())
+
+    def _outranks(self, finding: Finding, other: Finding) -> bool:
+        level = self._natural_tlp(finding) == TLPLevel.RED
+        other_level = self._natural_tlp(other) == TLPLevel.RED
+        if level != other_level:
+            return level
+        return finding.confidence > other.confidence
+
+    def _keep_best(self, group: list[Finding]) -> list[Finding]:
+        """Return the findings to keep from a group of duplicates.
+
+        The highest-confidence finding is kept, but it never hides a finding
+        with a higher natural TLP level: that finding (the best of its level)
+        is kept as well. Otherwise a non-secret reported at the same place with
+        a higher confidence, by another plugin or from a forged cache entry,
+        would turn a RED finding into an AMBER one.
+        """
+        if len(group) == 1:
+            return group
+        kept: list[Finding] = []
+        for level in (TLPLevel.RED, TLPLevel.AMBER):
+            members = [f for f in group if self._natural_tlp(f) == level]
+            if not members:
+                continue
+            best = max(members, key=lambda f: f.confidence)
+            if all(best.confidence > k.confidence for k in kept):
+                kept.append(best)
+        return kept
 
     def _assign_csv_columns(self, findings: list[Finding], root: Path) -> None:
         """Assign csv_column_index to findings in CSV files.
@@ -710,7 +756,8 @@ class Scanner:
 
         by_file: dict[str, list[Finding]] = defaultdict(list)
         for finding in findings:
-            if finding.line_number is not None:
+            # A finding from git history is not on today's line of the file.
+            if finding.line_number is not None and finding.commit is None:
                 by_file[finding.file_path].append(finding)
 
         for file_path, file_findings in by_file.items():
@@ -739,8 +786,8 @@ class Scanner:
         """Second dedup pass: same match value at the same location from different plugins.
 
         Groups findings by (file_path, line_number, match, csv_column_index)
-        and keeps only the highest-confidence finding per group. This deduplicates
-        true overlaps (e.g., same email found by regex_pii and gitleaks) while
+        and keeps the highest-confidence finding per group (see ``_keep_best``).
+        This deduplicates true overlaps (e.g., same email found by regex_pii and gitleaks) while
         preserving distinct findings on the same line (e.g., BSN + IBAN + email
         in a SQL INSERT statement).
 
@@ -763,8 +810,7 @@ class Scanner:
 
         result = list(ungrouped)
         for group in groups.values():
-            best = max(group, key=lambda f: f.confidence)
-            result.append(best)
+            result.extend(self._keep_best(group))
         return result
 
     def _adjust_confidence(self, findings: list[Finding], root: Path) -> list[Finding]:
