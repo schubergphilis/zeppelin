@@ -10,11 +10,27 @@ tokens (AWS AKIA, GitHub PATs).
 Confidence model (rationale for each score):
 
 Connection string (URI)
-  0.90 — Full URI parse succeeded, password present, not a placeholder,
-         not a variable reference.  URI scheme narrows false positives
-         dramatically; urlparse confirms structure.
-  0.75 — Localhost with a real password.  The password is real, but
-         localhost context reduces leak severity.
+  0.90 — Database/service scheme, userinfo found, password present, not a
+         placeholder, not a variable reference.  The scheme narrows false
+         positives dramatically: such a URL exists to carry a login.
+  0.85 — Any other scheme (``https://``, ``ssh://``, ``s3a://``, ...) with
+         a password.  Same structural evidence, but the scheme says nothing
+         about a login being expected, and ``https://user:password@host`` is
+         how documentation spells the syntax.  Hence one notch lower, and a
+         stricter placeholder test on every host: the full placeholder
+         list, printf/shell/format templates, and words that name a
+         credential (``token``, ``pwd``, ``secret_access_key``).  A weak but
+         real password such as ``admin:admin`` or ``deploy-key`` is missed on
+         these schemes; on a database/service scheme it is reported.
+  0.75 — Localhost with a real password, any scheme.  The password is
+         real, but localhost context reduces leak severity.
+  Which ``@`` ends the userinfo, and what is not read as credentials at
+  all, is decided in ``zeppelin.url_credentials``.
+
+Oracle JDBC (``jdbc:oracle:thin:user/password@target``)
+  0.90 / 0.75 — as for a database/service URI.  The prefix is unique to
+         Oracle JDBC, and ``user/password@`` before a host, ``//host`` or a
+         connect descriptor is its login syntax.
 
 ODBC/ADO.NET connection string
   0.85 — Key-value parse succeeded, password present, not a placeholder.
@@ -84,7 +100,6 @@ import json
 import logging
 import math
 import re
-import urllib.parse
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -94,7 +109,14 @@ from zeppelin.fileutil import line_index, line_number, read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.net_classify import HostClass, classify_host
 from zeppelin.plugins.base import ConfigOption, registry
-from zeppelin.redaction import credential_free_host, is_plain_host
+from zeppelin.redaction import is_plain_host
+from zeppelin.url_credentials import (
+    ORACLE_PREFIX,
+    UrlCredentials,
+    host_is_certain,
+    parse_oracle,
+    parse_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -320,11 +342,13 @@ class _Detector:
 # Connection string schemes
 # ---------------------------------------------------------------------------
 
+# Database and service schemes: a URL with one of these exists to carry a
+# login, so its host is reported with or without a password.
 _URI_SCHEMES = (
     "postgres",
     "postgresql",
     "mongodb",
-    "mongodb\\+srv",
+    "mongodb+srv",
     "mysql",
     "redis",
     "rediss",
@@ -337,8 +361,84 @@ _URI_SCHEMES = (
     "ftp",
     "sftp",
 )
+_URI_SCHEMES_LONGEST_FIRST = tuple(sorted(_URI_SCHEMES, key=len, reverse=True))
 
-_URI_SCHEME_PATTERN = "|".join(_URI_SCHEMES)
+# Every other scheme is detected too, when it carries a password: the userinfo
+# syntax is the same for all of them. These are the ones named in reports;
+# anything else is reported as "other", so that ``scheme`` stays a vocabulary.
+_GENERAL_SCHEMES = frozenset(
+    {
+        # web, APIs, git remotes over HTTP, package registries, webhooks, proxies
+        "http",
+        "https",
+        "ws",
+        "wss",
+        "socks",
+        "socks4",
+        "socks4a",
+        "socks5",
+        "socks5h",
+        # version control and remote shells
+        "git",
+        "ssh",
+        "svn",
+        # file transfer, shares, object stores
+        "ftps",
+        "scp",
+        "rsync",
+        "smb",
+        "cifs",
+        "dav",
+        "davs",
+        "s3",
+        "s3a",
+        "s3n",
+        # mail
+        "smtps",
+        "imap",
+        "imaps",
+        "pop3",
+        "pop3s",
+        # messaging, streaming, cameras
+        "mqtt",
+        "mqtts",
+        "nats",
+        "stomp",
+        "kafka",
+        "rtsp",
+        "rtsps",
+        "rtmp",
+        # databases outside the service list
+        "mariadb",
+        "oracle",
+        "sqlserver",
+        "cockroachdb",
+        "clickhouse",
+        "cassandra",
+        "couchbase",
+        "neo4j",
+        "bolt",
+        "snowflake",
+        "redshift",
+        "db2",
+        "influxdb",
+        "memcached",
+    }
+)
+
+# A password that is a template for one: printf verbs, "{}" / "{0}", a
+# lower-case "$var", "$(VAR)", "%VAR%".
+_TEMPLATE_PASSWORD = re.compile(r"%[sdvq]|%\d+\$s|\{\w*\}|\$\w+|\$\(.+\)|%\w+%")
+
+# A password that is a word for one: "token", "apikey", "github_token",
+# "secret_access_key", "your-password-here". Lower case only: an upper-case
+# one is a structural placeholder already, and mixed case is a password.
+_CREDENTIAL_LABEL = re.compile(
+    r"(?:[a-z]+[_\-. ])*"
+    r"(?:your|my|the|api|app|auth|access|secret|private|master)*"
+    r"(?:password|passwd|passphrase|pass|pwd|pw|secret|token|pat|apikey|key|credentials?)"
+    r"(?:[_\-. ]?(?:id|here|value))?"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -346,43 +446,178 @@ _URI_SCHEME_PATTERN = "|".join(_URI_SCHEMES)
 # ---------------------------------------------------------------------------
 
 
-def _host_is_certain(match: re.Match[str], full_text: str, parse_url: str) -> bool:
-    """Whether the host of a matched connection URL is certain.
+def _service_scheme(scheme: str) -> str | None:
+    """The database/service scheme of ``scheme``, if it has one.
 
-    Decides whether the INFRASTRUCTURE finding records a host class. The
-    finding is emitted either way; when the host is not certain its match may
-    be a piece of a password, and the finding then records ``scheme`` only.
-
-    The host is certain only if nothing could be a continuation of the
-    userinfo. Two things can be:
-
-    - text *inside* the match after the authority: a password with an
-      unencoded "/", "?" or "#" ends the authority early
-      (``credential_free_host`` refuses an "@" there);
-    - text *after* the match: the pattern stops at a quote, a backtick, "<",
-      ">" or whitespace, so a password containing one of those is cut off
-      and the truncated URL looks complete. Whatever the pattern stopped at,
-      a real userinfo still has to end in "@" — so any "@" in the rest of
-      the line makes the host uncertain.
-
-    The second rule is deliberately broader than the cases it exists for (a
-    second URL or an e-mail address later on the line also triggers it): it
-    must not depend on which character happened to end the match.
-
-    One shape gets past both: a URL literal split across lines inside its
-    password. Its first line is a complete URL on its own, so a host-shaped
-    piece of the password is reported as a host. That is why the finding
-    stores nothing positional — no source URL, no port: what it carries then
-    is a masked match and a class word, never password characters.
+    Either the name that directly precedes ``://`` (a suffix test, as it has
+    always been: ``jdbc:postgresql://``, and ``mysql://`` in
+    ``mysql+pymysql://``), or the dialect of a ``dialect+driver`` scheme
+    (``postgresql+asyncpg://``).
     """
-    line_end = len(full_text)
-    for newline in ("\n", "\r"):
-        found = full_text.find(newline, match.end())
-        if found != -1:
-            line_end = min(line_end, found)
-    if "@" in full_text[match.end() : line_end]:
+    suffix = next((name for name in _URI_SCHEMES_LONGEST_FIRST if scheme.endswith(name)), None)
+    dialect, plus, _driver = scheme.partition("+")
+    return suffix or (dialect if plus and dialect in _URI_SCHEMES else None)
+
+
+def _scheme_label(scheme: str) -> str:
+    """``scheme`` as a word from a fixed vocabulary (it is printed in reports)."""
+    for name in (scheme, scheme.rpartition("+")[2], scheme.partition("+")[0]):
+        if name in _GENERAL_SCHEMES or name in _URI_SCHEMES:
+            return name
+    return "other"
+
+
+def _names_a_credential(password: str) -> bool:
+    """Whether ``password`` is a word for a credential rather than one."""
+    return _CREDENTIAL_LABEL.fullmatch(password[:1].lower() + password[1:]) is not None
+
+
+def _is_real_password(password: str, *, service: bool, is_local: bool, templates: bool) -> bool:
+    """Whether a URL password is reported, per the model in the module docstring."""
+    if not password or _is_variable_reference(password):
         return False
-    return credential_free_host(parse_url) is not None
+    if templates and _TEMPLATE_PASSWORD.fullmatch(password):
+        return False
+    if service:
+        # On a remote host only structural placeholders are suppressed: weak
+        # passwords like "password" or "admin" ARE real credentials there.
+        return not (
+            _is_placeholder(password) if is_local else _is_structural_placeholder(password)
+        )
+    return not (_is_placeholder(password) or _names_a_credential(password))
+
+
+def _is_local(url: UrlCredentials) -> bool:
+    return bool(url.hosts) and classify_host(url.hosts[0]) == HostClass.LOCALHOST
+
+
+def _reported_reading(
+    url: UrlCredentials, *, service: bool, templates: bool
+) -> tuple[int, int] | None:
+    """``(index of the "@", end of the URL)`` of the reading that is reported.
+
+    The chosen "@" may lie in the path, with the real password ending at an
+    earlier one: the first reading that holds a real password is the finding,
+    the chosen one first. ``None`` when no reading does.
+    """
+    is_local = _is_local(url)
+    readings = ((url.password, url.userinfo_end, url.end), *url.readings)
+    return next(
+        (
+            (at, end)
+            for password, at, end in readings
+            if _is_real_password(password, service=service, is_local=is_local, templates=templates)
+        ),
+        None,
+    )
+
+
+def _password_span(
+    url: UrlCredentials, *, service: bool, templates: bool
+) -> tuple[int, int] | None:
+    """What ``url_password_spans`` returns for one URL."""
+    if not url.password:
+        return None
+    reported = _reported_reading(url, service=service, templates=templates)
+    first = url.readings[0][1] if url.readings else url.userinfo_end
+    return url.password_start, reported[0] if reported else first
+
+
+def url_password_spans(text: str) -> list[tuple[int, int]]:
+    """Where an "@" in ``text`` belongs to a URL's credentials, for the e-mail detector.
+
+    One sorted ``(first character of the password, index of an "@")`` per URL
+    or Oracle connect string with a password. The "@" is the one that ends the
+    password this plugin reports for it. When it reports none (a placeholder,
+    a variable), it is the first "@" that can end the userinfo: what follows
+    that one in the URL is a path, and an address there is an address.
+    """
+    spans = []
+    sep = text.find("://")
+    while sep != -1:
+        url = parse_url(text, sep)
+        if url is not None:
+            service = _service_scheme(url.scheme) is not None
+            spans.append(_password_span(url, service=service, templates=not service))
+        sep = text.find("://", sep + 3)
+    for prefix in ORACLE_PREFIX.finditer(text):
+        url = parse_oracle(text, prefix)
+        if url is not None:
+            spans.append(_password_span(url, service=True, templates=True))
+    return sorted(span for span in spans if span is not None)
+
+
+def _connection_findings(
+    url: UrlCredentials,
+    full_text: str,
+    start: int,
+    *,
+    scheme: str,
+    service: bool,
+    templates: bool,
+) -> list[dict[str, Any]]:
+    """SECRET + INFRASTRUCTURE finding kwargs for one parsed URL.
+
+    The SECRET finding carries no host and nothing derived from one: the
+    host is reported by the INFRASTRUCTURE finding, where it is the match and
+    therefore masked. That finding's metadata is the scheme and, for a
+    certain host, its class — no source URL and no port, so nothing in it is
+    text from the scanned line.
+
+    A database/service URL reports its host with or without a password. Any
+    other URL reports it only next to a password: a host finding for every
+    ``https://`` link would be noise.
+    """
+    findings: list[dict[str, Any]] = []
+    classes = [(host, classify_host(host)) for host in url.hosts]
+    is_local = _is_local(url)
+
+    reported = _reported_reading(url, service=service, templates=templates)
+    if reported is not None:
+        confidence = 0.75 if is_local else (0.90 if service else 0.85)
+        findings.append(
+            {
+                "rule_id": "connection-string",
+                "category": Category.SECRET,
+                "severity": Severity.CRITICAL,
+                "confidence": confidence,
+                # The URL as the reported reading delimits it.
+                "match": full_text[start : reported[1]],
+                "description": (
+                    "Database/service connection string with embedded password"
+                    if service
+                    else "URL with embedded password"
+                ),
+                # No host, no host class: see the docstring.
+                "metadata": {"scheme": scheme},
+            }
+        )
+
+    if not service and reported is None:
+        return findings
+
+    certain = host_is_certain(full_text, url)
+    for host, host_class in classes:
+        if host_class not in (HostClass.PRIVATE, HostClass.INTERNAL, HostClass.PUBLIC):
+            continue
+        host_metadata = {"host_class": str(host_class)} if certain else {}
+        findings.append(
+            {
+                "rule_id": "connection-string-host",
+                "category": Category.INFRASTRUCTURE,
+                "severity": Severity.LOW,
+                "confidence": 0.70 if host_class == HostClass.PUBLIC else 0.90,
+                "match": host,
+                "description": (
+                    f"Host in connection string ({host_class})"
+                    if service
+                    else f"Host in URL with embedded password ({host_class})"
+                ),
+                "metadata": {"scheme": scheme, **host_metadata},
+            }
+        )
+
+    return findings
 
 
 def _emit_connection_string(
@@ -390,90 +625,43 @@ def _emit_connection_string(
     full_text: str,
     file_path: str,
 ) -> list[dict[str, Any]]:
-    """Parse a connection string URI and emit SECRET + INFRASTRUCTURE findings.
+    """Emit the findings for the URL whose ``://`` is ``match``.
 
     Returns a list of Finding-kwargs dicts.  Each dict will be merged
     with ``file_path``, ``line_number``, and ``plugin`` by the caller.
-
-    The SECRET finding carries no host and nothing derived from one: the
-    host is reported by the INFRASTRUCTURE finding, where it is the match and
-    therefore masked. That finding's metadata is the scheme and, for a
-    certain host, its class — no source URL and no port, so nothing in it is
-    text from the scanned line.
     """
-    url = match.group(0)
-    findings: list[dict[str, Any]] = []
-
-    # Strip optional jdbc: prefix before parsing — urlparse does not
-    # understand jdbc:postgresql:// and would treat "jdbc" as the scheme.
-    parse_url = url
-    if parse_url.lower().startswith("jdbc:"):
-        parse_url = parse_url[5:]
-
-    try:
-        parsed = urllib.parse.urlparse(parse_url)
-    except Exception:
+    url = parse_url(full_text, match.start())
+    if url is None:
         return []
+    service = _service_scheme(url.scheme)
+    start = url.start
+    if service is not None and url.scheme.endswith(service):
+        start = match.start() - len(service)
+        if full_text[max(0, start - 5) : start].lower() == "jdbc:":
+            start -= 5
+    return _connection_findings(
+        url,
+        full_text,
+        start,
+        scheme=service or _scheme_label(url.scheme),
+        service=service is not None,
+        templates=service is None,
+    )
 
-    password = parsed.password or ""
-    # urlparse decodes percent-encoded passwords automatically
-    hostname = parsed.hostname or ""
 
-    host_class = classify_host(hostname) if hostname else HostClass.UNKNOWN
-    is_local = host_class == HostClass.LOCALHOST
-
-    # --- SECRET finding for password ---
-    if password:
-        # Suppress variable references entirely (${VAR}, {{ tmpl }}, etc.)
-        if _is_variable_reference(password):
-            pass  # No SECRET finding, but may still emit INFRASTRUCTURE
-        elif is_local and _is_placeholder(password):
-            # On localhost, use the full placeholder check — words like
-            # "changeme", "password", "admin" are almost always dev defaults.
-            pass
-        elif not is_local and _is_structural_placeholder(password):
-            # On remote hosts, only suppress structural placeholders (<key>,
-            # XXXX, ${VAR}). Common weak passwords like "password", "admin",
-            # "root" ARE real credentials on remote hosts and must be flagged.
-            pass
-        else:
-            confidence = 0.75 if is_local else 0.90
-
-            findings.append(
-                {
-                    "rule_id": "connection-string",
-                    "category": Category.SECRET,
-                    "severity": Severity.CRITICAL,
-                    "confidence": confidence,
-                    "match": url,
-                    "description": "Database/service connection string with embedded password",
-                    # No host, no host class: see the docstring.
-                    "metadata": {"scheme": parsed.scheme},
-                }
-            )
-
-    # --- INFRASTRUCTURE finding for host (if private, internal, or public) ---
-    if hostname and host_class in (HostClass.PRIVATE, HostClass.INTERNAL, HostClass.PUBLIC):
-        host_confidence = 0.70 if host_class == HostClass.PUBLIC else 0.90
-        # The host is this finding's match. Metadata adds the scheme and — only
-        # for a certain host — its class; nothing positional (see
-        # _host_is_certain for why not even a port).
-        host_metadata: dict[str, Any] = {}
-        if _host_is_certain(match, full_text, parse_url):
-            host_metadata = {"host_class": str(host_class)}
-        findings.append(
-            {
-                "rule_id": "connection-string-host",
-                "category": Category.INFRASTRUCTURE,
-                "severity": Severity.LOW,
-                "confidence": host_confidence,
-                "match": hostname,
-                "description": f"Host in connection string ({host_class})",
-                "metadata": {"scheme": parsed.scheme, **host_metadata},
-            }
-        )
-
-    return findings
+def _emit_oracle_connection_string(
+    match: re.Match[str],
+    full_text: str,
+    file_path: str,
+) -> list[dict[str, Any]]:
+    """Emit the findings for an Oracle JDBC connect string with credentials."""
+    url = parse_oracle(full_text, match)
+    if url is None:
+        return []
+    # "%s/%s@%s" and "user/$pw@host" are templates, not credentials.
+    return _connection_findings(
+        url, full_text, url.start, scheme="oracle", service=True, templates=True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -953,11 +1141,10 @@ def _emit_jwt(
 # Regex patterns
 # ---------------------------------------------------------------------------
 
-# Connection string (URI): matches all supported schemes with authority
-_PAT_CONNECTION_STRING = re.compile(
-    rf"(?:jdbc:)?(?:{_URI_SCHEME_PATTERN})://[^\s\"'`<>]+",
-    re.IGNORECASE,
-)
+# Connection string (URI): every "://" is a candidate; the emitter looks back
+# for the scheme. A pattern that starts with the scheme would rescan each run
+# of letters from every position.
+_PAT_CONNECTION_STRING = re.compile(r"://")
 
 # ODBC/ADO.NET: key-value pairs with at least Server/Data Source AND Password/Pwd.
 # Matches a sequence of Key=Value; pairs.  We require at minimum a server
@@ -1110,6 +1297,15 @@ def _build_detectors() -> list[_Detector]:
             base_confidence=0.90,
         ),
         _Detector(
+            rule_id="connection-string",
+            severity=Severity.CRITICAL,
+            category=Category.SECRET,
+            pattern=ORACLE_PREFIX,
+            description="Oracle JDBC connection string with embedded credentials",
+            emit=_emit_oracle_connection_string,
+            base_confidence=0.90,
+        ),
+        _Detector(
             rule_id="odbc-connection-string",
             severity=Severity.CRITICAL,
             category=Category.SECRET,
@@ -1185,10 +1381,11 @@ def _build_detectors() -> list[_Detector]:
 class SecretsRegexPlugin:
     """Internal secret detection plugin using regex, entropy, and structural validation.
 
-    Detects connection strings (URI and ODBC), hardcoded secrets
-    (keyword + entropy), private keys (PEM), JWTs, AWS access keys, and
-    GitHub PATs.  Emits dual findings for connection strings: SECRET for
-    embedded passwords and INFRASTRUCTURE for private/internal hosts.
+    Detects connection strings (URI, Oracle JDBC and ODBC), passwords in
+    URLs of any other scheme, hardcoded secrets (keyword + entropy), private
+    keys (PEM), JWTs, AWS access keys, and GitHub PATs.  Emits dual findings
+    for connection strings: SECRET for embedded passwords and INFRASTRUCTURE
+    for private/internal hosts.
 
     Configuration (all optional)::
 
@@ -1200,13 +1397,7 @@ class SecretsRegexPlugin:
     """
 
     name = "secrets_regex"
-    # 0.1.9: the SECRET findings for connection strings carry no host
-    # (``hostname``, ``host_class``); the INFRASTRUCTURE findings no longer
-    # store a source (``source_url``, ``source_connection_string`` held the
-    # matched URL / connection string), and JWT ``alg`` / ``typ`` are a
-    # vocabulary. Bumped so cached findings with the old metadata are not
-    # replayed. Detection is unchanged.
-    version = "0.1.10"
+    version = "0.2.0"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     # Values printed in reports (see zeppelin.redaction). Connection strings:
     # the scheme on both findings, and the host class on the INFRASTRUCTURE

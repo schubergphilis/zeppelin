@@ -34,7 +34,7 @@ This gets you running in seconds. Zeppelin will write a warning line to stderr t
 Warning: 2 plugins did not run: presidio_pii (disabled by --disable-plugin), gitleaks (disabled by --disable-plugin)
 ```
 
-This warning appears for every output format and cannot be suppressed — reduced coverage should always be visible in scan logs. This is **not** the full Zeppelin suite — you lose unstructured person-name detection and provider-specific secret detection. The built-in `secrets_regex` plugin still runs and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs. Use the reduced-coverage mode only to try Zeppelin quickly; do not rely on a GREEN result from this command as a clean bill of health.
+This warning appears for every output format and cannot be suppressed — reduced coverage should always be visible in scan logs. This is **not** the full Zeppelin suite — you lose unstructured person-name detection and provider-specific secret detection. The built-in `secrets_regex` plugin still runs and covers connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs. Use the reduced-coverage mode only to try Zeppelin quickly; do not rely on a GREEN result from this command as a clean bill of health.
 
 **Full coverage — install the spaCy model and gitleaks, then scan normally:**
 
@@ -106,12 +106,12 @@ Zeppelin frames the scan on the project root (the nearest ancestor holding `.zep
   Findings: 3 active, 0 allowed, 1 suppressed
 
   Category    Rule        File                  Confidence  Match
-  PII         bsn         data/seed.csv:12      95%         1234**** (len=8)
-  PII         email       tests/fixtures.py:5   95%         test**** (len=8)
-  SECRET      github-pat  .env:1                95%         ghp_**** (len=8)
+  PII         bsn         data/seed.csv:12      95%         12******* (len=9)
+  PII         email       tests/fixtures.py:5   95%         test************ (len=16)
+  SECRET      github-pat  .env:1                95%         **************************************** (len=40)
 ```
 
-Every Match value ends with `(len=N)` — the exact length of the underlying match, alongside the redacted text. It appears in terminal, plain (`--non-interactive`), and JSON (`match_length`) output, so a redacted CI log line is still fingerprintable without revealing the value itself.
+A secret is shown as asterisks only; any other match shows at most its first four characters, and fewer when it is short. Every Match value ends with `(len=N)` — the exact length of the underlying match, alongside the redacted text. It appears in terminal, plain (`--non-interactive`), and JSON (`match_length`) output, so a redacted CI log line is still fingerprintable without revealing the value itself.
 
 | TLP Level | Exit code | Meaning |
 |-----------|-----------|---------|
@@ -256,7 +256,7 @@ high = 0.85
 
 ## Install Gitleaks for secret detection
 
-The built-in `secrets_regex` plugin detects connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs with no external dependencies.
+The built-in `secrets_regex` plugin detects connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs with no external dependencies.
 
 [Gitleaks](https://github.com/gitleaks/gitleaks) is a **default-enabled plugin** that adds provider-specific token rules on top of the built-in secret detection. It is a required dependency for a full scan — install it or disable it explicitly.
 

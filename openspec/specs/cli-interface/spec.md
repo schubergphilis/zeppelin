@@ -2002,7 +2002,7 @@ No output of the `scan` command SHALL carry a finding's own raw match, or plugin
 - `--format sarif` SHALL emit the description projection in `results[].message.text` and `tool.driver.rules[].shortDescription.text`.
 - The terminal table and the plain text output print neither `description` nor `metadata`; they SHALL continue to print only the redacted match.
 - `--format result-json` and `--summary-json-out` carry no finding-level detail (see `output-formats`).
-- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
+- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged as asterisks only, one per character: a log line is written before the pipeline knows whether the candidate is a piece of a credential. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
 
 #### Rule: a credential finding carries no host
 
@@ -2028,7 +2028,7 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - GIVEN a file containing "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"
 - WHEN the user runs `zeppelin scan --format json`
 - THEN the `connection-string` finding's metadata contains no `hostname`, `host`, `host_class`, `registry` or source key, and "db-01.corp.exampleco.internal" does not occur in anything printed for that finding
-- AND the `connection-string-host` finding, whose match is that host, shows it only as "db-0*************************" in `match_redacted`, and its metadata is the scheme and the host class
+- AND the `connection-string-host` finding, whose match is that host, shows it only as twenty-nine asterisks in `match_redacted` (it is on the line of the credential, see `pipeline-classification` / `secret-line-masking`), and its metadata is the scheme and the host class
 
 #### Scenario: characters of a password split across lines are not printed as a port
 
@@ -2041,7 +2041,14 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 - GIVEN any scan
 - WHEN the user runs `zeppelin scan --format json`
-- THEN every finding's `match_redacted` is the first four characters of its raw match followed by asterisks (all asterisks for a match of four characters or fewer) and its `match_length` is the length of the raw match
+- THEN every finding's `match_redacted` is its raw match masked as `shared-data-models` / `redacted-match-display` prescribes (asterisks only for a credential, a card number and anything reported where one is; otherwise a prefix of at most four characters and at most a quarter of the match) and its `match_length` is the length of the raw match
+
+#### Scenario: no format prints a prefix of a credential
+
+- GIVEN a `.pgpass` file whose password is "Xk9q7", and a file holding "postgres://svc:Hj4wT@db-01.corp.exampleco.internal:5432/app"
+- WHEN the user runs `zeppelin scan` with each output format, with and without `--verbose`
+- THEN the password finding is shown as "*****" with length 5, never as "Xk9q*"
+- AND neither "Xk9", "Hj4" nor "db-0" occurs in stdout, in stderr or in the summary file
 
 #### Scenario: no format prints the credential
 
@@ -2078,10 +2085,17 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 #### Scenario: verbose logging does not print matched text
 
-- GIVEN a file in which a person name is detected and reported as "Klau*********"
+- GIVEN a file in which a person name is detected and reported as "Kla**********"
 - WHEN the user runs `zeppelin scan --verbose`
-- THEN the DEBUG lines on stderr name the candidate as "Klau*********"
+- THEN the DEBUG lines on stderr name the candidate as thirteen asterisks
 - AND the full name does not occur anywhere on stderr
+
+#### Scenario: verbose logging of a name-shaped piece of a password
+
+- GIVEN a file containing `admin_password = "Klaus Mueller Zq8R7x"`
+- WHEN the user runs `zeppelin scan --verbose`
+- THEN the DEBUG line for the person-name candidate names it as thirteen asterisks
+- AND neither "Kla" nor "Zq8" occurs anywhere on stderr
 
 #### Scenario: cache written by an older plugin version is not replayed
 

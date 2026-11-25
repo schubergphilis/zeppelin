@@ -45,7 +45,7 @@ from zeppelin.redaction import public_description, public_metadata
 
 logger = logging.getLogger(__name__)
 
-_CACHE_VERSION = 3
+_CACHE_VERSION = 4
 CACHE_FILENAME = ".zeppelin-cache.json"
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)

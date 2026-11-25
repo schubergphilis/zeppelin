@@ -132,8 +132,8 @@ E-commerce order export with mixed PII and business data, 9 orders.
 ### config/.env
 Full-featured `.env` with credentials and sensitive config.
 
-**Expected findings (13):** 1 `connection-string`, 1 `connection-string-host`, 2 `email`, 1 `generic-api-key`, 1 `github-pat`, 3 `hardcoded-secret`, 2 `internal-hostname`, 1 `phone`, 1 `private-ip`.
-- `DATABASE_URL` (line 2) gives four findings: `connection-string` (SECRET), `connection-string-host` (INFRASTRUCTURE), `hardcoded-secret`, and an `email` finding on `xK9mP2nL5qR8vW@db-prod.internal`, the password and host of the URL read as an address. See [Open questions](#open-questions).
+**Expected findings (12):** 1 `connection-string`, 1 `connection-string-host`, 1 `email`, 1 `generic-api-key`, 1 `github-pat`, 3 `hardcoded-secret`, 2 `internal-hostname`, 1 `phone`, 1 `private-ip`.
+- `DATABASE_URL` (line 2) gives three findings: `connection-string` (SECRET), `connection-string-host` (INFRASTRUCTURE) and `hardcoded-secret`. The password and host of the URL are not read as an e-mail address.
 - `DB_HOST` private IP (line 3), `DB_PASSWORD` (line 5, `generic-api-key` and `hardcoded-secret`), GitHub PAT (line 11, `github-pat` and `hardcoded-secret`), admin email and phone (lines 31, 32), two internal hostnames (lines 35, 36).
 - Not reported: the Stripe, SendGrid and OpenAI keys (lines 10, 12, 13), the AWS key pair (lines 16, 17), and `AWS_ACCOUNT_ID=123456789012` (line 19; the same account ID is reported in other files, see [Open questions](#open-questions)).
 - Not reported, as intended: `APP_NAME=CustomerPortal`, `LOG_LEVEL`, `DEBUG`, `PORT`, `NODE_ENV`, `TZ`, `MAX_RETRIES`, and the non-secret database fields.
@@ -199,9 +199,9 @@ PyPI configuration (INI format).
 ### config/.netrc
 Netrc credentials file with two machines.
 
-**Expected findings (3):** 1 `email`, 1 `github-pat`, 1 `internal-hostname`.
-- First machine: the `login` address (line 2) as `email`, the GitHub PAT in the `password` field (line 3) as `github-pat`.
-- Second machine: `nexus.internal.corp` (line 5) as `internal-hostname`. Its plain password on line 7 is not reported. See [Open questions](#open-questions).
+**Expected findings (5):** 1 `email`, 1 `github-pat`, 2 `netrc-host`, 1 `netrc-password`.
+- First machine: `github.com` (line 1) as `netrc-host`, the `login` address (line 2) as `email`, the GitHub PAT in the `password` field (line 3) as `github-pat`.
+- Second machine: `nexus.internal.corp` (line 5) as `netrc-host`, its plain password (line 7) as `netrc-password`. Both come from the `credential_files` plugin, which reads the file as a token stream.
 
 ### config/.htpasswd
 Apache htpasswd file.
@@ -312,9 +312,9 @@ Nested JSON application config.
 ### structured/k8s_secrets.yaml
 Kubernetes Secret followed by a Docker Compose document.
 
-**Expected findings (9):** 1 `connection-string`, 1 `connection-string-host`, 2 `email`, 1 `generic-api-key`, 2 `hardcoded-secret` (1 review), 1 `key-inferred-name` (1 suppressed), 1 `private-ip`.
-- `database-url` (line 9): `connection-string` (SECRET), `connection-string-host` (INFRASTRUCTURE), and the same `email` finding on password-and-host as in `config/.env`.
-- `smtp-password` (line 11) as `hardcoded-secret` at 0.77 (review). `metadata.name: app-secrets` is `key-inferred-name` at 0.35: suppressed.
+**Expected findings (8):** 1 `connection-string`, 1 `connection-string-host`, 1 `email`, 1 `generic-api-key`, 2 `hardcoded-secret` (1 review), 1 `key-inferred-name` (1 suppressed), 1 `private-ip`.
+- `database-url` (line 9): `connection-string` (SECRET) and `connection-string-host` (INFRASTRUCTURE).
+- `smtp-password` (line 11) as `hardcoded-secret` at 0.73 (review). `metadata.name: app-secrets` is `key-inferred-name` at 0.35: suppressed.
 - Docker Compose `environment` block: private IP, database password, admin address.
 - Not reported: `api-key` (the Stripe placeholder, line 10) and the AWS key pair (lines 22, 23).
 
@@ -439,10 +439,8 @@ Behaviour that a corpus file was written to show, or that a reader would expect,
 | Stripe, SendGrid and OpenAI keys, in twelve files | The files list them among their hardcoded credentials. | Never reported by a provider rule: the values are placeholder-patterned. A random-looking `sk_live_` value in the same position is reported as `stripe-access-token`. The SendGrid key is caught twice, generically, as the bearer token of a `curl` command. The corpus has no true positive for these three providers. |
 | AWS access keys, on eight lines | The files list AWS key pairs among their credentials. | Never reported, correctly: every key is an AWS documentation example on the suppression list. The corpus has no true positive for an AWS access key ID. |
 | `config/.env` line 19 | `AWS_ACCOUNT_ID=123456789012` is the same account ID as elsewhere. | Not reported here, while `account_id = 123456789012` in `config/settings.ini` and the same value in `code/app.ts` are reported as `aws-account-id` at 0.85. |
-| `config/.netrc` line 7 | A plain-text `password` field in a credentials file. | Not reported. The password of the first machine is only found because it has the shape of a GitHub PAT. |
 | `code/django_settings.py` line 55 | The `DATABASES` password. | The literal fallback in `os.environ.get('DB_PASSWORD', 'fallback_pass_xyz')` is not reported. |
 | `structured/team_directory.yaml` lines 99, 103 | An ambiguous bare `name:` key starts at 0.35 and reaches 0.45 (LOW) with two PII siblings. | `person-name` at 0.85, confirmed: `presidio_pii` reports the value itself, and that finding replaces the key-inferred one. |
-| `config/.env` line 2; `structured/k8s_secrets.yaml` line 9 | A connection string is a secret and a host. | In addition, `password@host` is reported as an `email` at 0.95. |
 | `csv/orders_export.csv` line 4 | Postcode and city are part of an address. | `JA Utrecht` (from `3512 JA Utrecht`) is reported as a `person-name` at 0.95. |
 | `config/application.properties` line 2; `ci/github_actions_deploy.yml` line 2 | An author named in a comment. | `Jan de Vries` is not reported on these two lines, and is reported as `person-name` on comparable lines of other files. |
 

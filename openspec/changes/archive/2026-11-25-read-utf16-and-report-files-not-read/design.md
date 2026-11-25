@@ -91,7 +91,7 @@ Alternative not chosen: the scanner classifying every file itself, independent o
 
 **Cache.** A cache hit skips the plugin, so the reason has to be in the entry: `CacheEntry.not_read` (`None`, `"binary"`, `"too_large"`), stored and validated like the other fields. It is as valid as the cached findings: the same file hash means the same content and size, the same config hash the same `max_file_size`, the same plugin version the same rule. `unreadable` is never stored (the scanner skips the store), because it is a state of the moment; in practice an unreadable file has no hash and is never cached at all.
 
-`_ENTRY_KEYS` is an exact set, so the new key needs a new file format version: 2 → 3. A version 2 file is discarded whole on load, which is the existing mechanism. This also guarantees that no result from before this change is replayed. The plugin versions are bumped as well (decision 6): the project rule ties a plugin's version to its results, and `result-json` publishes `plugin_versions`.
+`_ENTRY_KEYS` is an exact set, so the new key needs a new file format version. It is 4: the change that masks short matches, which this one is merged with, took 3 for entries without `not_read`. A file of an older version is discarded whole on load, which is the existing mechanism. This also guarantees that no result from before this change is replayed. The plugin versions are bumped as well (decision 6): the project rule ties a plugin's version to its results, and `result-json` publishes `plugin_versions`.
 
 A forged cache entry can hide the note, as it can hide findings; `untrusted-cache` already says so.
 
@@ -148,7 +148,7 @@ Patch bumps for the six plugins that read through `read_text`: `secrets_regex` 0
 ### 7. Tests and corpus
 
 - `tests/test_fileutil.py`: the rule, with real encodings and real binary formats built in the test (PNG via `zlib`, ZIP via `zipfile`, SQLite via `sqlite3`, `.pyc` via `py_compile`, gzip, the running Python executable as ELF or Mach-O), the boundaries (8 and 9 NULs, positions 511 and 512, the window end), every script named in the spec, a 16 MB binary read with a counting file object to prove the bound.
-- Scanner, cache, CLI, result-json, SARIF and TUI tests for the record and its outputs, including a warm cache and a version 2 cache written by hand.
+- Scanner, cache, CLI, result-json, SARIF and TUI tests for the record and its outputs, including a warm cache and a cache of the previous format written by hand.
 - The existing "binary file" tests of five plugins use three bytes `00 01 02` in front of text, which is now text: they get a real binary, and each plugin gets a test that reads the three-byte case and a UTF-16 file.
 - The in-repo corpus `tests/corpus/synthetic-sensitive-data` gets one small UTF-16 file (a Windows-style export with synthetic values), so the corpus regression test pins the end-to-end result; the expectation is regenerated and committed on its own.
 
