@@ -61,7 +61,9 @@ The issue is about the scanned repository's own file: it is the one layer that t
 
 The field is programmatic only, like `plugins_disabled_via_cli` and `repo_list_entries`: never read from TOML, empty for a configuration built in code, copied by `CommandLineOverrides.applied()`. Command-line options are applied after `load_config`, so they cannot enter it.
 
-The settings screen edits the merged configuration in memory and hands it to the session after a save without reloading. It therefore calls `repo_scan_narrowing` on the saved configuration and the inherited one before handing it over.
+The settings screen edits the merged configuration in memory and hands it to the session after a save without reloading. `save_repo_config` already loads the inherited configuration, so it also returns the record of the saved layer (`RepoConfigSave.repo_narrowing`, next to `repo_list_entries`), and the screen adopts it before handing the configuration over.
+
+The field does not take part in comparing two `ZeppelinConfig` objects: it is derived from the layers, and two configurations with the same values are the same configuration.
 
 *Alternative: compute in the scanner from the files.* Rejected: the scanner gets a configuration, not the path it was loaded from (a single-file scan and a subdirectory scan load it from a project root above), and the TUI's configuration is not on disk in that form.
 
@@ -108,7 +110,7 @@ An option without an entry is reported as `changed` whenever the repository's va
 
 Order. `plugins_disabled` is sorted by name. The detectors of a plugin keep the order of the `choices` of its schema option, whatever the order of the inherited list. `options` follows the order `plugins.enabled`, top-level keys, thresholds, context adjustment, plugin options by plugin name and schema order; the scan puts `exclude_paths` in front. Nothing is built from a set without sorting, so two runs give the same arrays.
 
-Comparison rules: numbers by `<` and `>`; a limit set where the inherited value is `None` counts as `lowered`; lists as sets of their entries, compared exactly (a differently spelled entry counts as added, the safe side); an `enabled_detectors` of `None` is the plugin's full choice list. The legacy `gitleaks` key `confidence` has the direction of `min_confidence` and is recorded under the key the file uses, `plugins.gitleaks.confidence`, so the path points at a line of the file; it is compared with the inherited `confidence`, else with the default of `min_confidence`.
+Comparison rules: numbers by `<` and `>`; a limit set where the inherited value is `None` counts as `lowered`; lists as sets of their entries, compared exactly (a differently spelled entry counts as added, the safe side); an `enabled_detectors` of `None` is the plugin's full choice list. The legacy `gitleaks` key `confidence` has the direction of `min_confidence` and is recorded under the key the file uses, `plugins.gitleaks.confidence`, so the path points at a line of the file. Both sides of the comparison are the floor the plugin would read: `min_confidence`, else `confidence`, else the default. So an org layer that writes the legacy key and a repository that writes the new one are compared correctly too.
 
 *Alternative: a `narrows` field on `ConfigOption`.* It would put the direction next to the option, but the direction is a statement about the scan result that the configuration module already makes for additive and trusted-only options, the three tables would then live in two places, and it changes the plugin interface for a classification only the core reads.
 
@@ -123,15 +125,15 @@ The scanner splits the exclude patterns in effect into the repository's own (`co
 
 "The rest does not exclude this file" is asked once per excluded file, so it has to be cheap. A pattern can only match a path whose last segment matches the pattern's last segment that is not `**`: a trailing `**` that swallowed the file name would have matched the directory above, which the walk has already pruned. One regular expression built from those last segments rejects almost every file name; only a name that passes it gets the full pattern match. The start directory of an explicit-target walk and its parents are tested against the rest once, because the walk did not pass them. A test compares the count with the plain definition (full match against every pattern of the rest) on generated trees.
 
-`files_excluded` is the size of that set, after removing the files the user named as targets. A set and not a counter because an explicit-target scan can walk overlapping directories. In a `changed_files` scan the same test is applied to the changed paths that the patterns drop.
+`files_excluded` is the size of that set, after removing the files the user named as targets. A set and not a counter because an explicit-target scan can walk overlapping directories. In a `changed_files` scan there is no walk, so the name test does not apply: each changed path that the patterns drop is matched against every pattern of the rest in full. They are few.
 
-Cost. Nothing changes for a repository without own patterns: a scan of this repository and of the private sample corpus walks exactly as before. For an own-excluded subtree the price is one directory enumeration and one name test per file, no `stat`, no open and no read; a plain enumeration of 33,000 files takes 40 ms on the development machine. Matching every counted file against every pattern of the rest instead costs about 40 µs per file with the current matcher (4 s for 100,000 files), which is why the name test exists. Task 3.4 measures the implemented walk on a generated tree of 100,000 excluded files and on the two real trees and records the numbers here:
+Cost. Nothing changes for a repository without own patterns, such as the private sample corpus. This repository has one (`tests/corpus/**`, 40 files), so its own scans now carry the line. For an own-excluded subtree the price is one directory enumeration and one name test per file, no `stat`, no open and no read; a plain enumeration of 33,000 files takes 40 ms on the development machine. Matching every counted file against every pattern of the rest instead costs about 40 µs per file with the current matcher (4 s for 100,000 files), which is why the name test exists. Measured with the implemented walk (best of five runs of `Scanner._discover_files` on the development machine):
 
 | Tree | Walk today | Walk with the count |
 |---|---|---|
-| this repository, no own patterns | to be measured | to be measured |
-| private sample corpus, no own patterns | to be measured | to be measured |
-| 100,000 files under an own-excluded directory | to be measured | to be measured |
+| this repository: 491 files scanned, 40 under its own `tests/corpus/**` | 21.2 ms | 22.4 ms |
+| private sample corpus: 37 files, no own patterns | 0.9 ms | 0.9 ms |
+| generated tree: 201 files scanned, 100,000 under an own-excluded directory | 3.3 ms | 80.2 ms |
 
 *Alternative: count pruned directories instead of files.* No walk at all, but "1 directory excluded" does not tell one file from a hundred thousand, and the reader of a dashboard needs the size next to the number of scanned files.
 

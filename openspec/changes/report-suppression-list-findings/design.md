@@ -45,7 +45,7 @@ A value other than `True` under the key, and the key on a finding of another plu
 
 ### 2. Where a marked finding leaves the pipeline
 
-Directly after plugin execution (and after `discard_reserved`), before exact-ID deduplication, the scanner takes the marked findings out. They get trust level SUPPRESSED and are appended to `ScanResult.suppressed` after confidence filtering.
+Directly after plugin execution (after `discard_reserved` and after `mark_secret_lines`, so a marked credential still masks the other findings on its line), before exact-ID deduplication, the scanner takes the marked findings out. They get trust level SUPPRESSED and are appended to `ScanResult.suppressed` after confidence filtering.
 
 - Not in exact-ID deduplication. `gitleaks` and `secrets_regex` share the rule ids `jwt`, `github-pat` and `private-key`, so their findings for one token have the same id, and that pass keeps the one with the higher confidence. A marked gitleaks finding (0.85 for a JWT) would replace the unmarked `secrets_regex` finding (0.80), and a secret that is active today would end up in the suppressed list only. Taken out first, the marked finding cannot do that.
 - Ids stay unique: marked findings are reduced to one per id among themselves, and a marked finding whose id an unmarked finding also has is dropped. The unmarked finding reports that value, so nothing is hidden and nothing is counted twice.
