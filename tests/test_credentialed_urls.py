@@ -772,3 +772,142 @@ class TestRealisticFiles:
         assert [f.match for f in _secrets(findings)] == [
             f"https://deploy:{_TOKEN}@{_REGISTRY}/v2/"
         ]
+
+
+# ---------------------------------------------------------------------------
+# Oracle JDBC
+# ---------------------------------------------------------------------------
+
+_ORA = "ora-01.corp.exampleco.internal"
+_ORA_PW = "Zr7OraSynthHeadOraSynthTail7x"
+_ORA_TARGETS = {
+    "service": f"{_ORA}:1521/ORCL",
+    "sid": f"{_ORA}:1521:ORCL",
+    "slashes": f"//{_ORA}:1521/ORCL",
+    "slashes-no-port": f"//{_ORA}/ORCL",
+    "descriptor": f"(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST={_ORA})(PORT=1521))"
+    "(CONNECT_DATA=(SERVICE_NAME=ORCL)))",
+    "descriptor-spaced": f"(DESCRIPTION = (ADDRESS = (PROTOCOL = TCP)(HOST = {_ORA})(PORT = 1521))"
+    " (CONNECT_DATA = (SERVICE_NAME = ORCL)))",
+}
+
+
+class TestOracleJdbc:
+    """``jdbc:oracle:thin:user/password@target``.
+
+    SPEC: plugins-secrets-regex/oracle-jdbc-detection
+    """
+
+    def test_reported_line(self):
+        """Was scanned AMBER, with no secret."""
+        url = (
+            "jdbc:oracle:thin:svc_app/Zr7OraHeadSynthOraTailSynth7x@ora-01.exampleco.nl:1521/ORCL"
+        )
+        findings = _scan(f"spring.datasource.url={url}\n", filename="application.properties")
+        (secret,) = _secrets(findings)
+        assert (secret.rule_id, secret.match, secret.confidence) == (
+            "connection-string",
+            url,
+            0.90,
+        )
+        assert secret.metadata == {"scheme": "oracle"}
+        assert _hosts(findings) == ["ora-01.exampleco.nl"]
+
+    @pytest.mark.parametrize("target", _ORA_TARGETS.values(), ids=_ORA_TARGETS)
+    @pytest.mark.parametrize(
+        "prefix", ["jdbc:oracle:thin:", "JDBC:ORACLE:THIN:", "jdbc:oracle:oci:"]
+    )
+    def test_forms(self, prefix, target):
+        url = f"{prefix}svc_app/{_ORA_PW}@{target}"
+        findings = _scan(f"spring.datasource.url={url}\n", filename="application.properties")
+        (secret,) = _secrets(findings)
+        assert (secret.rule_id, secret.match, secret.confidence) == (
+            "connection-string",
+            url,
+            0.90,
+        )
+        assert secret.metadata == {"scheme": "oracle"}
+        (host,) = [f for f in findings if f.rule_id == "connection-string-host"]
+        assert host.match == _ORA
+        assert host.metadata == {"scheme": "oracle", "host_class": "internal"}
+
+    def test_descriptor_with_several_addresses(self):
+        url = (
+            f"jdbc:oracle:thin:svc_app/{_ORA_PW}@(DESCRIPTION=(ADDRESS_LIST="
+            f"(ADDRESS=(PROTOCOL=TCP)(HOST={_ORA})(PORT=1521))"
+            "(ADDRESS=(PROTOCOL=TCP)(HOST=ora-02.corp.exampleco.internal)(PORT=1521)))"
+            "(CONNECT_DATA=(SERVICE_NAME=ORCL)))"
+        )
+        findings = _scan(f'<property name="url" value="{url}"/>\n', filename="context.xml")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [_ORA, "ora-02.corp.exampleco.internal"]
+
+    @pytest.mark.parametrize("password", ["Zr7Ora@Tail7x", "Zr7Ora/Tail7x", "Zr7Ora:Ta#il7x"])
+    def test_delimiters_in_the_password(self, password):
+        url = f"jdbc:oracle:thin:svc_app/{password}@//{_ORA}:1521/ORCL"
+        findings = _scan(f"url={url}\n")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [_ORA]
+
+    def test_tns_alias_has_no_host(self):
+        findings = _scan(f"url=jdbc:oracle:oci:svc_app/{_ORA_PW}@ORCLPROD\n")
+        assert len(_secrets(findings)) == 1
+        assert _hosts(findings) == []
+
+    def test_localhost(self):
+        findings = _scan(f"url=jdbc:oracle:thin:svc_app/{_ORA_PW}@localhost:1521/XEPDB1\n")
+        assert [f.confidence for f in _secrets(findings)] == [0.75]
+
+    @pytest.mark.parametrize(
+        "credentials",
+        [
+            "svc_app/${ORA_PASSWORD}",
+            "${ORA_USER}/${ORA_PASSWORD}",
+            "svc_app/$pw",
+            "%s/%s",
+            "svc_app/",
+        ],
+    )
+    def test_placeholder_password_reports_the_host_only(self, credentials):
+        findings = _scan(f"url=jdbc:oracle:thin:{credentials}@{_ORA}:1521/ORCL\n")
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [_ORA]
+
+    def test_default_password_on_localhost_is_a_placeholder(self):
+        assert _secrets(_scan("url=jdbc:oracle:thin:system/changeme@localhost:1521/XE\n")) == []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"jdbc:oracle:thin:@{_ORA}:1521:ORCL",
+            f"jdbc:oracle:thin:@//{_ORA}:1521/ORCL",
+            f"jdbc:oracle:thin:@//{_ORA}:1521/ORCL?owner=a/b@exampleco.nl",
+            f"jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST={_ORA})(PORT=1521)))",
+            "jdbc:oracle:thin:svc_app",
+            'jdbc:oracle:thin:svc_app/Zr7OraSynth7x@" + host',
+        ],
+    )
+    def test_no_credentials_no_findings(self, url):
+        assert _scan(f"url={url}\n") == []
+
+    def test_known_gap_quoted_password_with_a_quote_character(self):
+        assert _scan(f'url=jdbc:oracle:thin:svc_app/"Zr7 Ora\'Tail7x"@{_ORA}:1521/ORCL\n') == []
+
+    def test_line_numbers(self):
+        text = f"# config\n\nurl=jdbc:oracle:thin:svc_app/{_ORA_PW}@{_ORA}:1521/ORCL\n"
+        assert sorted((f.line_number, f.rule_id) for f in _scan(text)) == [
+            (3, "connection-string"),
+            (3, "connection-string-host"),
+        ]
+
+    @redos_guard
+    @pytest.mark.parametrize(
+        "line",
+        ["jdbc:oracle:thin:u/p@" * (_N // 21), "jdbc:oracle:thin:u/p@(" + "(" * _N],
+        ids=["prefixes", "parentheses"],
+    )
+    def test_100kb_line_scans_in_well_under_a_second(self, line):
+        start = time.perf_counter()
+        with _time_limit(5.0):
+            _scan(line + "\n")
+        assert time.perf_counter() - start < 1.0

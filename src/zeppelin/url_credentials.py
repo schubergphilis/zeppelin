@@ -69,6 +69,10 @@ _MAX_SCHEME = 32
 # How far past the end of a URL token a password is followed.
 _MAX_EXTENSION = 512
 
+# How much of an Oracle connect string, and of its connect descriptor, is read.
+_MAX_ORACLE = 512
+_MAX_DESCRIPTOR = 4096
+
 # How much of the line after a host is searched for another "@".
 _MAX_LINE_TAIL = 4096
 
@@ -106,10 +110,17 @@ _DIGEST = re.compile(r"[A-Za-z0-9+._\-]+:[0-9A-Fa-f]{6,}")
 # What follows the "@" in the source of a regular expression for URLs.
 _PATTERN_SOURCE = re.compile(r"\[\^|\(|\\|\.[*+]")
 
+ORACLE_PREFIX = re.compile(r"jdbc:oracle:(?:thin|oci8?):", re.IGNORECASE)
+_ORACLE_TARGET = re.compile(
+    rf"@(?:(?P<descriptor>\()|(?://)?(?P<host>{_HOST})(?::(?P<port>\d{{1,5}}+))?"
+    rf"(?={_AFTER_HOST}|:|$))"
+)
+_ORACLE_HOST = re.compile(r"\(\s*HOST\s*=\s*([^()\s]+)\s*\)", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class UrlCredentials:
-    """One URL and the position of its credentials.
+    """One URL (or Oracle connect string) and the position of its credentials.
 
     ``start``/``end`` delimit the URL in the text; ``start`` includes a
     ``jdbc:`` prefix. ``scheme`` is the lower-cased run of scheme characters
@@ -186,6 +197,9 @@ def _candidates(
     """Every ``@`` in ``text[start:end]`` that is followed by a host."""
     found: list[tuple[re.Match[str], str, bool]] = []
     for m in pattern.finditer(text, start, end):
+        if m["host"] is None:  # an Oracle connect descriptor
+            found.append((m, "", True))
+            continue
         host = _candidate_host(m["host"])
         if host is None:
             continue
@@ -402,3 +416,64 @@ def parse_url(text: str, sep: int) -> UrlCredentials | None:
         return UrlCredentials(
             start, end, text[start:sep].lower(), at, password, password_start, (), False, end
         )
+
+
+def _descriptor_end(text: str, start: int) -> int:
+    """Index after the parenthesis that closes the one at ``start``, on its line."""
+    depth = 0
+    limit = min(len(text), start + _MAX_DESCRIPTOR)
+    for pos in range(start, limit):
+        char = text[pos]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return pos + 1
+        elif char in "\r\n":
+            return pos
+    return limit
+
+
+def parse_oracle(text: str, prefix: re.Match[str]) -> UrlCredentials | None:
+    """Parse ``jdbc:oracle:thin:user/password@target`` at an ``ORACLE_PREFIX`` match.
+
+    The target is ``host:port/service``, ``host:port:SID``, ``//host:port/service``
+    or a TNS connect descriptor ``(DESCRIPTION=...(HOST=h)...)``, whose hosts
+    are all returned. ``None`` when the string carries no ``user/password``
+    (``jdbc:oracle:thin:@host...``) or nothing follows its ``@``.
+
+    The password runs from the first ``/`` to the last ``@`` that is followed
+    by a target, chosen as for a URL. A quoted password containing a quote,
+    backtick, ``<``, ``>`` or blank ends the token and is not followed.
+    """
+    rest = prefix.end()
+    if text.startswith("@", rest):
+        return None
+    limit = min(len(text), rest + _MAX_ORACLE)
+    nxt = text.find("jdbc:", rest, limit)
+    base_end = _TOKEN.match(text, rest, limit if nxt == -1 else nxt).end()
+    candidates = _candidates(_ORACLE_TARGET, text, rest, base_end)
+    if candidates:
+        match, host, _named = _choose(candidates)
+        userinfo_end = match.start()
+    else:
+        match, host = None, ""
+        userinfo_end = text.rfind("@", rest, base_end)
+    if userinfo_end <= rest or userinfo_end + 1 == base_end:
+        return None
+    password, password_start = _split_password(text, rest, userinfo_end, "/")
+
+    end = base_end
+    hosts: tuple[str, ...] = (host,) if host else ()
+    certain = False
+    if match is not None and match["descriptor"] is not None:
+        end = _descriptor_end(text, match.end() - 1)
+        named = [h.lower() for h in _ORACLE_HOST.findall(text, match.end() - 1, end)]
+        hosts = tuple(dict.fromkeys(h for h in named if is_plain_host(h)))
+        certain = len(candidates) == 1
+    elif match is not None:
+        certain = len(candidates) == 1 and _valid_port(match["port"])
+    return UrlCredentials(
+        prefix.start(), end, "oracle", userinfo_end, password, password_start, hosts, certain, end
+    )

@@ -27,6 +27,11 @@ Connection string (URI)
   Which ``@`` ends the userinfo, and what is not read as credentials at
   all, is decided in ``zeppelin.url_credentials``.
 
+Oracle JDBC (``jdbc:oracle:thin:user/password@target``)
+  0.90 / 0.75 — as for a database/service URI.  The prefix is unique to
+         Oracle JDBC, and ``user/password@`` before a host, ``//host`` or a
+         connect descriptor is its login syntax.
+
 ODBC/ADO.NET connection string
   0.85 — Key-value parse succeeded, password present, not a placeholder.
          The ``Server=...;Password=...`` format is distinctive enough to
@@ -97,7 +102,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 from zeppelin.fileutil import line_index, line_number, read_text
@@ -105,7 +110,13 @@ from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.net_classify import HostClass, classify_host
 from zeppelin.plugins.base import ConfigOption, registry
 from zeppelin.redaction import is_plain_host
-from zeppelin.url_credentials import UrlCredentials, host_is_certain, parse_url
+from zeppelin.url_credentials import (
+    ORACLE_PREFIX,
+    UrlCredentials,
+    host_is_certain,
+    parse_oracle,
+    parse_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -566,6 +577,21 @@ def _emit_connection_string(
         scheme=service or _scheme_label(url.scheme),
         service=service is not None,
     )
+
+
+def _emit_oracle_connection_string(
+    match: re.Match[str],
+    full_text: str,
+    file_path: str,
+) -> list[dict[str, Any]]:
+    """Emit the findings for an Oracle JDBC connect string with credentials."""
+    url = parse_oracle(full_text, match)
+    if url is None:
+        return []
+    if _TEMPLATE_PASSWORD.fullmatch(url.password):
+        # "%s/%s@%s" and "user/$pw@host" are templates: the host is still reported.
+        url = replace(url, password="")
+    return _connection_findings(url, full_text, url.start, scheme="oracle", service=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1201,6 +1227,15 @@ def _build_detectors() -> list[_Detector]:
             base_confidence=0.90,
         ),
         _Detector(
+            rule_id="connection-string",
+            severity=Severity.CRITICAL,
+            category=Category.SECRET,
+            pattern=ORACLE_PREFIX,
+            description="Oracle JDBC connection string with embedded credentials",
+            emit=_emit_oracle_connection_string,
+            base_confidence=0.90,
+        ),
+        _Detector(
             rule_id="odbc-connection-string",
             severity=Severity.CRITICAL,
             category=Category.SECRET,
@@ -1276,11 +1311,11 @@ def _build_detectors() -> list[_Detector]:
 class SecretsRegexPlugin:
     """Internal secret detection plugin using regex, entropy, and structural validation.
 
-    Detects connection strings (URI and ODBC), passwords in URLs of any
-    other scheme, hardcoded secrets (keyword + entropy), private keys (PEM),
-    JWTs, AWS access keys, and GitHub PATs.  Emits dual findings for
-    connection strings: SECRET for embedded passwords and INFRASTRUCTURE for
-    private/internal hosts.
+    Detects connection strings (URI, Oracle JDBC and ODBC), passwords in
+    URLs of any other scheme, hardcoded secrets (keyword + entropy), private
+    keys (PEM), JWTs, AWS access keys, and GitHub PATs.  Emits dual findings
+    for connection strings: SECRET for embedded passwords and INFRASTRUCTURE
+    for private/internal hosts.
 
     Configuration (all optional)::
 

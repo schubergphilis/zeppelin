@@ -237,7 +237,7 @@ The system SHALL take as the userinfo of a URI the text between `://` and the la
 
 #### Boundary: running time
 
-- A 100 kB line of "a:@", of "@" or of "ab://" is scanned in well under a second: URIs are located by their "://", each is cut at the next one, and every search past a token is capped.
+- A 100 kB line of "a:@", of "@", of "ab://" or of "jdbc:oracle:thin:u/p@" is scanned in well under a second: URIs are located by their "://", each is cut at the next one, and every search past a token is capped.
 
 #### Known tradeoff: a password that starts like a port
 
@@ -250,6 +250,65 @@ The system SHALL take as the userinfo of a URI the text between `://` and the la
 #### Known limits
 
 A password containing `://`; a password with two or more blanks, with a blank followed by further words, or with `</`; a URI literal split across lines inside its password.
+
+### Requirement: oracle-jdbc-detection
+
+The system SHALL detect `jdbc:oracle:thin:<user>/<password>@<target>` (also `oci` and `oci8`, without regard to letter case) as a SECRET finding with rule_id "connection-string" and metadata {"scheme": "oracle"}, with the confidence and placeholder rules of a database/service URI. Each host of the target SHALL be reported as an INFRASTRUCTURE finding with rule_id "connection-string-host".
+
+#### Rule: target forms
+
+- `host[:port]/service` and `host:port:SID`
+- `//host[:port]/service`
+- a connect descriptor `(DESCRIPTION=...(HOST=h)...)`, read up to its closing parenthesis on the same line, blanks allowed; every `HOST` value is a host
+- a bare TNS alias (`@ORCLPROD`): a SECRET finding and no host
+
+#### Rule: credentials
+
+The password runs from the first `/` after the prefix to the last `@` that is followed by a target, chosen as in `url-userinfo-parsing` (named host or descriptor before bare word). A connect string that starts with `@` after the prefix carries no credentials and produces no finding; neither does one with nothing behind its `@`. A password that is a format template (`%s`, a lower-case `$var`, `{}`) is a placeholder. The rule is enabled and disabled with the "connection-string" detector.
+
+Confidence rationale: 0.90 (0.75 on localhost), as for a database/service URI. The prefix is unique to Oracle JDBC, and `user/password@` before a host, `//host` or a descriptor is its login syntax.
+
+#### Scenario: host, port and service
+
+- GIVEN an application.properties file containing "spring.datasource.url=jdbc:oracle:thin:svc_app/Zr7OraHeadSynthOraTailSynth7x@ora-01.exampleco.nl:1521/ORCL"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding with rule_id "connection-string", confidence 0.90 and metadata {"scheme": "oracle"} is produced whose match runs from "jdbc:" to "ORCL"
+- AND an INFRASTRUCTURE finding whose match is "ora-01.exampleco.nl" is produced
+
+#### Scenario: double-slash form and SID form
+
+- GIVEN text containing "jdbc:oracle:thin:svc_app/Zr7OraSynth7x@//ora-01.corp.exampleco.internal:1521/ORCL" or "jdbc:oracle:thin:svc_app/Zr7OraSynth7x@ora-01.corp.exampleco.internal:1521:ORCL"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding is produced
+- AND the INFRASTRUCTURE finding's match is "ora-01.corp.exampleco.internal" and its metadata is {"scheme": "oracle", "host_class": "internal"}
+
+#### Scenario: connect descriptor with two addresses
+
+- GIVEN text containing "jdbc:oracle:thin:svc_app/Zr7OraSynth7x@(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=ora-01.corp.exampleco.internal)(PORT=1521))(ADDRESS=(PROTOCOL=TCP)(HOST=ora-02.corp.exampleco.internal)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=ORCL)))"
+- WHEN the connection-string detector runs
+- THEN one SECRET finding is produced whose match ends at the last ")"
+- AND two INFRASTRUCTURE findings are produced, for "ora-01.corp.exampleco.internal" and "ora-02.corp.exampleco.internal"
+
+#### Scenario: variable as password
+
+- GIVEN text containing "jdbc:oracle:thin:svc_app/${ORA_PASSWORD}@ora-01.corp.exampleco.internal:1521/ORCL"
+- WHEN the connection-string detector runs
+- THEN no SECRET finding is produced
+- AND the INFRASTRUCTURE finding for "ora-01.corp.exampleco.internal" is produced
+
+#### Scenario: no credentials
+
+- GIVEN text containing "jdbc:oracle:thin:@//ora-01.corp.exampleco.internal:1521/ORCL"
+- WHEN the connection-string detector runs
+- THEN no finding is produced
+
+#### Known tradeoff: connect strings without credentials are not reported
+
+Unlike a database/service URI, `jdbc:oracle:thin:@host:1521:SID` produces no INFRASTRUCTURE finding: the detector is anchored on the `user/password@` part. An internal host in it is still reported by the `infrastructure` plugin.
+
+#### Known gaps
+
+A quoted password containing a quote, a backtick, `<`, `>` or a blank ends the connect string before its `@` and is not detected. Easy-connect strings outside JDBC (`sqlplus user/password@host:1521/service`) are not covered; inside an ODBC/ADO.NET `Data Source=` value the ODBC detector reports the `Password=` key.
 
 ### Requirement: odbc-connection-string-detection
 
@@ -701,7 +760,7 @@ Finding metadata is printed in reports, where the match is masked. The connectio
 
 For a URI connection string:
 
-- The SECRET finding's metadata SHALL be `scheme` and nothing else. `scheme` is a word from the vocabulary of `connection-string-detection`, never text from the line.
+- The SECRET finding's metadata SHALL be `scheme` and nothing else. `scheme` is a word from the vocabulary of `connection-string-detection` (or `oracle`), never text from the line.
 - The INFRASTRUCTURE finding's metadata SHALL be `scheme`, and — when the host is certain — `host_class`.
 - The INFRASTRUCTURE finding SHALL be emitted whether or not the host is certain. When it is not, the finding's match may not be the host the credential belongs to, and its metadata SHALL be `scheme` only: no class for a guessed host.
 - The host is certain only if a single `@` can end the userinfo: it SHALL be treated as uncertain whenever more than one `@` of the URL is followed by a host (`url-userinfo-parsing`), and whenever an `@` occurs anywhere after the host — in the path, query or fragment, or in the rest of the line after the URL (searched for 4096 characters). The first covers a password with `@`, a host-shaped piece and then a character that ends an authority or a URL token: the host reported is the one behind the last such `@`, never the piece of the password. The second is conservative on purpose: an e-mail address or a second URL later on the line also makes the host uncertain.

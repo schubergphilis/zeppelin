@@ -8,7 +8,13 @@ from __future__ import annotations
 
 import pytest
 
-from zeppelin.url_credentials import UrlCredentials, host_is_certain, parse_url
+from zeppelin.url_credentials import (
+    ORACLE_PREFIX,
+    UrlCredentials,
+    host_is_certain,
+    parse_oracle,
+    parse_url,
+)
 
 HOST = "db-01.corp.exampleco.internal"
 
@@ -110,3 +116,46 @@ class TestHostIsCertain:
     )
     def test_certainty(self, text, certain):
         assert host_is_certain(text, _parse(text)) is certain
+
+
+class TestParseOracle:
+    @staticmethod
+    def _parse(text: str) -> UrlCredentials | None:
+        prefix = ORACLE_PREFIX.search(text)
+        assert prefix is not None
+        return parse_oracle(text, prefix)
+
+    def test_password_and_its_position(self):
+        text = f"url=jdbc:oracle:thin:svc_app/Zr7Ora/Pw@7x@//{HOST}:1521/ORCL\n"
+        url = self._parse(text)
+        assert url is not None
+        assert url.password == "Zr7Ora/Pw@7x"
+        assert text[url.password_start : url.userinfo_end] == url.password
+        assert text[url.start : url.end] == text[4:-1]
+        assert (url.scheme, url.hosts) == ("oracle", (HOST,))
+
+    def test_descriptor_ends_at_its_closing_parenthesis(self):
+        text = (
+            f"url=jdbc:oracle:thin:svc_app/Zr7OraPw7x@(DESCRIPTION = (ADDRESS = (HOST = {HOST})"
+            "(PORT = 1521)) (CONNECT_DATA = (SID = ORCL))) -- primary\n"
+        )
+        url = self._parse(text)
+        assert url is not None
+        assert text[url.end - 1] == ")"
+        assert text[url.end :] == " -- primary\n"
+        assert url.hosts == (HOST,)
+
+    def test_unclosed_descriptor_stops_at_the_end_of_the_line(self):
+        text = (
+            f"url=jdbc:oracle:thin:svc_app/Zr7OraPw7x@(DESCRIPTION=(ADDRESS=(HOST={HOST})\nnext\n"
+        )
+        url = self._parse(text)
+        assert url is not None
+        assert text[url.end :] == "\nnext\n"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["jdbc:oracle:thin:@//h:1521/s", "jdbc:oracle:thin:svc_app", "jdbc:oracle:thin:"],
+    )
+    def test_no_credentials(self, text):
+        assert self._parse(text) is None
