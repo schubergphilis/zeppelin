@@ -550,6 +550,8 @@ Every finding line ends with `(len=N)` — the exact character count of the raw 
 - The match of an allow entry (`zeppelin clean`, the allow-list screen of the TUI) shows no character: an entry names a rule, not a category.
 - A `--verbose` log line names a value a plugin considered (a person-name candidate, a placeholder it dropped) by asterisks only, so by its length: the line is written before the scan knows whether the value is a piece of a secret.
 
+This follows the secrets Zeppelin reports, line by line and match by match. A copy of a password that is not itself reported as a secret keeps the prefix of what it is reported as, at most four characters: the password of a connection URL repeated on another line (`reuse <password>@host` is an e-mail address there; the URL as a whole is the secret, and the copy is not the whole URL), a scheme-less `user:password@host`, or a commented-out line of a `.netrc` file.
+
 Secrets of the same length therefore have the same redacted value; tell them apart by rule, file, line and, in JSON, `id`. To see a match in full, unmask it in the TUI.
 
 ### JSON (`--format json`)
