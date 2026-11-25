@@ -44,13 +44,23 @@ Scanning runs entirely locally. No data is sent to external services.
 
 ### Python package
 
-From the repository root:
+Zeppelin is not on PyPI yet. Install it from a [release tag](https://github.com/schubergphilis/zeppelin/tags):
 
 ```bash
-pip install .
+pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
 ```
 
+Or, from the root of a Zeppelin clone, `pip install .`.
+
 Requires Python 3.13 or later.
+
+### spaCy model for person-name detection
+
+The default-enabled `presidio_pii` plugin needs the spaCy model `en_core_web_lg`. Install it into the same Python environment before the first scan:
+
+```bash
+python -m spacy download en_core_web_lg
+```
 
 ### Gitleaks for secret detection
 
@@ -265,7 +275,7 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data. Human review required. |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected. Do not expose to AI tooling until resolved. |
 
-The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned.
+The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned. So does a crash (an unexpected error; Zeppelin names the crash report it saved), and an interrupted scan (Ctrl-C) exits **130**.
 
 ### Confidence and trust levels
 
@@ -1832,7 +1842,8 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, `--summary-json-out` cannot be written, the scan output on stdout could not be written in full (for example piped into `head`, or a full disk), or Zeppelin crashed (the message names the crash report it saved) |
+| 130  | —         | The scan was interrupted (Ctrl-C); no TLP classification was produced |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
 
@@ -1982,10 +1993,26 @@ exit 1
 ```yaml
 zeppelin:
   image: python:3.13
+  variables:
+    ZEPPELIN_VERSION: "v4.0.0"
+    GITLEAKS_VERSION: "8.30.0"
+    GITLEAKS_SHA256: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
+    SPACY_MODEL_VERSION: "3.8.0"
+    SPACY_MODEL_SHA256: "293e9547a655b25499198ab15a525b05b9407a75f10255e405e8c3854329ab63"
   script:
-    - pip install .
+    - pip install "zeppelin-scanner @ git+https://github.com/schubergphilis/zeppelin@${ZEPPELIN_VERSION}"
+    - pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${SPACY_MODEL_VERSION}/en_core_web_lg-${SPACY_MODEL_VERSION}-py3-none-any.whl#sha256=${SPACY_MODEL_SHA256}"
+    - curl -sSfL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+    - echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+    - tar xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
     - zeppelin scan . --non-interactive --no-cache
 ```
+
+The job installs Zeppelin from a release tag, the spaCy model and gitleaks at the versions the [GitHub Action](#action-inputs) pins, and checks both downloads against their SHA-256: pip rejects a model wheel that does not match the `#sha256=` fragment, and `sha256sum -c` fails the job before the gitleaks tarball is extracted. When you change a version, change its digest too (see [Action inputs](#action-inputs) for how to obtain it). The gitleaks tarball is for x86-64 runners; on arm64 use `linux_arm64` and its digest.
+
+To scan without one of the two detectors, drop its install lines and add `--disable-plugin presidio_pii` (no person-name detection) or `--disable-plugin gitleaks` (no provider-specific secret detection; `secrets_regex` still runs) to the scan line.
+
+`python:3.13` is a moving tag that receives security updates. If your policy requires pinned images, pin it by digest (`python:3.13@sha256:…`) and keep the digest updated with Renovate or a similar tool.
 
 ### 12.2 Organization-wide
 

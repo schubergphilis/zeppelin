@@ -98,7 +98,11 @@ def write_crash_file(exc: BaseException, context: str) -> Path:
 
 
 def handle_crash(exc: BaseException, context: str) -> None:
-    """Write crash file and print a user-friendly message, then raise SystemExit(1)."""
+    """Write crash file and print a user-friendly message, then raise SystemExit(255).
+
+    255 is outside the TLP exit codes (0/1/2): exit 1 would read as AMBER to a CI
+    gate that tolerates AMBER, although the scan never finished.
+    """
     try:
         crash_path = write_crash_file(exc, context)
         print(
@@ -111,4 +115,4 @@ def handle_crash(exc: BaseException, context: str) -> None:
         )
     except BaseException:
         print(format_traceback(exc), end="", file=sys.stderr)
-    raise SystemExit(1)
+    raise SystemExit(255)

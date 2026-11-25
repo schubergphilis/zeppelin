@@ -1489,7 +1489,7 @@ class TestUiPluginControl:
         with patch("zeppelin.tui.app.ZeppelinApp", side_effect=capturing_app):
             runner.invoke(main, ["ui", str(tmp_path), *args])
 
-        # Should succeed (exit code 0) or fail due to missing TUI extra (exit code 1)
+        # Should succeed (exit code 0) or fail due to missing TUI extra (exit code 255)
         # We just want to verify the config was passed correctly
         if captured:
             return captured[0]
@@ -2328,11 +2328,11 @@ class TestInteractiveCommands:
         assert out.exit_code == 0
 
     def test_interactive_graceful_error_when_textual_missing(self, runner, tmp_path):
-        """When zeppelin.tui.app cannot be imported, the CLI must exit 1 with a helpful message."""
+        """When zeppelin.tui.app cannot be imported, exit 255 with a helpful message."""
         with patch.dict("sys.modules", {"zeppelin.tui": None, "zeppelin.tui.app": None}):
             out = runner.invoke(main, ["interactive", str(tmp_path)])
 
-        assert out.exit_code == 1
+        assert out.exit_code == 255
         assert "tui" in out.output.lower() or "pip install" in out.output.lower()
 
     def test_ui_graceful_error_when_textual_missing(self, runner, tmp_path):
@@ -2340,7 +2340,7 @@ class TestInteractiveCommands:
         with patch.dict("sys.modules", {"zeppelin.tui": None, "zeppelin.tui.app": None}):
             out = runner.invoke(main, ["ui", str(tmp_path)])
 
-        assert out.exit_code == 1
+        assert out.exit_code == 255
         assert "tui" in out.output.lower() or "pip install" in out.output.lower()
 
     def test_interactive_and_ui_share_error_message(self, runner, tmp_path):
