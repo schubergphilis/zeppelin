@@ -31,7 +31,7 @@
 
 - [x] 5.1 Run `pytest tests/test_corpus_regression.py`; the expectation file must not change, since no detection changes. Verify: test passes with `tests/corpus/expected-findings.tsv` unmodified.
 - [x] 5.2 Scan the private sample corpus with `--no-cache` on the base and on the branch and compare the JSON findings. Verify: identical finding sets; difference reported in the pull request.
-- [ ] 5.3 Scan this repository on the base and on the branch (`--no-cache`, then twice with the cache). Verify: no new finding, no new warning, and the root `.zeppelin-allow` and `.zeppelin-cache.json` are not in the findings.
+- [x] 5.3 Scan this repository on the base and on the branch (`--no-cache`, then twice with the cache). Verify: no new finding, no new warning, and the root `.zeppelin-allow` and `.zeppelin-cache.json` are not in the findings.
 - [x] 5.4 pii-expert review of false-negative risk: the allow-file decision table, the list of what a valid cache can still hold, and the history rule. Verify: each point either has a test or is listed under Risks in `design.md`.
 - [x] 5.5 `ruff check` and `ruff format --check` on `src`, `tests`, `scripts`; `openspec validate scan-zeppelin-named-files --type change --strict`. Verify: all clean.
 
