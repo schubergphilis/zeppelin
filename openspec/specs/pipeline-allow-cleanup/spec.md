@@ -330,7 +330,7 @@ A plugin raising an error SHALL be treated as anomalous even though the scan con
 
 **An org-added `exclude_paths` pattern makes the scan's scope untrustworthy too, unconditionally.** `exclude_paths` merges additively across every configuration layer — the repository's own `.zeppelin.toml` cannot cancel a pattern the org layer adds, unlike `plugins_enabled`'s full-replace semantics. When `--org-config` is supplied and its `.zeppelin.toml` sets a non-empty `exclude_paths`, the system SHALL refuse to remove any stale entry for the whole run and SHALL name the org-contributed patterns, regardless of what the repository's own configuration sets: there is no repository-side setting that neutralizes an org-added exclude pattern, so — unlike the plugin case — this refusal does not depend on what the repository's own `.zeppelin.toml` does or does not set.
 
-**An org-contributed `structured_pii.false_positive_hints` term is the same hazard, and it too has no repository-side override.** That option accumulates across layers with no `_exclude` counterpart, and a matching cell is skipped before any finding is constructed for it — the same existence-gating shape as an excluded path. When an org-supplied `.zeppelin.toml` contributes a `false_positive_hints` term to `structured_pii` that the built-in defaults did not already carry, the system SHALL refuse to remove any stale entry for the whole run and SHALL name the plugin and the responsible terms.
+**An org-contributed `structured_pii.false_positive_hints` term is the same hazard, and it too has no repository-side override.** That option accumulates across layers with no `_exclude` counterpart, and a matching cell produces no finding in the set staleness is judged from: its finding is reported as suppressed and is not retained (`pre-dedup-finding-retention` in `pipeline-scanning`) — the same existence-gating shape as an excluded path. When an org-supplied `.zeppelin.toml` contributes a `false_positive_hints` term to `structured_pii` that the built-in defaults did not already carry, the system SHALL refuse to remove any stale entry for the whole run and SHALL name the plugin and the responsible terms.
 
 This does not extend to `presidio_pii`'s `technical_terms` or `false_positive_hints`, or either plugin's `_exclude` counterpart fields: all four accumulate across layers and only ever adjust confidence or widen detection, never gate a finding's existence, so no org contribution to them can make a finding disappear from the pre-deduplication set staleness is judged from.
 
@@ -424,7 +424,7 @@ Unlike the plugin case, the repository's own `exclude_paths` cannot cancel the o
 #### Scenario: an org-contributed structured_pii false-positive hint blocks stale removal
 
 - GIVEN an org config directory whose `.zeppelin.toml` sets `[plugins.structured_pii] false_positive_hints = ["acme"]`
-- AND a repo-level entry that covers no finding because a matching cell was skipped due to that hint
+- AND a repo-level entry that covers no retained finding because that hint suppressed the finding of the matching cell
 - WHEN cleanup runs with `--org-config` pointing at that directory
 - THEN no entry is removed as stale
 - AND the report names `structured_pii` and the responsible term

@@ -12,9 +12,9 @@ The system SHALL assign trust level SUPPRESSED when confidence < low threshold.
 
 Confidence is mapped to a trust level using configurable thresholds. Default thresholds: high = 0.8, medium = 0.6, low = 0.4.
 
-The four rules above apply to the findings that reach confidence filtering. One kind of finding does not reach it:
-
 #### Rule: a finding suppressed by a suppression list
+
+The four rules above apply to the findings that reach confidence filtering. One kind of finding does not reach it.
 
 A finding that a plugin marks as suppressed by one of its suppression lists (`plugin-public-metadata-keys` in `shared-plugin-system`) SHALL end in the scan result's suppressed list with trust level SUPPRESSED, whatever its confidence. It SHALL NOT be among the active or the allowed findings and MUST NOT affect the TLP level. Its option is named by the TOML path `plugins.<plugin>.<option>`.
 

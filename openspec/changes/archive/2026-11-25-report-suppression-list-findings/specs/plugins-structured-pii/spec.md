@@ -4,6 +4,8 @@
 
 The plugin SHALL suppress a finding when any word from `false_positive_hints` appears (case-insensitive, word-level) in the value. Suppression applies in CSV, JSON, and YAML paths. Multi-word hint entries require ALL words to be present (AND semantics).
 
+#### Rule: a suppressed finding is returned, marked
+
 A suppressed finding SHALL NOT be discarded. The plugin SHALL return it as it would without the hint — same rule, location, match and confidence — with `false_positive_hints` set to the boolean `true` in its metadata, so that the pipeline reports it as suppressed (`confidence-determines-trust` in `pipeline-classification`) and it is counted and can be listed. A value that produces no finding without the hint (a placeholder, a value that fails the heuristic) still produces none. The key SHALL NOT be set on a finding no hint matched.
 
 Because the value is processed as without the hint, the findings that follow it in a JSON or YAML file get the line numbers they have without the hint.
