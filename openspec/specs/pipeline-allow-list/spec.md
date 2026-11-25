@@ -79,7 +79,7 @@ This requirement names the semantics allow-list resolution already has. It chang
 
 ### Requirement: directory-scoped-files
 
-The system SHALL load `.zeppelin-allow` files in TOML format from any directory under the scan root. The expected schema is an `[[allow]]` array-of-tables where each entry has:
+The system SHALL load `.zeppelin-allow` files in TOML format from any directory under the scan root. Only a file that is an allow file (see `allow-file-recognition`) is loaded. The expected schema is an `[[allow]]` array-of-tables where each entry has:
 
 - `rule_id` (string, required) -- the finding's rule identifier to match
 - `match` (string, optional) -- the exact matched text to match; when omitted or empty, the entry acts as a wildcard matching any finding of `rule_id` within the entry's path scope
@@ -114,9 +114,9 @@ The system SHALL match an entry to a finding exactly when the entry covers it pe
 
 The system SHALL skip allow entries where both `match` and `path` are omitted or empty, and SHALL log a warning identifying the entry's `rule_id`. Such entries never mark any finding as allowed.
 
-The system SHALL skip `.zeppelin-allow` files that cannot be parsed and SHALL report the file path and error to the caller.
+The system SHALL use no entry of a `.zeppelin-allow` file that is not an allow file (see `allow-file-recognition`), which includes a file that cannot be parsed, and SHALL report the file path and the reason to the caller.
 
-The system SHALL treat an `allow` key that is not an array of tables — written `[allow]` rather than `[[allow]]`, or given a scalar value — as an unparseable file, reporting it through the same channel and suppressing nothing from it. It SHALL skip any member of the array that is not a table. A structural mistake in an allow file must degrade to a reported skip, never to an exception out of allow-list resolution.
+The system SHALL treat an `allow` key that is not an array of tables — written `[allow]` rather than `[[allow]]`, or given a scalar value — as a file that is not an allow file, reporting it through the same channel and suppressing nothing from it. It SHALL skip any member of the array that is not a table. A structural mistake in an allow file must degrade to a reported skip, never to an exception out of allow-list resolution.
 
 When more than one entry matches a finding, the system SHALL mark the finding allowed using the reason from the first matching entry in iteration order (array-of-tables order within a file; lexicographic file path order across multiple `.zeppelin-allow` files). Exact-match entries do not automatically take precedence over wildcard entries -- ordering is the user's control point.
 
@@ -228,6 +228,14 @@ Per-directory `.zeppelin-allow` files in TOML format define allow entries. Each 
 - WHEN allow-list resolution runs
 - THEN both findings are marked as allowed
 - AND at least one finding uses the reason supplied by the first matching entry in iteration order
+
+#### Scenario: a top-level key other than allow stops the whole file from applying
+
+- GIVEN a `.zeppelin-allow` file with `title = "accepted findings"` above a valid `[[allow]]` entry for rule "bsn" and match "123456782"
+- AND a finding with rule "bsn" and match "123456782" in that directory
+- WHEN allow-list resolution runs
+- THEN the finding is not marked as allowed
+- AND the file path and a reason saying that the file holds a top-level key other than `allow` are reported to the caller
 
 ### Requirement: inline-comments
 
@@ -496,7 +504,7 @@ Editing a reason and removing entries, from the TUI and from `zeppelin clean` al
 
 An entry's own lines run from its header to the end of its last key. The blank and comment lines after them belong to no entry. Which lines those are SHALL be decided by parsing, never by how a line begins: a line inside a multi-line string may read as a comment or as blank, the last line of the value included (`# tail'''`), and it is part of the entry. Trailing lines are treated as blank or comment lines only where the block without them still parses to the same entry, and a comment run above a header never reaches into the lines of the entry before it.
 
-When an entry cannot be located this way, the system SHALL refuse the edit or removal with a message that names the file and says why, and SHALL leave the file byte-for-byte unchanged. This covers a file that writes the array inline (`allow = [ { ... } ]`), a header-shaped line inside a multi-line string, a header spelling the system does not recognise, a table other than an entry after the entries (the message SHALL name that table, since cutting the last entry's block would take it along), a file that starts with a byte order mark or is not valid UTF-8 (which the scanner cannot parse either), and a file that changed since it was loaded. The system SHALL NOT edit or remove a different entry than the one aimed at, and SHALL NOT report an edit or removal that did not happen.
+When an entry cannot be located this way, the system SHALL refuse the edit or removal with a message that names the file and says why, and SHALL leave the file byte-for-byte unchanged. This covers a file that writes the array inline (`allow = [ { ... } ]`), a header-shaped line inside a multi-line string, a header spelling the system does not recognise, a table other than an entry after the entries (the message SHALL name that table, since cutting the last entry's block would take it along; a file that holds one when it is loaded is not an allow file under `allow-file-recognition` and none of its entries is loaded, so this is a table that appeared after loading), a file that starts with a byte order mark or is not valid UTF-8 (which the scanner cannot parse either), and a file that changed since it was loaded. The system SHALL NOT edit or remove a different entry than the one aimed at, and SHALL NOT report an edit or removal that did not happen.
 
 Replacing a reason SHALL work for every TOML string style the existing value can be written in: basic, literal (single-quoted), multi-line basic and multi-line literal. The new reason SHALL be written as a single-line basic string, encoded as described above, so that it parses back to exactly the text entered. An entry without a `reason` key gets one inserted after its last key, using the file's line ending. Everything outside the replaced value SHALL be kept byte for byte: the key's spelling and indentation, a trailing comment, comments and blank lines, key order, line endings (LF or CRLF), a missing final newline, and every other entry.
 
@@ -574,7 +582,7 @@ The system SHALL raise an error if `append_allow_entry` is called with a non-ASC
 
 #### Scenario: a table after the entries is refused by name
 
-- **GIVEN** an allow file whose entries are followed by `[settings]`
+- **GIVEN** an allow file to which `[settings]` is added, after its entries, once the allow-list screen or `zeppelin clean` has loaded it
 - **WHEN** the user edits or removes an entry, or `zeppelin clean` has an entry to remove from it
 - **THEN** the action is refused with a message that names the table `settings`
 - **AND** the file is byte-for-byte unchanged
@@ -821,3 +829,117 @@ An allow file is UTF-8 TOML, so `path` and `match` SHALL be compared with the pr
 - AND an entry with `path = "schl\\xfcssel.jks"` (TOML for the printed name)
 - WHEN allow-list resolution runs
 - THEN the finding is marked as allowed
+
+### Requirement: allow-file-recognition
+
+The system SHALL define an **allow file** as UTF-8 TOML whose top level has no key other than `allow`, with `allow`, when present, an array. This is the single authority for whether a `.zeppelin-allow` file is one: the scan's decision to skip it (`zeppelin-named-files` in `pipeline-scanning`), scan-time resolution of repo-level and org-level files, `baseline`, `clean` and the TUI allow-list screen SHALL all use it and SHALL NOT re-derive it.
+
+#### Rule: what is an allow file
+
+- An empty file, a file holding only comments or whitespace, `allow = []`, and an `allow` written as an inline array are allow files.
+- Entries are not judged here. An allow file with invalid entries, including an array member that is not a table, stays an allow file; each invalid entry is reported by `entry-validity` and by nothing else.
+- Not an allow file: invalid TOML, including content the parser cannot finish (nesting too deep to parse); bytes that are not UTF-8; any top-level key other than `allow`, compared exactly (`Allow`, `title = "..."`, a `[settings]` table); an `allow` that is a table or a scalar; a path that cannot be read as a file.
+- There is no size limit, as for the loaders before this requirement.
+- No content SHALL make the decision raise: whatever the parser cannot handle is "not an allow file", with a reason.
+
+#### Rule: a file that is not an allow file
+
+No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect and SHALL NOT repeat text of the file as written, since the content of such a file is untrusted and a key can itself be a secret: for invalid TOML it gives the line and column the parser reports, not the parser's message, which can quote a key; for other top-level keys it gives their number and at most three of them masked the way a finding's match is masked in reports, with non-ASCII and control characters written as escapes; it never holds a value.
+
+#### Rule: what "parse" means for an allow file
+
+Wherever a requirement says that a `.zeppelin-allow` file "cannot be parsed", "fails to parse", "could not be parsed" or is "unparseable", it SHALL be read as "is not an allow file" under this requirement, and "parses" or "is valid" as "is an allow file". A file that is valid TOML but not an allow file is therefore treated by every such requirement (`parse-error-reporting`, `parse-error-display`, `allowlist-parse-error-warnings` in `cli-interface`, the `clean` requirements) as a file that failed to parse, and "contains valid TOML" there means "is an allow file".
+
+#### Rule: the CLI warning
+
+`zeppelin scan` and `zeppelin baseline` SHALL print, for each such file, exactly one line on stderr in every output format, and no second line for it from a log: `Warning: <path> is not a Zeppelin allow file, so its entries are not used: <reason>`. The warning SHALL NOT change the exit code, which stays that of the scan's TLP level, and SHALL NOT change standard output, so JSON output stays parseable; the JSON report does not carry the warning.
+
+#### Rule: an allow file is trusted content
+
+An allow file is committed and reviewed. Its content, including `match` values, `reason` texts and comments, SHALL NOT be scanned and SHALL NOT produce a warning by itself.
+
+#### Scenario: a file with no entries is an allow file
+
+- GIVEN a `.zeppelin-allow` that is empty, or holds only comment lines, or holds `allow = []`
+- WHEN allow-list resolution runs
+- THEN no error is reported for the file and it supplies no entry
+
+#### Scenario: an inline array of entries is an allow file
+
+- GIVEN a `.zeppelin-allow` holding `allow = [{rule_id = "bsn", match = "123456782", reason = "Test fixture"}]`
+- AND a finding with rule "bsn" and match "123456782"
+- WHEN allow-list resolution runs
+- THEN the finding is marked as allowed and no error is reported for the file
+
+#### Scenario: an invalid entry does not make the file something else
+
+- GIVEN a `.zeppelin-allow` whose first entry has an unknown key and whose second entry is valid and covers a finding
+- WHEN allow-list resolution runs
+- THEN the finding is marked as allowed
+- AND one warning names the invalid entry, and no error is reported for the file
+
+#### Scenario: valid TOML without an allow list is not an allow file
+
+- GIVEN `sub/.zeppelin-allow` holding `db_password = "<credential>"` and `api_token = "<credential>"`
+- WHEN allow-list resolution runs
+- THEN an error is reported for the file whose reason says it holds 2 top-level keys other than `allow`, shows them masked as `db_p*******` and `api_*****`, and holds neither credential
+
+#### Scenario: warning for valid TOML that is not an allow file
+
+- GIVEN `sub/.zeppelin-allow` holding `db_password = "<credential>"` and no `allow` key
+- WHEN the user runs `zeppelin scan --format json --non-interactive`
+- THEN stderr holds one line starting `Warning: ` that names `sub/.zeppelin-allow`, says it is not a Zeppelin allow file and that its entries are not used, and shows the key masked as `db_p*******`, not as written and without its value
+- AND standard output is the JSON report, and the exit code is that of the findings
+
+#### Scenario: an invalid entry in an allow file adds no file warning
+
+- GIVEN a `.zeppelin-allow` that is an allow file with one invalid entry and one valid entry
+- WHEN a non-interactive scan runs
+- THEN the invalid entry is reported once, by the entry warning of `entry-validity`
+- AND no warning says the file is not an allow file
+
+#### Scenario: a key that is itself a secret is not printed
+
+- GIVEN `sub/.zeppelin-allow` holding one line whose key is a token a detector reports and whose value is `"deploy-bot"`
+- AND `sub2/.zeppelin-allow` declaring a table twice whose name is such a token, so that it is invalid TOML
+- WHEN a non-interactive scan runs
+- THEN the first file's findings are reported with the match masked
+- AND neither warning, on stderr or in the log, holds the token: the first shows it masked, the second gives a line and column
+
+#### Scenario: org allow file with another top-level key is not used
+
+- GIVEN an org config directory whose `.zeppelin-allow` holds `version = 1` above an entry that would cover a finding
+- WHEN a repository is scanned with that org config
+- THEN the finding is not marked as allowed and an error names the org file and says it holds a top-level key other than `allow`
+
+#### Scenario: baseline reads no existing entry from a file that is not an allow file
+
+- GIVEN a root `.zeppelin-allow` with a top-level key other than `allow` and an entry for a current finding
+- WHEN `zeppelin baseline` runs
+- THEN that finding is not counted as already covered
+- AND a warning on stderr names the file and says its entries are not used
+
+#### Scenario: a banner is shown for valid TOML that is not an allow file
+
+- GIVEN a `.zeppelin-allow` holding `title = "accepted"` above a valid entry
+- WHEN the scan results screen or the manage allow-list screen loads
+- THEN the warning banner of `parse-error-display` is displayed
+
+#### Scenario: content nested too deep to parse is not an allow file
+
+- GIVEN `sub/.zeppelin-allow` holding `x = ` followed by `[` repeated 200000 times
+- WHEN a scan runs
+- THEN the scan completes with its TLP exit code
+- AND the file is reported as not an allow file and is in the scanned file set
+
+#### Scenario: clean leaves a file that is not an allow file unchanged
+
+- GIVEN a `.zeppelin-allow` with a top-level key other than `allow` and a duplicate entry
+- WHEN `zeppelin clean` runs
+- THEN the file is byte-for-byte unchanged and the report names it with the reason
+
+#### Scenario: a repository with ordinary allow files gets no new output
+
+- GIVEN a repository whose `.zeppelin-allow` files are all allow files with valid entries
+- WHEN a scan runs
+- THEN no allow-file error is reported and no finding references an allow file

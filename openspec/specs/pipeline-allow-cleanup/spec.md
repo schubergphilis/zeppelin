@@ -190,7 +190,7 @@ Removing a repo-level entry because an org-level entry covers it makes that find
 
 ### Requirement: cleanup-org-subsumption
 
-When `--org-config <path>` is supplied, the system SHALL load the org-level `.zeppelin-allow` file from that directory — the same file `scan` and `baseline` load — and treat each of its structurally valid entries as a candidate subsumer of repo-level entries, under the same predicate as `cleanup-subsumption`: the same `rule_id`, the org entry's `match` no narrower than the repo entry's, and the org entry's effective scope a superset of, or equal to, the repo entry's effective scope. An org entry's effective scope is derived from its `path` alone — absent or empty admits everything, a trailing `/` admits that subtree, anything else admits exactly one file — with no directory-of-allow-file constraint, since the org allow file does not live inside the scanned repository tree.
+When `--org-config <path>` is supplied, the system SHALL load the org-level `.zeppelin-allow` file from that directory — the same file `scan` and `baseline` load — and, when it is an allow file (`allow-file-recognition` in `pipeline-allow-list`), treat each of its structurally valid entries as a candidate subsumer of repo-level entries, under the same predicate as `cleanup-subsumption`: the same `rule_id`, the org entry's `match` no narrower than the repo entry's, and the org entry's effective scope a superset of, or equal to, the repo entry's effective scope. An org entry's effective scope is derived from its `path` alone — absent or empty admits everything, a trailing `/` admits that subtree, anything else admits exactly one file — with no directory-of-allow-file constraint, since the org allow file does not live inside the scanned repository tree.
 
 An org-level entry the allow-list engine would reject as structurally invalid SHALL NOT be loaded as a candidate subsumer, matching how such an entry is already excluded from scan-time resolution.
 
@@ -202,7 +202,7 @@ The system SHALL classify org-subsumption before stale detection. An entry an or
 
 When a repo-level entry is subsumed by another repo-level entry whose only removal reason is that an org-level entry subsumes it in turn, the subsumed entry SHALL be reclassified as org-subsumed, naming the same covering org entry, per `cleanup-scope-preservation`.
 
-When the org `.zeppelin-allow` file cannot be parsed, the system SHALL report the file and the parse error, and SHALL proceed as if it held no entries — no repo-level entry is removed as org-subsumed on the strength of a file that could not be read.
+When the org `.zeppelin-allow` file is not an allow file, which includes a file that cannot be parsed, the system SHALL report the file and the reason, and SHALL proceed as if it held no entries — no repo-level entry is removed as org-subsumed on the strength of a file the scan does not use.
 
 Without `--org-config`, this requirement does not apply: `cleanup-repo-scope-only` governs, and no org entry is loaded or consulted.
 
@@ -264,6 +264,13 @@ Without `--org-config`, this requirement does not apply: `cleanup-repo-scope-onl
 - WHEN cleanup runs with `--org-config` pointing at that directory
 - THEN the report names the org file and the parse error
 - AND the repo-level entry is retained
+
+#### Scenario: an org file that is not an allow file subsumes nothing
+
+- GIVEN an org config directory whose `.zeppelin-allow` holds `version = 1` above an entry that would subsume a repo-level entry
+- WHEN the user runs `zeppelin clean --org-config <path>`
+- THEN the repo-level entry is not removed as org-subsumed
+- AND the report names the org file and says it holds a top-level key other than `allow`
 
 ### Requirement: cleanup-stale-entries
 
@@ -627,7 +634,7 @@ When removing an entry leaves a `.zeppelin-allow` file with no remaining entries
 
 Entries are located by their position among the `[[allow]]` blocks in their file, and that position is established when the file is read, before the scan that stale detection needs. Before removing an entry the system SHALL re-read its file and confirm the entry still at that position has the same `rule_id`, `match`, `reason`, and `path`. When it does not, the system SHALL leave that file unchanged and report it as skipped. On a repository large enough for the scan to take minutes, an entry added or removed by someone else in the meantime shifts every later position, and deleting by stale positions removes live entries.
 
-Positions come from a header scan while identities come from a TOML parse, and the two can disagree on a file the header scan misreads. The system SHALL therefore locate blocks as the `file-writing` requirement of the allow-list capability specifies: every `[[allow]]` block has to parse on its own to the entry at its position. A file where that does not hold SHALL be left unchanged and reported as skipped, and so SHALL a file that holds a table other than an entry after its entries; the report SHALL say which of the two it is.
+Positions come from a header scan while identities come from a TOML parse, and the two can disagree on a file the header scan misreads. The system SHALL therefore locate blocks as the `file-writing` requirement of the allow-list capability specifies: every `[[allow]]` block has to parse on its own to the entry at its position. A file where that does not hold SHALL be left unchanged and reported as skipped, and so SHALL a file that holds a table other than an entry after its entries; the report SHALL say which of the two it is. A file that holds such a table when cleanup reads it is not an allow file (`allow-file-recognition` in `pipeline-allow-list`): none of its entries is loaded and it is reported as that. This check therefore catches a table that appears between reading the file and rewriting it.
 
 The same requirement decides which lines are an entry's own: a line inside a multi-line string that reads as a comment or as blank is part of the entry. It SHALL be removed with its entry and SHALL NOT be removed, as if it were the comment above it, with the entry below.
 
@@ -722,9 +729,16 @@ Before a rewritten file replaces the one on disk the system SHALL parse the resu
 
 #### Scenario: a file with another table after its entries is skipped by name
 
+- GIVEN a `.zeppelin-allow` file with a stale entry, to which `[settings]` is added after cleanup has read it
+- WHEN cleanup removes the stale entry
+- THEN that file is left unchanged and reported as skipped, naming the table `settings`
+
+#### Scenario: a file that holds another table when it is read is not an allow file
+
 - GIVEN a `.zeppelin-allow` file whose entries are followed by `[settings]`, one of them stale
 - WHEN cleanup runs
-- THEN that file is left unchanged and reported as skipped, naming the table `settings`
+- THEN that file is left unchanged and reported as not an allow file, with the number of its top-level keys other than `allow`
+- AND none of its entries is listed as removed or as skipped
 
 #### Scenario: a file whose blocks cannot be located is skipped
 
