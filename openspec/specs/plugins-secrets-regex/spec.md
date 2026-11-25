@@ -264,6 +264,7 @@ The `@` chosen above decides the host. Whether the URI holds a real password is 
 #### Boundary: running time
 
 - A 100 kB line of "a:@", of "@", of "ab://" or of "jdbc:oracle:thin:u/p@" is scanned in well under a second: URIs are located by their "://", each is cut at the next one, and every search past a token is capped.
+- A 1 MB line of "jdbc:oracle:thin:u/p@(" costs one pass: an Oracle connect string and its descriptor are read no further than the next Oracle prefix.
 
 #### Known tradeoff: a password that starts like a port
 
@@ -294,7 +295,7 @@ The system SHALL detect `jdbc:oracle:thin:<user>/<password>@<target>` (also `oci
 
 #### Rule: credentials
 
-The password runs from the first `/` after the prefix to the last `@` that is followed by a target, chosen as in `url-userinfo-parsing` (named host or descriptor before bare word). A connect string that starts with `@` after the prefix carries no credentials and produces no finding; neither does one with nothing behind its `@`. A password that is a format template (`%s`, a lower-case `$var`, `{}`) is a placeholder. The rule is enabled and disabled with the "connection-string" detector.
+A password in double quotes (`user/"p@ss/word"@host`, also with the quotes escaped as in a string literal) is everything between the quotes, and the `@` behind the closing quote ends the credentials. Otherwise the password runs from the first `/` after the prefix to the last `@` that is followed by a target, chosen and judged as in `url-userinfo-parsing` (named host or descriptor before bare word; every reading is judged). A connect string that starts with `@` after the prefix carries no credentials and produces no finding; neither does one with nothing behind its `@`. A password that is a format template (`%s`, a lower-case `$var`, `{}`) is a placeholder. The rule is enabled and disabled with the "connection-string" detector.
 
 Confidence rationale: 0.90 (0.75 on localhost), as for a database/service URI. The prefix is unique to Oracle JDBC, and `user/password@` before a host, `//host` or a descriptor is its login syntax.
 
@@ -319,6 +320,13 @@ Confidence rationale: 0.90 (0.75 on localhost), as for a database/service URI. T
 - THEN one SECRET finding is produced whose match ends at the last ")"
 - AND two INFRASTRUCTURE findings are produced, for "ora-01.corp.exampleco.internal" and "ora-02.corp.exampleco.internal"
 
+#### Scenario: quoted password
+
+- GIVEN text containing 'url=jdbc:oracle:thin:svc_app/"Zr7OraHeadSynth7x"@ora-01.exampleco.nl:1521/ORCL', or the same with "Zr7Ora@Head/Synth7x" or "Zr7 Ora'Tail7x" between the quotes
+- WHEN the connection-string detector runs
+- THEN a SECRET finding with confidence 0.90 is produced whose match runs from "jdbc:" to "ORCL"
+- AND the INFRASTRUCTURE finding's match is "ora-01.exampleco.nl"
+
 #### Scenario: variable as password
 
 - GIVEN text containing "jdbc:oracle:thin:svc_app/${ORA_PASSWORD}@ora-01.corp.exampleco.internal:1521/ORCL"
@@ -338,7 +346,7 @@ Unlike a database/service URI, `jdbc:oracle:thin:@host:1521:SID` produces no INF
 
 #### Known gaps
 
-A quoted password containing a quote, a backtick, `<`, `>` or a blank ends the connect string before its `@` and is not detected. Easy-connect strings outside JDBC (`sqlplus user/password@host:1521/service`) are not covered; inside an ODBC/ADO.NET `Data Source=` value the ODBC detector reports the `Password=` key.
+An unquoted password containing a quote, a backtick, `<`, `>` or a blank ends the connect string before its `@` and is not detected; neither is a quoted password that itself contains a double quote. Easy-connect strings outside JDBC (`sqlplus user/password@host:1521/service`) are not covered; inside an ODBC/ADO.NET `Data Source=` value the ODBC detector reports the `Password=` key.
 
 ### Requirement: odbc-connection-string-detection
 

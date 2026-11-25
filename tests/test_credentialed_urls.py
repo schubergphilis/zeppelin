@@ -856,6 +856,17 @@ _ORA_TARGETS = {
 }
 
 
+# Passwords that Oracle requires to be written in double quotes.
+_ORA_QUOTED = {
+    "plain": "Zr7OraHeadSynth7x",
+    "at": "Zr7Ora@HeadSynth7x",
+    "slash": "Zr7Ora/HeadSynth7x",
+    "at-and-slash": "Zr7Ora@Head/Synth7x",
+    "host-shaped": "Zr7Ora@frag.exampleco.nl/Synth7x",
+    "blank-and-apostrophe": "Zr7 Ora'Tail7x",
+}
+
+
 class TestOracleJdbc:
     """``jdbc:oracle:thin:user/password@target``.
 
@@ -954,8 +965,39 @@ class TestOracleJdbc:
     def test_no_credentials_no_findings(self, url):
         assert _scan(f"url={url}\n") == []
 
-    def test_known_gap_quoted_password_with_a_quote_character(self):
-        assert _scan(f'url=jdbc:oracle:thin:svc_app/"Zr7 Ora\'Tail7x"@{_ORA}:1521/ORCL\n') == []
+    @pytest.mark.parametrize("password", _ORA_QUOTED.values(), ids=_ORA_QUOTED)
+    @pytest.mark.parametrize("target", _ORA_TARGETS.values(), ids=_ORA_TARGETS)
+    def test_quoted_password(self, password, target):
+        """Was not reported: the quote ended the connect string."""
+        url = f'jdbc:oracle:thin:svc_app/"{password}"@{target}'
+        findings = _scan(f"spring.datasource.url={url}\n", filename="application.properties")
+        (secret,) = _secrets(findings)
+        assert (secret.match, secret.confidence) == (url, 0.90)
+        assert _hosts(findings) == [_ORA]
+
+    def test_quoted_password_in_a_string_literal(self):
+        url = f'jdbc:oracle:thin:svc_app/\\"Zr7Ora@Head/Synth7x\\"@{_ORA}:1521/ORCL'
+        findings = _scan(f'String url = "{url}";\n', filename="Db.java")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [_ORA]
+
+    @pytest.mark.parametrize("password", ["${ORA_PASSWORD}", "$pw", "%s", "<password>"])
+    def test_quoted_placeholder_reports_the_host_only(self, password):
+        findings = _scan(f'url=jdbc:oracle:thin:svc_app/"{password}"@{_ORA}:1521/ORCL\n')
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [_ORA]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'url=jdbc:oracle:thin:svc_app/"Zr7OraSynth7x"',
+            'url=jdbc:oracle:thin:svc_app/"Zr7OraSynth7x"@',
+            f'url=jdbc:oracle:thin:svc_app/"Zr7OraSynth7x\n"@{_ORA}:1521/ORCL',
+            'url = "jdbc:oracle:thin:" + user + "/" + password + "@" + host',
+        ],
+    )
+    def test_quote_that_does_not_close_before_a_target(self, text):
+        assert _scan(text + "\n") == []
 
     def test_line_numbers(self):
         text = f"# config\n\nurl=jdbc:oracle:thin:svc_app/{_ORA_PW}@{_ORA}:1521/ORCL\n"
@@ -1033,6 +1075,11 @@ class TestEmailDetectorAndUrlPasswords:
     def test_oracle_forms(self, target):
         target = target.replace(_ORA, "ora-01.exampleco.nl")
         assert _emails(f"url=jdbc:oracle:thin:svc_app/{_ORA_PW}@{target}\n") == []
+
+    @pytest.mark.parametrize("password", _ORA_QUOTED.values(), ids=_ORA_QUOTED)
+    def test_quoted_oracle_password(self, password):
+        url = f'jdbc:oracle:thin:svc_app/"{password}"@ora-01.exampleco.nl:1521/ORCL'
+        assert _emails(f"url={url}\n") == []
 
     @pytest.mark.parametrize("url", _ADDRESS_IN_URL)
     def test_address_in_a_url_without_credentials_is_reported(self, url):

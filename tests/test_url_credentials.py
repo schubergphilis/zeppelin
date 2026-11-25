@@ -6,8 +6,11 @@ The plugins that use the module are tested end to end in
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
+from tests.test_secrets_regex import _time_limit, redos_guard
 from zeppelin.url_credentials import (
     ORACLE_PREFIX,
     UrlCredentials,
@@ -192,6 +195,23 @@ class TestParseOracle:
     def test_no_credentials(self, text):
         assert self._parse(text) is None
 
+    def test_quoted_password_is_what_stands_between_the_quotes(self):
+        text = f'url=jdbc:oracle:thin:svc_app/"Zr7Ora@frag.corp/Pw7x"@{HOST}:1521/ORCL\n'
+        url = self._parse(text)
+        assert url is not None
+        assert url.password == "Zr7Ora@frag.corp/Pw7x"
+        assert text[url.password_start :].startswith(url.password + '"@')
+        assert text[url.userinfo_end] == "@"
+        assert (url.hosts, url.readings) == ((HOST,), ())
+        assert text[url.start : url.end] == text[4:-1]
+
+    def test_nothing_is_read_past_the_next_connect_string(self):
+        first = f"jdbc:oracle:thin:a/Zr7One7x@(DESCRIPTION=(ADDRESS=(HOST={HOST})"
+        text = first + "jdbc:oracle:thin:b/Zr7Two7x@(DESCRIPTION=(ADDRESS=(HOST=db-02.corp)))"
+        url = self._parse(text)
+        assert url is not None
+        assert (url.end, url.hosts) == (len(first), (HOST,))
+
 
 class TestPasswordSpans:
     def test_spans_cover_password_through_the_userinfo_at_sign(self):
@@ -207,3 +227,27 @@ class TestPasswordSpans:
 
     def test_text_without_urls(self):
         assert password_spans("jan.devries@exampleco.nl\n") == []
+
+
+@redos_guard
+class TestRunningTime:
+    """A megabyte of connect strings on one line costs one pass."""
+
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            "jdbc:oracle:thin:u/p@(",
+            "JDBC:ORACLE:THIN:u/p@(",
+            "jdbc:oracle:thin:u/p@((((((((",
+            'jdbc:oracle:thin:u/"p"@(',
+            'jdbc:oracle:thin:u/"',
+            "jdbc:oracle:thin:u/p@h.nl:1521/s,",
+            "amqp://u:p@h.nl/x,",
+        ],
+    )
+    def test_one_megabyte_line(self, unit):
+        line = unit * (1_000_000 // len(unit)) + " jan.devries@exampleco.nl\n"
+        start = time.perf_counter()
+        with _time_limit(30.0):
+            password_spans(line)
+        assert time.perf_counter() - start < 5.0
