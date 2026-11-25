@@ -37,7 +37,7 @@ and `spacy.load(name)` tries, in order: the `blank:` prefix, `is_package(name)` 
 - Reporting a non-default `languages` list as scan narrowing. Decided in the issue to be part of the scan-narrowing report, which is its own issue.
 - Moving `languages` to the org layer. Decided against in the issue.
 - Verifying the model *version* in the CLI or TUI. The scan action does that for CI.
-- Defending an embedding application that puts the scanned repository on `sys.path`. Such a caller has already let the repository replace any module, `zeppelin` included.
+- Defending a launcher or environment that puts the working directory or the scanned repository on `sys.path`: `python -c` or `python -m` run inside the repository, a relative or empty `PYTHONPATH` entry, an embedding application. There a model package planted with its `dist-info` counts as installed and is imported (run during review: GREEN, and the package's code ran). The same setup lets the repository replace any module, `zeppelin`, `spacy` and `presidio_analyzer` included, so the model check is not where it can be closed; it is reported separately. The `zeppelin` console script is not affected (same repository: exit 255, nothing imported).
 - Changing how the engine is built, the TUI notification, or the scanner's cache behaviour.
 - Reworking the handling of failures other than a missing model. Two weaknesses of the existing handlers were seen while reading them and are left as they are, to be reported separately: an `ImportError` raised while an installed model package is imported is reported as a broken Zeppelin install, and the text of a spaCy exception can span several lines although the CLI promises one line.
 

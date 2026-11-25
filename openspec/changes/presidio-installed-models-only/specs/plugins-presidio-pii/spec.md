@@ -26,7 +26,7 @@ The PluginInitError message SHALL name every missing model with its language cod
 
 #### Boundary: what "installed" means
 
-A model is installed when the Python interpreter running Zeppelin finds a distribution of that name on its import path. The `zeppelin` command does not put the working directory or the scanned tree on that path. A caller that embeds Zeppelin with the scanned repository on its import path has already let that repository supply any module, Zeppelin's own included; this requirement does not defend against that.
+A model is installed when the Python interpreter running Zeppelin finds a distribution of that name on its import path. The `zeppelin` command does not put the working directory or the scanned tree on that path, so a model package committed to the scanned repository, complete with its metadata, is not installed. A launcher or environment that does put them there (`python -c` or `python -m` with the repository as working directory, a `PYTHONPATH` entry that is relative or empty, an application embedding Zeppelin) has already let that repository supply any module, Zeppelin's own included; this requirement does not defend against that.
 
 #### Boundary: models only
 
