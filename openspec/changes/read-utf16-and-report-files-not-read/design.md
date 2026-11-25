@@ -49,11 +49,13 @@ After decoding (always with `errors="replace"`), every U+0000 in the text become
 
 **Why 8 for "a few".** One NUL per KB of the window. With 32 expected NULs in a compressed stream, the chance of 8 or fewer is below one in a million. Measured on about 8,350 files of this machine that are binary today (`/usr`, `/opt`, `/etc`, the Python environment, the private corpus): 77 become text under rule 4, all smaller than 1.7 KB (tiny gzip files, loose git objects, two 258-byte `.npy` files), together 43 KB. Reading those costs nothing and they hold no text to match; a lower limit (1 or 2) only moves that number to 26 or 43 while refusing text with a handful of NUL-terminated strings. A ratio instead of a count was considered and dropped: the issue's own example is a 143-byte file with one NUL (0.7%), more NUL-dense than a compressed stream (0.4%).
 
-**The UTF-16 shape.** "A NUL in every second byte" holds exactly only for ASCII text. The rule tolerates other scripts by asking for evidence instead of purity. The byte order tried is the one in which more 16-bit units have a NUL high byte; `high` is that number. Three tests, cheapest first:
+**The UTF-16 shape.** "A NUL in every second byte" holds exactly only for ASCII text. The rule tolerates other scripts by asking for evidence instead of purity. Both byte orders are tried; `high` is the number of 16-bit units with a NUL high byte in the order at hand. Three tests, cheapest first:
 
 - The window decodes strictly as UTF-16 in that byte order (incremental decoder, so a surrogate pair cut by the window end is not an error).
 - The decoded text has no control character other than tab, LF, FF, CR. This is what rejects 16-bit binary data: compiled terminfo files (arrays of 16-bit numbers) passed a NUL-count-only rule in the measurement (206 files) and none pass with this check. It also rejects everything with a run of NULs, which is most binary formats.
 - `high` is larger than the number of units made of two printable ASCII bytes. 8-bit text read two bytes at a time consists almost entirely of such units, so text with a stray NUL (`abc<NUL>defgh…`: one unit with a NUL high byte, the rest ASCII pairs) and NUL-separated strings are not UTF-16, wherever their NULs happen to sit. In real UTF-16 text such units are rare outside Chinese and Japanese: Cyrillic, Greek, Arabic, Hebrew, Devanagari, Thai and Hangul have a high byte outside 0x20–0x7E.
+
+When both orders pass, the one with more spaces, tabs and line ends wins, then the one with more `high`; a full tie is not UTF-16. Taking the order with more NUL high bytes up front is not enough: U+2500, U+3000 and U+4E00 have a NUL *low* byte, and a table drawn with more box characters than it has ASCII letters counted 200 to 164 for the wrong order, passed the other tests there and decoded to noise. Line ends and spaces do not have that problem: read in the wrong order they would have to be U+0A00, U+0D00, U+2000 and U+0900.
 
 Measured on sample prose saved as UTF-16 without a mark, both byte orders: English, Dutch, Russian, Greek, Arabic, Hindi, Thai, Korean, text with emoji, a directory listing with U+2500 box characters, and CSV rows of Chinese and of Japanese names and addresses with ASCII delimiters are recognised. A count-only rule accepted NUL-separated `KEY=value` strings whose NULs all fell on odd positions and decoded them to noise; this rule calls them binary.
 
@@ -107,7 +109,7 @@ class FileNotRead:
     plugins: tuple[str, ...]  # plugins that did not read it, in execution order
 ```
 
-`ScanResult.files_not_read: list[FileNotRead]`, default empty, ordered by path. The requirement lives in `shared-data-models`, next to the other diagnostic fields of the result, because that is where a consumer reads what tells it whether the findings are complete. The reason codes are constants in `fileutil`; `models` holds the labels and `format_files_not_read()`, next to `format_skipped_plugins()`, so the CLI and the TUI print the same sentence.
+`ScanResult.files_not_read: list[FileNotRead]`, default empty, ordered by path. The requirement lives in `shared-data-models`, next to the other diagnostic fields of the result. No consumer inside Zeppelin acts on the list in this change: `zeppelin clean` judges an allow entry stale when no finding matches it, as it does today for a file that was not read; whether it should refuse there is a question of its own. The reason codes are constants in `fileutil`; `models` holds the labels and `format_files_not_read()`, next to `format_skipped_plugins()`, so the CLI and the TUI print the same sentence.
 
 ### 5. Output
 

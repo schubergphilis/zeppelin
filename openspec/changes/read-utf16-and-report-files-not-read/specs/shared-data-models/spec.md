@@ -2,7 +2,7 @@
 
 ### Requirement: scan-result-files-not-read
 
-`ScanResult` SHALL carry `files_not_read`, a list of `FileNotRead` that defaults to empty and is ordered by path: every scanned file whose content at least one plugin that ran asked the shared reader for and did not get. It is diagnostic only: it MUST NOT affect the TLP level, the findings, `counts` or the exit code. A consumer that needs to know whether a scan's findings are complete SHALL consult it next to `plugins_skipped` and `plugin_errors`.
+`ScanResult` SHALL carry `files_not_read`, a list of `FileNotRead` that defaults to empty and is ordered by path: every scanned file whose content at least one plugin that ran asked the shared reader for and did not get. It is diagnostic only: it MUST NOT affect the TLP level, the findings, `counts` or the exit code. It tells a consumer which files the findings do not cover, next to `plugins_skipped` and `plugin_errors`, which tell it which detectors they do not cover.
 
 #### Rule: FileNotRead
 
