@@ -138,7 +138,8 @@ The new tests go into one new file, `tests/test_presidio_model_packages.py`, for
 
 ## Risks / Trade-offs
 
-- [A setup that relied on the download fails with exit 255 after the upgrade] → Decided by the maintainer as a fix of the default path. The message gives the command; the release notes name the change; the scan action, the reusable workflow and the documented GitLab job already install the model.
+- [A setup that relied on the download fails with exit 255 after the upgrade] → Decided by the maintainer as a fix of the default path. The message gives the command; the scan action, the reusable workflow and the documented GitLab job already install the model.
+- [The release notes do not name the change by themselves] → The draft release is built from pull-request titles, and only a `!` title is listed as breaking (and forces a major version). The pull-request description carries the release-notes text and leaves the maintainer the choice between adding it to the draft by hand and a `!` title; see the workflow follow-up in tasks.md.
 - [The scan action's `Verify spaCy model` step and this check overlap] → They answer different questions: the action checks the exact pinned version, the plugin checks presence. The action's comment and the sentence of the `ci-scan-action` spec that mention the auto-download are corrected; the step stays.
 - [With gitleaks and the model both missing, the user meets the two errors one after the other] → Plugins run in name order and the first fatal error ends the scan. Unchanged; the README lists both prerequisites together.
 - [A fully cached scan does not notice that the model was removed] → Existing cache semantics, see decision 5.

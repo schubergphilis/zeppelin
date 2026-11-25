@@ -28,7 +28,7 @@
 - [ ] 4.1 (quality) `README.md` Quickstart: one sentence under the model step saying that a scan never downloads the model and stops with exit 255 and the install command when it is missing. Leave the exit-code sentence and tables alone. Verify: every statement about the model in the README matches the behaviour of the branch.
 - [ ] 4.2 (quality) `docs/QUICKSTART.md` and `docs/USERMANUAL.md`: the same statement where the model install is described; in the manual's Presidio section document `languages` (entries are language codes; each needs its model installed as a package; never downloaded, never loaded from a directory; the error and the two ways out). Leave the exit-code tables alone. Verify: `grep -n "languages" docs/USERMANUAL.md` shows the option documented, and the documented commands are the ones the message prints.
 - [ ] 4.3 (quality) `docs/design/ARCHITECTURE.md`: replace "failed auto-download" in the plugin overview with the installed-package rule. Verify: `grep -rn -i "auto-download" README.md docs` returns nothing.
-- [ ] 4.4 (engine) `.github/actions/scan/action.yml`: correct the comment on the `Verify spaCy model` step, which says presidio would auto-download a model. Comment only; no step changes. The matching sentence of the `ci-scan-action` spec is corrected by this change's delta (`dependency-caching`). Verify: `tests/test_scan_action_cache.py` and `tests/test_download_digests.py` pass; `grep -rn -i "auto-download" .github openspec/specs` shows only the retained scenario name in `plugins-presidio-pii`.
+- [ ] 4.4 (engine) `.github/actions/scan/action.yml`: correct the comment on the `Verify spaCy model` step, which says presidio would auto-download a model. Comment only; no step changes. The matching sentence of the `ci-scan-action` spec is corrected by this change's delta (`dependency-caching`). Verify: `tests/test_scan_action_cache.py` and `tests/test_download_digests.py` pass; `grep -rn -i "auto-download" .github` returns nothing.
 
 ## 5. Verify
 
@@ -41,6 +41,7 @@
 
 ## Workflow follow-up
 
-- Archive the change and sync the deltas into `openspec/specs/plugins-presidio-pii/spec.md` and `openspec/specs/ci-scan-action/spec.md`; compare the synced specs with the deltas requirement by requirement.
+- Archive the change and sync the deltas into `openspec/specs/plugins-presidio-pii/spec.md` and `openspec/specs/ci-scan-action/spec.md`; compare the synced specs with the deltas requirement by requirement. After the sync, `grep -rn -i "auto-download" openspec/specs` shows only the retained scenario name in `plugins-presidio-pii`.
 - Add the allow entries the archived scenarios need, at the agreed position in `.zeppelin-allow`, in a separate commit.
 - Open the pull request as a draft, stacked on the Quickstart documentation branch.
+- Release notes: the draft release is built from pull-request titles alone, and a `fix(...)` title lists this change under bug fixes with a patch bump. Put a "Release notes" paragraph in the pull-request description that names the behaviour change (a setup that relied on the download gets exit 255 until it installs the model; a `languages` entry must be a language code), and tell the maintainer that it has to be added to the draft release by hand, or the title given a `!`, which makes the next release a major one. That choice is the maintainer's.
