@@ -90,6 +90,21 @@ class TestParseUrl:
         assert _parse("postgres://svc:Zq8Pw7x@fd00:10::5/app").hosts == ("fd00",)
         assert _parse("postgres://svc:Zq8Pw7x@[fd00:10::5/app").hosts == ()
 
+    def test_earlier_at_signs_are_kept_as_readings(self):
+        text = "https://ci:Zr7Pw7x@api.exampleco.nl/users/$USER@exampleco.nl/keys"
+        url = _parse(text)
+        assert url.hosts == ("exampleco.nl",)
+        assert url.password == "Zr7Pw7x@api.exampleco.nl/users/$USER"
+        assert url.readings == (("Zr7Pw7x", len(text)),)
+
+    def test_single_reading(self):
+        assert _parse(f"postgres://svc:Zq8@Pw:7x@{HOST}/app").readings == ()
+
+    def test_at_most_eight_readings(self):
+        url = _parse("amqp://u:Zq8Pw7x" + "@a/" * 50 + "@h.nl")
+        assert len(url.readings) == 8
+        assert url.readings[0] == ("Zq8Pw7x", url.end)
+
     def test_nested_url_ends_the_first(self):
         text = "amqp://u:Zq8One7x@h1.corp:5672,amqp://u:Zq8Two7x@h2.corp:5672"
         first = _parse(text)

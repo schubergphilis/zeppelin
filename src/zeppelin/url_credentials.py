@@ -26,6 +26,9 @@ whatever precedes the ``@`` that is followed by the real host:
   second URL. A blank is crossed only when that word is the last thing on the
   line or in the string and the token does not end in ``,`` or ``;``:
   ``URL ops@host`` in running text is two things.
+- The chosen ``@`` decides the host, not whether there is a password. It may
+  lie in the path (``.../users/$USER@exampleco.nl``), so the earlier candidates
+  are kept as ``readings`` and the caller judges each of them.
 
 What is deliberately not read as credentials:
 
@@ -47,7 +50,9 @@ What is deliberately not read as credentials:
 
 Known limits: a password containing ``://`` (the URL is cut before the nested
 scheme, so that two URLs in one comma-separated list are two URLs); a password
-with two or more blanks, or with ``</``; a URL literal split across lines.
+with two or more blanks, or with ``</``; a URL literal split across lines; a
+templated host behind a host-shaped fragment (``...@frag.corp/x@${DB_HOST}``:
+a template is not a candidate, so the fragment is the host).
 
 Everything here runs in time linear in the text: URLs are located by their
 ``://``, each one is cut at the next ``://``, and the search past the end of a
@@ -73,6 +78,9 @@ _MAX_EXTENSION = 512
 # How much of an Oracle connect string, and of its connect descriptor, is read.
 _MAX_ORACLE = 512
 _MAX_DESCRIPTOR = 4096
+
+# How many earlier "@" are kept as other readings of a URL.
+_MAX_READINGS = 8
 
 # How much of the line after a host is searched for another "@".
 _MAX_LINE_TAIL = 4096
@@ -133,6 +141,12 @@ class UrlCredentials:
     ``host_certain`` is false when a second ``@`` inside the URL could have
     ended the userinfo instead, or the port is not a port. It says nothing
     about the text after ``host_end``: see ``host_is_certain``.
+
+    ``readings`` are the other ways to read the URL: ``(password, end)`` for
+    each earlier ``@`` that is followed by a host. ``password`` and ``end``
+    are the reading up to the chosen ``@``; whether a password is real has to
+    be asked of every reading, because the chosen one may run through a path
+    (``https://ci:<pw>@api.exampleco.nl/users/$USER@exampleco.nl``).
     """
 
     start: int
@@ -144,6 +158,7 @@ class UrlCredentials:
     hosts: tuple[str, ...]
     host_certain: bool
     host_end: int
+    readings: tuple[tuple[str, int], ...] = ()
 
 
 def _scheme_start(text: str, sep: int, floor: int = 0) -> int | None:
@@ -277,6 +292,28 @@ def _extended_end(text: str, base_end: int, region_end: int) -> int:
     return end
 
 
+def _earlier_readings(
+    text: str,
+    rest: int,
+    candidates: list[tuple[re.Match[str], str, bool]],
+    userinfo_end: int,
+    sep: str,
+    base_end: int,
+    search_end: int,
+) -> tuple[tuple[str, int], ...]:
+    """``(password, end of the URL)`` for the first candidates before the chosen one."""
+    readings = []
+    for match, _host, _named in candidates[:_MAX_READINGS]:
+        if match.start() >= userinfo_end:
+            break
+        password, _start = _split_password(text, rest, match.start(), sep)
+        if password:
+            inside = match.end() <= base_end
+            end = base_end if inside else _TOKEN.match(text, match.end(), search_end).end()
+            readings.append((password, end))
+    return tuple(readings)
+
+
 def _no_userinfo(authority: str) -> bool:
     return "@" not in authority and all(_HOSTPORT.fullmatch(part) for part in authority.split(","))
 
@@ -387,7 +424,16 @@ def _parse_url(text: str, sep: int) -> UrlCredentials | None:
     end = _TOKEN.match(text, match.end(), search_end).end()
     certain = len(candidates) == 1 and _valid_port(match["port"])
     return UrlCredentials(
-        start, end, scheme, userinfo_end, password, password_start, (host,), certain, match.end()
+        start,
+        end,
+        scheme,
+        userinfo_end,
+        password,
+        password_start,
+        (host,),
+        certain,
+        match.end(),
+        _earlier_readings(text, rest, candidates, userinfo_end, ":", base_end, search_end),
     )
 
 

@@ -306,6 +306,16 @@ class TestNotCredentials:
 # ---------------------------------------------------------------------------
 
 
+# Paths with an "@" behind something a placeholder test matches.
+_VARIABLE_PATHS = {
+    "shell-variable": "/v1/users/$USER@exampleco.nl/keys",
+    "braced-variable": "/v1/users/${USER_ID}@exampleco.nl",
+    "test-suffix": "/v1/users/feature-test@exampleco.nl",
+    "template": "/v1/users/{{ user }}@exampleco.nl".replace(" ", ""),
+    "query": "/v1/keys#owner-example@exampleco.nl",
+}
+
+
 class TestShapesThatBreakASimplerImplementation:
     """SPEC: plugins-secrets-regex/url-userinfo-parsing"""
 
@@ -373,6 +383,27 @@ class TestShapesThatBreakASimplerImplementation:
         findings = _scan(f"URL={url}\n")
         assert [f.match for f in _secrets(findings)] == [url]
         assert _hosts(findings) == ["exampleco.nl"]
+
+    @pytest.mark.parametrize("scheme", ["https", "postgres"])
+    @pytest.mark.parametrize("path", _VARIABLE_PATHS.values(), ids=_VARIABLE_PATHS)
+    def test_password_is_reported_when_the_path_looks_like_a_placeholder(self, scheme, path):
+        """Was not reported: the chosen "@" lies in the path, and a variable or
+        a "-test" suffix there made the whole reading a placeholder."""
+        url = f"{scheme}://deploy:Zq8SynthPw3x@api.exampleco.nl{path}"
+        findings = _scan(f'curl "{url}"\n', filename="deploy.sh")
+        assert [f.match for f in _secrets(findings)] == [url]
+
+    @pytest.mark.parametrize("path", _VARIABLE_PATHS.values(), ids=_VARIABLE_PATHS)
+    def test_placeholder_password_stays_unreported_whatever_the_path(self, path):
+        assert _secrets(_scan(f"curl https://deploy:${{TOKEN}}@api.exampleco.nl{path}\n")) == []
+
+    def test_match_is_the_url_of_the_reading_that_holds_the_password(self):
+        """The password ends at the first "@": the second reading is a
+        placeholder ("-test"), and its text is not part of the finding."""
+        first = f"amqp://svc_app:Zq8Head@{FRAGMENT}"
+        findings = _scan(f"BROKER_URL={first}>x-test@{HOST}:5672/vhost\n")
+        assert [f.match for f in _secrets(findings)] == [first]
+        assert _hosts(findings) == [HOST]
 
     def test_bare_word_after_a_named_host_is_not_the_host(self):
         url = f"sftp://deploy:Zq8RefSynth7x@{HOST}/home/svc@exampleco/drop"

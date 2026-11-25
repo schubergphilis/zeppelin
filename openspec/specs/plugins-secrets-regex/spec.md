@@ -171,6 +171,10 @@ The same split is used by `plugins-regex-pii` / `email-detection`, so that `pass
 - When no `@` is followed by a host (a templated host, a non-numeric port, a bare IPv6 address), the authority is split at its last `@`, as a URL parser does. A password with `/`, `?` or `#` in front of a templated host (`@${MQ_HOST}`) is found the same way.
 - A URI ends where the next scheme in the same token begins: two URIs in a comma-separated list are two URIs.
 
+#### Rule: every reading is judged
+
+The `@` chosen above decides the host. Whether the URI holds a real password is asked of every reading: the one up to the chosen `@`, and the one up to each earlier candidate (the first eight). A URI is reported when any reading holds a real password under the rules of `connection-string-detection`, because the chosen `@` may lie in the path, where a variable or a placeholder-shaped word says nothing about the password in front of it. The SECRET finding's match is the URI as the reading that holds the password delimits it: for readings inside one token that is the whole token; a reading that ends before a stop character ends there.
+
 #### Rule: what is not a userinfo
 
 - An authority that is a plain `host[:port]`, or a comma-separated list of them, however many `@` follow in the path, query or fragment.
@@ -213,6 +217,19 @@ The same split is used by `plugins-regex-pii` / `email-detection`, so that `pass
 - THEN the SECRET finding's match ends with "/app" (or "/app,")
 - AND the INFRASTRUCTURE finding's match is "db-01.corp.exampleco.internal"
 
+#### Scenario: variable or placeholder-shaped word in the path
+
+- GIVEN a line "curl https://deploy:Zq8SynthPw3x@api.exampleco.nl/v1/users/$USER@exampleco.nl/keys", or the same URI ending in "/users/${USER_ID}@exampleco.nl" or "/users/feature-test@exampleco.nl"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding is produced whose match is the whole URI
+
+#### Scenario: the reading that holds the password ends before a stop character
+
+- GIVEN a line "BROKER_URL=amqp://svc_app:Zq8Head@frag.corp.exampleco.internal>x-test@mq-01.corp.exampleco.internal:5672/vhost"
+- WHEN the connection-string detector runs
+- THEN the SECRET finding's match is "amqp://svc_app:Zq8Head@frag.corp.exampleco.internal"
+- AND the INFRASTRUCTURE finding's match is "mq-01.corp.exampleco.internal"
+
 #### Scenario: two URIs on one line
 
 - GIVEN a line "URLS=postgres://svc_a:Zq8FirstSynth7x@db-01.corp.exampleco.internal/app,redis://:Zq8SecondSynth7x@cache-01.corp.exampleco.internal:6379/0"
@@ -247,7 +264,11 @@ The same split is used by `plugins-regex-pii` / `email-detection`, so that `pass
 
 #### Known tradeoff: an e-mail address in the path of a credentialed URI
 
-`sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` has the shape of a password containing `@files.exampleco.nl/home/jan.devries`. The SECRET finding is produced either way; the host reported is the last one (`exampleco.nl`) and the e-mail address is not reported.
+`sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` has the shape of a password containing `@files.exampleco.nl/home/jan.devries`. The SECRET finding is produced either way, also when the address or the path in front of it holds a variable; the host reported is the last one (`exampleco.nl`) and the e-mail address is not reported.
+
+#### Known tradeoff: a templated host behind a host-shaped password fragment
+
+In `postgres://svc:Zq8Head@frag.corp.exampleco.internal/Pw3xTail@${DB_HOST}:5432/app` the real host is a template, which is not a candidate, so the only host-shaped text is the fragment: the SECRET finding is produced and the INFRASTRUCTURE finding's match is `frag.corp.exampleco.internal`, without a class.
 
 #### Known limits
 
