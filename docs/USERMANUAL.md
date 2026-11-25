@@ -1898,7 +1898,7 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, `--summary-json-out` cannot be written, the scan output on stdout could not be written in full (for example piped into `head`, or a full disk), or Zeppelin crashed (the message names the crash report it saved) |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, `--summary-json-out` cannot be written, the scan output on stdout could not be written in full (for example piped into `head`, closed, or on a full disk), or Zeppelin crashed (the message names the crash report it saved) |
 | 130  | —         | The scan was interrupted (Ctrl-C); no TLP classification was produced |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".

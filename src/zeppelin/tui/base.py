@@ -54,9 +54,10 @@ def edited(original: str, submitted: str) -> str:
 
     The field shows the terminal-safe spelling of *original*. Submitted as it
     was shown, it stands for *original* itself, so confirming without typing
-    never rewrites a stored value. Changed text is taken as typed.
+    never rewrites a stored value. Changed text is taken as typed. Surrounding
+    whitespace is no change: every caller strips it before saving.
     """
-    return original if submitted == terminal_safe(original) else submitted
+    return original if submitted.strip() == terminal_safe(original).strip() else submitted
 
 
 class ZeppelinScreen(Screen):

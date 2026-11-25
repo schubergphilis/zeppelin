@@ -921,6 +921,17 @@ class TestUnchangedEditKeepsValue:
             tomllib.loads(allow_file.read_text(encoding="utf-8"))["allow"][0]["reason"] == reason
         )
 
+    def test_added_whitespace_is_no_change(self, tmp_path):
+        import tomllib
+
+        reason = f"esc{ESC}here"
+        allow_file = self._allow_file(tmp_path, reason)
+        # A trailing space is stripped on save, so the reason is still the stored one.
+        self._edit_reason(tmp_path, "end", "space")
+        assert (
+            tomllib.loads(allow_file.read_text(encoding="utf-8"))["allow"][0]["reason"] == reason
+        )
+
     def test_changed_reason_is_saved_as_typed(self, tmp_path):
         import tomllib
 
@@ -977,4 +988,5 @@ class TestUnchangedEditKeepsValue:
 
         original = f"value{ESC}[2J"
         assert _submit(original, "value\\x1b[2J") == [original]
+        assert _submit(original, " value\\x1b[2J ") == [original]
         assert _submit(original, "value\\x1b[2J!") == ["value\\x1b[2J!"]

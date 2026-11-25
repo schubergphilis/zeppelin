@@ -40,7 +40,8 @@ before it exits. Click's default for an interrupt is 1, which reads as AMBER.
 The scan command SHALL exit with code 255, with one line on stderr naming the
 error and without a traceback or crash file, when any write or flush of its
 output to stdout fails (for example a pipe closed by `head`, or a full disk),
-while rendering or when stdout is flushed at exit. The scan output on stdout is
+while rendering or when stdout is flushed at exit, and when stdout is closed
+(`>&-`). A closed stderr (`2>&-`) does not change the exit code. The scan output on stdout is
 then incomplete, so no TLP exit code is given. Click's
 `Abort`, `EOFError` and non-usage `ClickException` paths SHALL also exit 255
 from scan; usage errors keep Click's exit 2.
