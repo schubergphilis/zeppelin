@@ -366,7 +366,7 @@ For each invalid entry, the system SHALL log a warning naming the allow file, th
 
 #### Scenario: a key that differs only in case or by a look-alike letter is unknown
 
-- GIVEN an entry that spells `match` as `Match`, or with a Cyrillic "а" (U+0430) in place of the Latin "a"
+- GIVEN an entry that spells `match` as `Match`, or with the Cyrillic small letter a (U+0430) in place of the Latin "a"
 - WHEN allow-list resolution runs
 - THEN the entry is skipped
 - AND the warning shows the key as written, the Cyrillic letter as `\u0430`, and suggests `match`
