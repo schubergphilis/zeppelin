@@ -2258,10 +2258,20 @@ class TestDebugLogsMaskMatchedText:
         assert {f.match for f in findings} >= {"Klaus Mueller", "Jan de Vries"}
 
         # The tier line is still there to debug with — masked.
-        assert "PERSON 'Kla**********' assigned Tier" in caplog.text
-        assert "PERSON 'Jan*********' assigned Tier" in caplog.text
+        assert "PERSON '*************' assigned Tier" in caplog.text
+        assert "PERSON '************' assigned Tier" in caplog.text
+        assert "Kla" not in caplog.text
+        assert "Jan" not in caplog.text
         assert "Mueller" not in caplog.text
         assert "de Vries" not in caplog.text
+
+    def test_name_shaped_piece_of_a_password_is_logged_without_a_character(self, caplog):
+        """A candidate is logged before the scan knows its line holds a credential."""
+        with caplog.at_level("DEBUG", logger="zeppelin.plugins.presidio_pii"):
+            _scan_text('admin_password = "Klaus Mueller Zq8R7x"')
+        assert "PERSON '*************' assigned Tier" in caplog.text
+        for piece in ("Kla", "Mue", "Zq8"):
+            assert piece not in caplog.text
 
     def test_hint_penalty_line_is_logged_masked(self, caplog):
         with caplog.at_level("DEBUG", logger="zeppelin.plugins.presidio_pii"):
@@ -2272,7 +2282,7 @@ class TestDebugLogsMaskMatchedText:
         penalty = [r for r in caplog.records if "hint penalty" in r.getMessage()]
         assert penalty, "expected the hint penalty to be logged"
         assert all("Klaus Mueller" not in r.getMessage() for r in penalty)
-        assert "PERSON 'Kla**********'" in penalty[0].getMessage()
+        assert "PERSON '*************'" in penalty[0].getMessage()
 
 
 class TestRejectionLogsMaskMatchedText:
@@ -2291,9 +2301,9 @@ class TestRejectionLogsMaskMatchedText:
             # Single-word PERSON: seven characters, none shown.
             ("PERSON", "Thanks, Mueller", "Mueller", "'*******'"),
             # Fails name validation.
-            ("PERSON", "Reviewed by Klaus_Mueller2", "Klaus_Mueller2", "'Kla***********'"),
+            ("PERSON", "Reviewed by Klaus_Mueller2", "Klaus_Mueller2", "'**************'"),
             # Fails location validation.
-            ("LOCATION", "TZ=Europe/Amsterdam", "Europe/Amsterdam", "'Euro************'"),
+            ("LOCATION", "TZ=Europe/Amsterdam", "Europe/Amsterdam", "'****************'"),
         ],
     )
     def test_rejected_candidate_is_logged_masked(self, caplog, entity_type, text, span, logged):

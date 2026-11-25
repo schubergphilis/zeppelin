@@ -78,14 +78,14 @@ class TestMask:
         f = _finding()
         assert mask(SECRET) == f.redacted_match() == "****************"
 
-    def test_text_known_not_to_be_a_credential_masks_like_a_finding_of_that_kind(self):
-        f = _finding(category=Category.PII)
-        assert mask(SECRET, secret=False) == f.redacted_match() == "Zq8S************"
+    def test_caller_cannot_ask_for_a_prefix(self):
+        # Text without a finding is masked before anything is known about it.
+        with pytest.raises(TypeError):
+            mask(SECRET, secret=False)
 
-    @pytest.mark.parametrize("text", ["", "a", "abcd", "abcdefg"])
-    @pytest.mark.parametrize("secret", [True, False])
-    def test_short_text_is_fully_masked(self, text, secret):
-        assert mask(text, secret=secret) == "*" * len(text)
+    @pytest.mark.parametrize("text", ["", "a", "abcd", "abcdefg", "jan.devries@exampleco.nl"])
+    def test_text_of_any_length_is_fully_masked(self, text):
+        assert mask(text) == "*" * len(text)
 
 
 # --- URL credential scrub ----------------------------------------------------

@@ -96,16 +96,15 @@ _URL_REST_RE = re.compile(r"[^\s\"'`<>]+")
 _MAX_PORT = 65535
 
 
-def mask(text: str, *, secret: bool = True) -> str:
-    """Mask ``text`` the way ``Finding.redacted_match`` masks a match.
+def mask(text: str) -> str:
+    """Mask text that is not a finding's match: asterisks, one per character.
 
     For call sites that hold matched text but no ``Finding``: a plugin logging
-    a candidate it is about to reject, an allow entry. Such text shows nothing
-    unless the caller knows it is not a credential and says so
-    (``secret=False``), in which case it keeps the prefix a finding of that
-    kind would.
+    a candidate, an allow entry. Nothing says such text is not a credential,
+    or a piece of one (a candidate is logged before the scan knows what else
+    is on its line), so no prefix is shown.
     """
-    return mask_match(text, secret=secret)
+    return mask_match(text, secret=True)
 
 
 def is_plain_host(host: str) -> bool:

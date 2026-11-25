@@ -1956,7 +1956,7 @@ No output of the `scan` command SHALL carry a finding's own raw match, or plugin
 - `--format sarif` SHALL emit the description projection in `results[].message.text` and `tool.driver.rules[].shortDescription.text`.
 - The terminal table and the plain text output print neither `description` nor `metadata`; they SHALL continue to print only the redacted match.
 - `--format result-json` and `--summary-json-out` carry no finding-level detail (see `output-formats`).
-- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
+- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged as asterisks only, one per character: a log line is written before the pipeline knows whether the candidate is a piece of a credential. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
 
 #### Rule: a credential finding carries no host
 
@@ -2041,8 +2041,15 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 - GIVEN a file in which a person name is detected and reported as "Kla**********"
 - WHEN the user runs `zeppelin scan --verbose`
-- THEN the DEBUG lines on stderr name the candidate as "Kla**********"
+- THEN the DEBUG lines on stderr name the candidate as thirteen asterisks
 - AND the full name does not occur anywhere on stderr
+
+#### Scenario: verbose logging of a name-shaped piece of a password
+
+- GIVEN a file containing `admin_password = "Klaus Mueller Zq8R7x"`
+- WHEN the user runs `zeppelin scan --verbose`
+- THEN the DEBUG line for the person-name candidate names it as thirteen asterisks
+- AND neither "Kla" nor "Zq8" occurs anywhere on stderr
 
 #### Scenario: cache written by an older plugin version is not replayed
 

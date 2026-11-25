@@ -187,12 +187,11 @@ class TestOneImplementation:
     """Every masked form comes from ``mask_match``."""
 
     @pytest.mark.parametrize("length", [*LENGTHS, 0])
-    def test_mask_for_log_lines_agrees_with_a_finding(self, length):
+    def test_mask_for_log_lines_agrees_with_a_secret_finding(self, length):
         text = _value("pii", length) if length else ""
         assert mask(text) == _finding(Category.SECRET, text).redacted_match()
-        assert mask(text, secret=False) == _finding(Category.PII, text).redacted_match()
         assert mask(text) == mask_match(text, secret=True)
-        assert mask(text, secret=False) == mask_match(text, secret=False)
+        assert mask_match(text, secret=False) == _finding(Category.PII, text).redacted_match()
 
     @pytest.mark.parametrize("length", [*LENGTHS, 0])
     def test_text_of_unknown_kind_shows_no_character(self, length):
@@ -213,9 +212,9 @@ class TestOneImplementation:
         text = "jan.devries@exampleco.nl"
         expected = "j" + "*" * 23
         assert _finding(Category.PII, text).redacted_match() == expected
-        assert mask(text, secret=False) == expected
-        # Credentials and allow entries do not consult the prefix rule at all.
+        # Credentials, log lines and allow entries do not consult the prefix rule.
         assert _finding(Category.SECRET, text).redacted_match() == "*" * 24
+        assert mask(text) == "*" * 24
         assert redact_match(text) == "*" * 24
 
 

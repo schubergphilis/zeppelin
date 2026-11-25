@@ -134,8 +134,8 @@ The system SHALL provide one function that returns matched text as reports print
 
 A finding whose natural TLP level is RED (`Category.SECRET`, or a cardholder-PAN rule id; see `pipeline-classification` / `category-determines-tlp`) SHALL be masked completely, whatever its length. So SHALL:
 
-- a finding the pipeline has flagged as reported where a RED finding is (`pipeline-classification` / `secret-line-masking`);
-- text whose category nobody states: the match of an allow entry, which names a rule and not a category, and text masked for a log line unless the caller says it is not a credential.
+- a finding the pipeline has flagged as a possible piece of a RED finding (`pipeline-classification` / `secret-line-masking`);
+- text that is not a finding's match: the match of an allow entry, which names a rule and not a category, and a candidate a plugin names in a log line, which is logged before the pipeline knows what else is on its line.
 
 Rationale: the masked form is published where the value itself must never be (a CI log, a dashboard). A prefix of a credential is part of the value it protects: four characters are most of a short password and shorten the search for a long one. A card number is RED for the same reason a credential is, and its first digits identify the issuer rather than the card, so they do not help to recognise it either. What identifies a RED finding to a reader is its rule, file, line and length.
 
@@ -197,10 +197,9 @@ The masked text SHALL have exactly the length of the match in its printable spel
 
 #### Scenario: text without a category
 
-- GIVEN the text "jan.devries@exampleco.nl" from an allow entry, or passed to the log-line mask without a statement that it is not a credential
+- GIVEN the text "jan.devries@exampleco.nl" from an allow entry, or named in a log line
 - WHEN it is masked
 - THEN the result is twenty-four asterisks
-- AND the log-line mask told that the text is not a credential returns "jan.********************"
 
 ### Requirement: finding-required-fields
 
@@ -516,7 +515,7 @@ The metadata projection SHALL be default-deny:
 
 The value of a declared key, and the description, SHALL additionally be scrubbed before printing:
 
-- every occurrence of the finding's own raw match SHALL be replaced by asterisks, one per character and no visible prefix, for a match of any length and a finding of any category. The prefix of a match is printed once, as the redacted match. The projection therefore depends on the finding alone, which the scan cache relies on: it stores the projection before the pipeline knows what else was found on the line (`pipeline-classification` / `secret-line-masking`);
+- every occurrence of the finding's own raw match SHALL be replaced by asterisks, one per character and no visible prefix, for a match of any length and a finding of any category. The prefix of a match is printed once, as the redacted match. The projection therefore depends on the finding alone, which the scan cache relies on: it stores the projection before the pipeline knows what else was found in the file (`pipeline-classification` / `secret-line-masking`);
 - in every URL-shaped token (`scheme://...`), the userinfo — everything between `://` and the last `@` of the token — and everything from the first `?` or `#` SHALL be replaced by `***`.
 
 Scrubbing SHALL recurse into lists and mappings (including mapping keys). Booleans, numbers and null under a declared key SHALL be emitted unchanged. A value that is not a JSON scalar or container SHALL be converted to text and scrubbed as a string.
