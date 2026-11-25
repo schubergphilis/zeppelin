@@ -8,7 +8,7 @@ Zeppelin requires Python 3.13 or later The distribution is named `zeppelin-scann
 pip install "zeppelin-scanner @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
 ```
 
-Or from a clone, from the repository root:
+Or, from the root of a Zeppelin clone:
 
 ```bash
 pip install .
