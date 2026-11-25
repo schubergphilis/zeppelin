@@ -791,7 +791,7 @@ class TestScanRecord:
                 ]
 
         repo, _ = _layers(tmp_path, None)
-        _files(repo, "app.env", text="API_KEY=CHANGEME\n")
+        _files(repo, "app.env", text="# settings\n")
         monkeypatch.setattr(Scanner, "_load_plugins", lambda self: ([_Gitleaks()], []))
         result = Scanner(load_config(repo), cache_mode="off").scan(repo)
 

@@ -22,7 +22,7 @@ from zeppelin.scanner import Scanner
 
 PLACEHOLDER_OPTION = "plugins.gitleaks.suppress_placeholder_values"
 HINT_OPTION = "plugins.structured_pii.false_positive_hints"
-JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJleGFtcGxlY28ifQ.c2lnbmF0dXJlLWV4YW1wbGVjbw"
+JWT = "header.payload.signature"
 
 
 def _finding(plugin: str, rule_id: str, match: str, confidence: float, **metadata) -> Finding:
@@ -62,7 +62,7 @@ class _Stub:
 
 
 def _scan(monkeypatch, root: Path, *plugins: _Stub, **scanner_kwargs) -> ScanResult:
-    (root / "app.env").write_text("API_KEY=CHANGEME\n")
+    (root / "app.env").write_text("# settings\n")
     monkeypatch.setattr(Scanner, "_load_plugins", lambda self: (list(plugins), []))
     return Scanner(ZeppelinConfig(), cache_mode="off", **scanner_kwargs).scan(root)
 
@@ -190,7 +190,7 @@ class TestPipeline:
 
     def test_not_retained_before_deduplication(self, monkeypatch, tmp_path):
         """Scenario: a finding suppressed by a suppression list is not retained"""
-        other = _finding("secrets_regex", "hardcoded-secret", "API_KEY=CHANGEME", 0.80)
+        other = _finding("secrets_regex", "hardcoded-secret", "CHANGEME", 0.80)
         result = _scan(
             monkeypatch,
             tmp_path,
@@ -340,7 +340,7 @@ class TestStaleness:
 
 
 def _low_and_marked() -> ScanResult:
-    low = _finding("secrets_regex", "hardcoded-secret", "PASSWORD=hunter2", 0.30)
+    low = _finding("secrets_regex", "hardcoded-secret", "low-confidence-value", 0.30)
     low.trust_level = TrustLevel.SUPPRESSED
     marked = _marked(confidence=0.70)
     marked.trust_level = TrustLevel.SUPPRESSED

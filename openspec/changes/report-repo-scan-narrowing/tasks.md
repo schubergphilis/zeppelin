@@ -4,7 +4,7 @@ The change `report-suppression-list-findings` is implemented first; this change 
 
 ## 1. Reproduce and measure
 
-- [ ] 1.1 (quality) Reproduce on the unmodified code with the real CLI: one file with a synthetic token, an e-mail address and a BSN, scanned without configuration and with each setting of the table in `proposal.md`. Verify: the results and the missing traces match the table; correct the table if they differ.
+- [x] 1.1 (quality) Reproduce on the unmodified code with the real CLI: one file with a synthetic token, an e-mail address and a BSN, scanned without configuration and with each setting of the table in `proposal.md`. Verify: the results and the missing traces match the table; correct the table if they differ.
 - [x] 1.2 (quality) Record the baseline: time and JSON findings of a `--no-cache` scan of a checkout of this repository and of the private sample corpus on the code before both changes, and the time of the discovery walk on both trees and on a generated tree with 100,000 files under a directory that the repository's own `exclude_paths` covers. Verify: the JSON files and the timings are kept for the comparisons in 3.4 and 5.2.
 
 ## 2. Configuration record (`shared-config`)
@@ -29,7 +29,7 @@ The change `report-suppression-list-findings` is implemented first; this change 
 
 ## 5. Verification
 
-- [ ] 5.1 (quality) Run `pytest tests/test_corpus_regression.py`. Verify: it passes without a change to `tests/corpus/expected-findings.tsv` beyond what the first change committed; this change alters no finding.
-- [ ] 5.2 (quality) Scan the checkout and the private sample corpus again with `--no-cache` and compare with the scan after the first change. Verify: every finding (active, allowed, suppressed) is identical, the only difference in the JSON is the added `narrowed_by_repo_config` member, and the scan time is reported next to the baseline.
-- [ ] 5.3 (quality) Repeat 1.1 with both changes through the real CLI, terminal and `--format json`, with and without a warm cache. Verify: every row of the table now leaves a trace (the line and the JSON member, and for the suppression lists the suppressed finding that names its option), a repository without configuration prints no new line, and the exit codes are those of 1.1.
-- [ ] 5.4 (quality) `ruff check` and `ruff format --check` on `src`, `tests`, `scripts`; `openspec validate --specs`; the dogfood scan of the branch shows 0 active findings after the allow entries for the new fixtures of both changes are added in a separate commit. Verify: all four commands succeed.
+- [x] 5.1 (quality) Run `pytest tests/test_corpus_regression.py`. Verify: it passes without a change to `tests/corpus/expected-findings.tsv` beyond what the first change committed; this change alters no finding.
+- [x] 5.2 (quality) Scan the checkout and the private sample corpus again with `--no-cache` and compare with the scan after the first change. Verify: every finding (active, allowed, suppressed) is identical, the only difference in the JSON is the added `narrowed_by_repo_config` member, and the scan time is reported next to the baseline.
+- [x] 5.3 (quality) Repeat 1.1 with both changes through the real CLI, terminal and `--format json`, with and without a warm cache. Verify: every row of the table now leaves a trace (the line and the JSON member, and for the suppression lists the suppressed finding that names its option), a repository without configuration prints no new line, and the exit codes are those of 1.1.
+- [x] 5.4 (quality) `ruff check` and `ruff format --check` on `src`, `tests`, `scripts`; `openspec validate --specs`; the dogfood scan of the branch shows 0 active findings after the allow entries for the new fixtures of both changes are added in a separate commit. Verify: all four commands succeed.
