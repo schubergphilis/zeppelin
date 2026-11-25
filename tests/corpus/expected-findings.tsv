@@ -14,10 +14,10 @@ plugins: credential_files, gitleaks, infrastructure, presidio_pii, regex_pii, se
 tlp: red
 files scanned: 38
 files without findings: certs/server.crt, config/.env.example, config/.htpasswd, config/config
-findings: 704 active, 1 allowed, 16 suppressed
-secret: 72 active, 0 allowed, 0 suppressed
-pii: 542 active, 1 allowed, 16 suppressed
-infrastructure: 90 active, 0 allowed, 0 suppressed
+findings: 712 active, 1 allowed, 16 suppressed
+secret: 76 active, 0 allowed, 0 suppressed
+pii: 544 active, 1 allowed, 16 suppressed
+infrastructure: 92 active, 0 allowed, 0 suppressed
 custom: 0 active, 0 allowed, 0 suppressed
 trust of active findings: 670 confirmed, 41 review, 1 low
 
