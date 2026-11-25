@@ -43,20 +43,19 @@ None.
 
 ### Modified Capabilities
 
-- `shared-config`: which options of the repository layer narrow a scan, and against which baseline.
-- `shared-data-models`: the scan result records the narrowing of a scan.
-- `pipeline-scanning`: findings suppressed by a suppression list leave the pipeline as suppressed findings.
+- `shared-data-models`: the scan result records the narrowing of a scan: which options of the repository layer narrow it, against which baseline, and what is counted.
+- `pipeline-classification`: a finding suppressed by a suppression list is a suppressed finding, whatever its confidence.
 - `performance`: a subtree excluded only by the repository's own patterns is walked to count its files.
 - `shared-plugin-system`: the two metadata flags by which a plugin marks such a finding.
 - `plugins-gitleaks`: a placeholder finding is reported as suppressed, not dropped.
 - `plugins-structured-pii`: a finding matched by a false-positive hint is reported as suppressed, not dropped.
-- `cli-interface`: the scan-narrowing line, the `--verbose` list, the fields in the machine outputs, and suppressed findings that name their option.
+- `cli-interface`: the scan-narrowing line, the `--verbose` list, the fields in the machine outputs (`scan_coverage` gets a second member), and suppressed findings that name their option.
 - `tui`: the scan-narrowing line on the results screen.
 
 ## Impact
 
-- Code: `src/zeppelin/config.py` (classification of options, the repository layer's narrowing), `models.py` (result field, wording), `scanner.py` (excluded-file count, suppressed findings, the record), `cli.py` (terminal, JSON, SARIF, `--show-suppressed`, the `baseline` note), `result_json.py`, `tui/screens.py`, `tui/settings.py` (the record follows a save), `plugins/gitleaks.py`, `plugins/structured_pii.py`.
-- Outputs: one added member, `narrowed_by_repo_config`, in the existing `scan_coverage` object of `--format json`, `result-json` and `--summary-json-out`, and `narrowedByRepoConfig` in SARIF's `scanCoverage`; a `suppressed_by` member on a suppressed finding in `--format json`. No existing field changes its meaning; `match_redacted` and `match_length` are untouched; `result-json` `schema_version` stays 1. The suppressed counts (`counts.suppressed`, `summary.suppressed`, the summary line) now include findings dropped by a suppression list.
+- Code: `src/zeppelin/config.py` (classification of options, the repository layer's narrowing), `models.py` (result field, wording), `scanner.py` (excluded-file count, suppressed findings, the record), `cli.py` (terminal, JSON, SARIF, `--show-suppressed`, the `baseline` note), `result_json.py`, `tui/screens.py` (the line; stale marking keeps looking at findings below the threshold only), `tui/settings.py` (the record follows a save), `plugins/gitleaks.py`, `plugins/structured_pii.py`.
+- Outputs: one added member, `narrowed_by_repo_config`, in the existing `scan_coverage` object of `--format json`, `result-json` and `--summary-json-out`, and `narrowedByRepoConfig` in SARIF's `scanCoverage`; a `suppressed_by` member on a suppressed finding in `--format json`. No existing field changes its meaning; `match_redacted` and `match_length` are untouched; `result-json` `schema_version` stays 1. The suppressed counts (`counts.suppressed`, `summary.suppressed`, the summary line) now include findings dropped by a suppression list. `zeppelin clean` and the stale marking of the allow-list screen are unchanged: for them such a finding still does not exist.
 - Cache: no format change. A suppressed finding of `structured_pii` is stored like any other finding, so a warm cache gives the same report; the plugin version bump discards the entries written before.
 - Scan time: unchanged for a repository whose configuration adds no exclude pattern. A subtree that only the repository's own patterns exclude is enumerated (not read) to count its files.
 - Docs: `README.md`, `docs/QUICKSTART.md`, `docs/USERMANUAL.md`, `docs/design/ARCHITECTURE.md` where they describe the summary, the outputs, `exclude_paths`, the two suppression lists and `--show-suppressed`.

@@ -41,7 +41,7 @@ The declarations of the built-in plugins, and what each value is:
 
 #### Rule: suppression-list flags
 
-A suppression list is a plugin option whose entries make the plugin set a finding aside because of its value. The suppression lists of the built-in plugins are `gitleaks` `suppress_placeholder_values` and `structured_pii` `false_positive_hints`. A plugin SHALL return a finding that such a list matches instead of discarding it, with the boolean `true` in its metadata under the option's key, and SHALL declare that key public. The key SHALL NOT be set on any other finding. The pipeline reports a finding marked this way as suppressed (`option-suppressed-findings` in `pipeline-scanning`).
+A suppression list is a plugin option whose entries make the plugin set a finding aside because of its value. The suppression lists of the built-in plugins are `gitleaks` `suppress_placeholder_values` and `structured_pii` `false_positive_hints`. A plugin SHALL return a finding that such a list matches instead of discarding it, with the boolean `true` in its metadata under the option's key, and SHALL declare that key public. The key SHALL NOT be set on any other finding. The pipeline reports a finding marked this way as suppressed (`confidence-determines-trust` in `pipeline-classification`).
 
 #### Rule: a host is the match of an INFRASTRUCTURE finding, and nothing else
 

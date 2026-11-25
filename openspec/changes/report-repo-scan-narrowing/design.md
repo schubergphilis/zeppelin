@@ -14,7 +14,7 @@ What exists today:
 - gitleaks drops a finding whose value is in `suppress_placeholder_values` inside `_parse_report`; `structured_pii` drops a value that a `false_positive_hints` entry matches before it builds the finding. Neither leaves a trace outside a debug log line.
 - The scan cache stores a finding's metadata as its report projection: only keys the plugin declares public survive, and a string value has the finding's own match masked in it.
 
-Constraints: no new required step and no output for a repository that narrows nothing; the result-json payload carries no repository content; the cache is untrusted input; `match_redacted` and `match_length` do not change; at most ten spec deltas per change.
+Constraints: no new required step and no output for a repository that narrows nothing; the result-json payload carries no repository content; the cache is untrusted input; `match_redacted` and `match_length` do not change; at most ten spec deltas per change, which is why the rules for the configuration's record sit in the `scan-result-narrowing` requirement of `shared-data-models` and not in a requirement of their own in `shared-config`.
 
 ## Goals / Non-Goals
 
@@ -29,7 +29,7 @@ Constraints: no new required step and no output for a repository that narrows no
 - Forbidding, refusing or warning about any setting; changing an exit code or the TLP level.
 - Reporting what the org layer or the command line narrowed (decision 1).
 - Listing excluded files, exclude patterns, hints or any other configured value (decision 9).
-- The dashboard page; `zeppelin clean` and `zeppelin baseline` output.
+- The dashboard page. `zeppelin clean` and `zeppelin baseline` do not print the report, and what `clean` and the allow-list screen call stale does not change (decision 7).
 - Attributing a suppressed finding to the single list entry that matched it (decision 7).
 
 ## Decisions
@@ -107,7 +107,7 @@ The settings screen edits the merged configuration in memory and hands it to the
 
 An option without an entry is reported as `changed` whenever the repository's value differs from the inherited one: over-reporting is the safe side. A test walks the `config_schema()` of every built-in plugin and fails when an option has no entry, so adding an option forces the decision.
 
-Comparison rules: numbers by `<` and `>`; a limit set where the inherited value is `None` counts as `lowered`; lists as sets of their entries, compared exactly (a differently spelled entry counts as added, the safe side); an `enabled_detectors` of `None` is the plugin's full choice list. The legacy `gitleaks` key `confidence` is classified as `min_confidence`.
+Comparison rules: numbers by `<` and `>`; a limit set where the inherited value is `None` counts as `lowered`; lists as sets of their entries, compared exactly (a differently spelled entry counts as added, the safe side); an `enabled_detectors` of `None` is the plugin's full choice list. The legacy `gitleaks` key `confidence` has the direction of `min_confidence` and is recorded under the key the file uses, `plugins.gitleaks.confidence`, so the path points at a line of the file; it is compared with the inherited `confidence`, else with the default of `min_confidence`.
 
 *Alternative: a `narrows` field on `ConfigOption`.* It would put the direction next to the option, but the direction is a statement about the scan result that the configuration module already makes for additive and trusted-only options, the three tables would then live in two places, and it changes the plugin interface for a classification only the core reads.
 
@@ -117,13 +117,14 @@ Comparison rules: numbers by `<` and `>`; a limit set where the inherited value 
 
 The scanner splits the exclude patterns in effect into the repository's own (`config.repo_narrowing.exclude_paths`) and the rest (defaults, org, `--exclude`). When there are no own patterns the walk is the one of today. Otherwise:
 
-- a directory is pruned only when the rest wholly excludes it;
-- a file that the full pattern set excludes is not returned, as today; when the rest does not exclude it and `lstat` says it is a regular file, its path goes into a set;
-- so a subtree that only an own pattern covers is walked, and inside it a `node_modules` or `.git` is still pruned.
+- a directory that the full set wholly excludes is pruned from the main walk as today; when the rest does not wholly exclude it, its subtree is enumerated by a second, counting walk (`os.scandir`, no `stat`, no open) that still prunes what the rest wholly excludes, so a `node_modules` or `.git` inside it is not entered;
+- a file that the full set excludes is not returned, as today; when the rest does not exclude it and it is a regular file, its path goes into a set.
+
+"The rest does not exclude this file" is asked once per excluded file, so it has to be cheap. A pattern can only match a path whose last segment matches the pattern's last segment that is not `**`: a trailing `**` that swallowed the file name would have matched the directory above, which the walk has already pruned. One regular expression built from those last segments rejects almost every file name; only a name that passes it gets the full pattern match. The start directory of an explicit-target walk and its parents are tested against the rest once, because the walk did not pass them. A test compares the count with the plain definition (full match against every pattern of the rest) on generated trees.
 
 `files_excluded` is the size of that set, after removing the files the user named as targets. A set and not a counter because an explicit-target scan can walk overlapping directories. In a `changed_files` scan the same test is applied to the changed paths that the patterns drop.
 
-Cost. Nothing changes for a repository without own patterns: a scan of this repository and of the private sample corpus walks exactly as before. For an own-excluded subtree the price is one directory enumeration and one `lstat` per file, no open and no read; a plain enumeration of 33,000 files takes 40 ms on the development machine. Task 2.4 measures the implemented walk on a generated tree of 100,000 excluded files and on the two real trees and records the numbers here:
+Cost. Nothing changes for a repository without own patterns: a scan of this repository and of the private sample corpus walks exactly as before. For an own-excluded subtree the price is one directory enumeration and one name test per file, no `stat`, no open and no read; a plain enumeration of 33,000 files takes 40 ms on the development machine. Matching every counted file against every pattern of the rest instead costs about 40 µs per file with the current matcher (4 s for 100,000 files), which is why the name test exists. Task 2.4 measures the implemented walk on a generated tree of 100,000 excluded files and on the two real trees and records the numbers here:
 
 | Tree | Walk today | Walk with the count |
 |---|---|---|
@@ -149,9 +150,11 @@ The maintainer decided that such findings are counted as suppressed and listed w
 - *Why not a new field on `Finding`.* The cache would need a new key and a new format version, and every cache would be rebuilt, for one flag that metadata already carries safely.
 - *Untrusted cache.* A forged entry can mark a real finding. That is weaker than what a forged entry can already do (leave the finding out), and the marked finding is still counted.
 
-**Pipeline.** After exact-ID deduplication and CSV column assignment, and after the pre-deduplication snapshot is taken, the scanner takes the marked findings out. They get trust level SUPPRESSED and are appended to `ScanResult.suppressed` at the end. They do not enter cross-plugin deduplication: a marked gitleaks finding with a higher confidence must not win over the unmarked `secrets_regex` finding for the same value and take it into the suppressed list. They do not enter context adjustment, the allow list or confidence filtering either.
+**Pipeline.** After exact-ID deduplication and CSV column assignment, and before the pre-deduplication snapshot is taken, the scanner takes the marked findings out. They get trust level SUPPRESSED and are appended to `ScanResult.suppressed` at the end. They do not enter cross-plugin deduplication: a marked gitleaks finding with a higher confidence must not win over the unmarked `secrets_regex` finding for the same value and take it into the suppressed list. They do not enter context adjustment, the allow list or confidence filtering either.
 
-Consequences that follow from being in `suppressed`: every suppressed count includes them (`counts.suppressed`, the summary line, `summary.suppressed` in result-json, `counts_by_rule.suppressed`); an allow entry that covers only such a finding is no longer stale for `zeppelin clean` and the TUI, as with a finding below the threshold; the `baseline` note about findings below the threshold counts only those, not these.
+Consequences of being in `suppressed`: every suppressed count includes them (`counts.suppressed`, the summary line, `summary.suppressed` in result-json, `counts_by_rule.suppressed`).
+
+What must not change with it: allow-entry staleness. `zeppelin clean` judges it from the pre-deduplication set and the allow-list screen from the findings and the suppressed list, and both are specified on the fact that a value a suppression list matches produces no finding (`cleanup-stale-requires-trustworthy-scan` refuses stale removal for an org-contributed hint for exactly that reason). So the marked findings are taken out before the snapshot, and the two places that pass `result.suppressed` to `mark_stale_entries` pass only the findings that are not marked. An entry that covers only a placeholder value stays stale, as it is today. The `baseline` note about findings below the threshold likewise counts only those: it tells the user to use `--min-confidence`, which cannot reach a marked finding.
 
 **The built-in placeholder list too.** The rule is per option, not per layer: a gitleaks finding with the value `CHANGEME` is a suppressed finding in every repository. It is what the issue asks for ("count findings dropped by `suppress_placeholder_values` as suppressed"), and two code paths for one option would be the kind of special case this change removes. The narrowing report stays quiet about it: it reports the option only when the repository added an entry.
 
@@ -221,7 +224,7 @@ The record describes the scan that ran. Full scan: the tree. `--changed-since`: 
 - [`findings_suppressed` can include findings an inherited entry matched] → Stated in the spec and the manual; the alternative puts repository content on the finding.
 - [The hint shorthand appears under two plugin option paths, not under the key the user wrote] → Documented next to the shorthand.
 - [A configuration built in code reports nothing] → Intended: there is no repository layer; library users who load with `load_config` get the record.
-- [An allow entry that covers only a placeholder finding is kept by `zeppelin clean` where it was removed before] → The conservative side, and consistent with findings below the threshold.
+- [A later caller reads `result.suppressed` as "below the threshold"] → `suppressing_option()` is the one test; the three existing callers that mean "below the threshold" (the two stale markings, the `baseline` note) use it, each with a test.
 
 ## Migration Plan
 

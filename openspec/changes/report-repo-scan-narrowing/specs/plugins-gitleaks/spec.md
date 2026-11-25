@@ -8,7 +8,7 @@ The system SHALL strip surrounding quote characters (single quotes, double quote
 
 The system SHALL compare the stripped value against the blocklist case-insensitively.
 
-The system SHALL mark findings whose stripped matched value appears in the blocklist as suppressed: the finding is returned with `suppress_placeholder_values` set to the boolean `true` in its metadata, and the pipeline reports it as suppressed (`option-suppressed-findings` in `pipeline-scanning`). The finding SHALL NOT be discarded, so that it is counted and can be listed. Like every other finding it is returned only when its file is in scope (`excluded-path-filtering`).
+The system SHALL mark findings whose stripped matched value appears in the blocklist as suppressed: the finding is returned with `suppress_placeholder_values` set to the boolean `true` in its metadata, and the pipeline reports it as suppressed (`confidence-determines-trust` in `pipeline-classification`). The finding SHALL NOT be discarded, so that it is counted and can be listed. Like every other finding it is returned only when its file is in scope (`excluded-path-filtering`).
 
 The system SHALL return findings whose matched value does not appear in the blocklist without that key.
 
