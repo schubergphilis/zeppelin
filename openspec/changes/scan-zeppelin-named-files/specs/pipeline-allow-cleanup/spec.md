@@ -84,7 +84,7 @@ Without `--org-config`, this requirement does not apply: `cleanup-repo-scope-onl
 - GIVEN an org config directory whose `.zeppelin-allow` holds `version = 1` above an entry that would subsume a repo-level entry
 - WHEN the user runs `zeppelin clean --org-config <path>`
 - THEN the repo-level entry is not removed as org-subsumed
-- AND the report names the org file and the key `version`
+- AND the report names the org file and says it holds a top-level key other than `allow`
 
 ### Requirement: cleanup-file-preservation
 
@@ -205,7 +205,7 @@ Before a rewritten file replaces the one on disk the system SHALL parse the resu
 
 - GIVEN a `.zeppelin-allow` file whose entries are followed by `[settings]`, one of them stale
 - WHEN cleanup runs
-- THEN that file is left unchanged and reported as not an allow file, naming the key `settings`
+- THEN that file is left unchanged and reported as not an allow file, with the number of its top-level keys other than `allow`
 - AND none of its entries is listed as removed or as skipped
 
 #### Scenario: a file whose blocks cannot be located is skipped

@@ -16,7 +16,7 @@ The system SHALL define an **allow file** as UTF-8 TOML whose top level has no k
 
 #### Rule: a file that is not an allow file
 
-No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect: the parser's message for invalid TOML; for other top-level keys, at most three of them, with non-ASCII and control characters written as escapes, and never a value.
+No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect and SHALL NOT repeat text of the file as written, since the content of such a file is untrusted and a key can itself be a secret: for invalid TOML it gives the line and column the parser reports, not the parser's message, which can quote a key; for other top-level keys it gives their number and at most three of them masked the way a finding's match is masked in reports, with non-ASCII and control characters written as escapes; it never holds a value.
 
 #### Rule: what "parse" means for an allow file
 
@@ -54,13 +54,13 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 
 - GIVEN `sub/.zeppelin-allow` holding `db_password = "<credential>"` and `api_token = "<credential>"`
 - WHEN allow-list resolution runs
-- THEN an error is reported for the file whose reason names the keys `db_password` and `api_token` and holds neither credential
+- THEN an error is reported for the file whose reason says it holds 2 top-level keys other than `allow`, shows them masked as `db_p*******` and `api_*****`, and holds neither credential
 
 #### Scenario: warning for valid TOML that is not an allow file
 
 - GIVEN `sub/.zeppelin-allow` holding `db_password = "<credential>"` and no `allow` key
 - WHEN the user runs `zeppelin scan --format json --non-interactive`
-- THEN stderr holds one line starting `Warning: ` that names `sub/.zeppelin-allow`, says it is not a Zeppelin allow file and that its entries are not used, and names the key `db_password` but not its value
+- THEN stderr holds one line starting `Warning: ` that names `sub/.zeppelin-allow`, says it is not a Zeppelin allow file and that its entries are not used, and shows the key masked as `db_p*******`, not as written and without its value
 - AND standard output is the JSON report, and the exit code is that of the findings
 
 #### Scenario: an invalid entry in an allow file adds no file warning
@@ -70,11 +70,19 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 - THEN the invalid entry is reported once, by the entry warning of `entry-validity`
 - AND no warning says the file is not an allow file
 
+#### Scenario: a key that is itself a secret is not printed
+
+- GIVEN `sub/.zeppelin-allow` holding one line whose key is a token a detector reports and whose value is `"deploy-bot"`
+- AND `sub2/.zeppelin-allow` declaring a table twice whose name is such a token, so that it is invalid TOML
+- WHEN a non-interactive scan runs
+- THEN the first file's findings are reported with the match masked
+- AND neither warning, on stderr or in the log, holds the token: the first shows it masked, the second gives a line and column
+
 #### Scenario: org allow file with another top-level key is not used
 
 - GIVEN an org config directory whose `.zeppelin-allow` holds `version = 1` above an entry that would cover a finding
 - WHEN a repository is scanned with that org config
-- THEN the finding is not marked as allowed and an error names the org file and the key `version`
+- THEN the finding is not marked as allowed and an error names the org file and says it holds a top-level key other than `allow`
 
 #### Scenario: baseline reads no existing entry from a file that is not an allow file
 
@@ -268,7 +276,7 @@ Per-directory `.zeppelin-allow` files in TOML format define allow entries. Each 
 - AND a finding with rule "bsn" and match "123456782" in that directory
 - WHEN allow-list resolution runs
 - THEN the finding is not marked as allowed
-- AND the file path and a reason naming the key `title` are reported to the caller
+- AND the file path and a reason saying that the file holds a top-level key other than `allow` are reported to the caller
 
 ### Requirement: file-writing
 
