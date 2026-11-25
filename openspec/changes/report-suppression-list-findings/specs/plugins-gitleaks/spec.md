@@ -8,7 +8,7 @@ The system SHALL strip surrounding quote characters (single quotes, double quote
 
 The system SHALL compare the stripped value against the blocklist case-insensitively.
 
-The system SHALL mark findings whose stripped matched value appears in the blocklist as suppressed: the finding is returned with `suppress_placeholder_values` set to the boolean `true` in its metadata, and the pipeline reports it as suppressed (`confidence-determines-trust` in `pipeline-classification`). The finding SHALL NOT be discarded, so that it is counted and can be listed. Like every other finding it is returned only when its file is in scope (`excluded-path-filtering`).
+The system SHALL mark findings whose stripped matched value appears in the blocklist as suppressed: the finding is returned with `suppress_placeholder_values` set to the boolean `true` in its metadata, and the pipeline reports it as suppressed (`confidence-determines-trust` in `pipeline-classification`). The finding SHALL NOT be discarded, so that it is counted and can be listed. Like every other finding it is returned only when its file is in scope (`excluded-path-filtering`), and it keeps the mark when it is mapped onto the files that share a lossy name (`lossy-name-candidates`) and when it comes from the history scan.
 
 The system SHALL return findings whose matched value does not appear in the blocklist without that key.
 
@@ -88,6 +88,12 @@ Suppresses findings whose matched value is a known placeholder. Comparison is ca
 - GIVEN a repository in which gitleaks reports one finding whose value is `CHANGEME` and no other plugin reports anything
 - WHEN the repository is scanned with the default configuration
 - THEN the result has 0 active findings and 1 suppressed finding, and the TLP level is GREEN
+
+#### Scenario: a placeholder finding under a lossy file name
+
+- GIVEN gitleaks reports a placeholder finding under a file name that is not valid UTF-8, and one scanned file has that name
+- WHEN the repository is scanned
+- THEN the finding reported for that file is marked as suppressed
 
 #### Scenario: a placeholder finding in an excluded file
 

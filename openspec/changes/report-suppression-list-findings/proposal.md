@@ -39,9 +39,10 @@ None.
 - `plugins-gitleaks`: a placeholder finding is reported as suppressed, not dropped.
 - `plugins-structured-pii`: a finding matched by a false-positive hint is reported as suppressed, not dropped.
 - `pipeline-classification`: a marked finding is SUPPRESSED whatever its confidence, and where it leaves the pipeline.
-- `pipeline-scanning`: a marked finding is not part of the retained pre-deduplication set.
+- `pipeline-scanning`: the pipeline gets the stage that sets marked findings aside, and a marked finding is not part of the retained pre-deduplication set.
 - `pipeline-allow-cleanup`: the reason for the org-hint refusal is restated; the refusal itself is unchanged.
-- `cli-interface`: `--show-suppressed` shows both kinds of suppressed finding and names the option.
+- `cli-interface`: `--show-suppressed` shows both kinds of suppressed finding and names the option; the sentence of `hide-low-trust-flag` that describes suppressed findings follows.
+- `shared-config`: the same sentence in `tui-section-hide-low-trust-key`.
 
 ## Impact
 

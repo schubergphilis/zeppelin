@@ -45,9 +45,11 @@ A value other than `True` under the key, and the key on a finding of another plu
 
 ### 2. Where a marked finding leaves the pipeline
 
-After exact-ID deduplication and CSV column assignment, and before the pre-deduplication snapshot, the scanner takes the marked findings out. They get trust level SUPPRESSED and are appended to `ScanResult.suppressed` after confidence filtering.
+Directly after plugin execution (and after `discard_reserved`), before exact-ID deduplication, the scanner takes the marked findings out. They get trust level SUPPRESSED and are appended to `ScanResult.suppressed` after confidence filtering.
 
-- Not in cross-plugin deduplication: a marked gitleaks finding with a higher confidence must not win over the unmarked `secrets_regex` finding for the same value and take it into the suppressed list.
+- Not in exact-ID deduplication. `gitleaks` and `secrets_regex` share the rule ids `jwt`, `github-pat` and `private-key`, so their findings for one token have the same id, and that pass keeps the one with the higher confidence. A marked gitleaks finding (0.85 for a JWT) would replace the unmarked `secrets_regex` finding (0.80), and a secret that is active today would end up in the suppressed list only. Taken out first, the marked finding cannot do that.
+- Ids stay unique: marked findings are reduced to one per id among themselves, and a marked finding whose id an unmarked finding also has is dropped. The unmarked finding reports that value, so nothing is hidden and nothing is counted twice.
+- Not in cross-plugin deduplication, for the same reason with different rule ids: a marked gitleaks finding with a higher confidence must not win over the unmarked `secrets_regex` finding for the same value.
 - Not in context adjustment, the allow list or confidence filtering: none of them can change what the finding is.
 - Not in the pre-deduplication snapshot: see decision 3.
 
@@ -57,7 +59,7 @@ After exact-ID deduplication and CSV column assignment, and before the pre-dedup
 
 Being in `suppressed` makes every suppressed count include the finding. It must not make an allow entry that covers only that value "live":
 
-- the marked findings are taken out before the snapshot, so `pre_dedup_findings` is what it was;
+- the marked findings are taken out before the snapshot (it is taken after exact-ID deduplication), so `pre_dedup_findings` is what it was;
 - the two calls of `mark_stale_entries` in `tui/screens.py` pass the suppressed findings that are not marked;
 - so `cleanup-stale-requires-trustworthy-scan` keeps its refusal for an org-contributed hint with its reason intact: such a hint still removes a finding from the set staleness is judged from. Only the sentence that described the mechanism ("skipped before any finding is constructed") is restated.
 

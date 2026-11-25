@@ -22,7 +22,9 @@ A finding is marked when its metadata holds the boolean `true` under the key of 
 
 #### Rule: where a marked finding leaves the pipeline
 
-A marked finding is taken out after exact-ID deduplication and CSV column assignment (`pipeline-overview` in `pipeline-scanning`) and before cross-plugin deduplication. It therefore does not take part in cross-plugin deduplication (it cannot displace another plugin's finding of the same value at the same place), context confidence adjustment, allow-list resolution or confidence filtering.
+A marked finding is taken out directly after plugin execution, before exact-ID deduplication (`pipeline-overview` in `pipeline-scanning`). It therefore takes part in no later stage: neither deduplication pass (it cannot displace another plugin's finding of the same value at the same place, whether or not the two share a rule id), context confidence adjustment, allow-list resolution or confidence filtering.
+
+Marked findings with the same id are reduced to one, as exact-ID deduplication does for other findings. A marked finding whose id equals that of an unmarked finding — two plugins report the same rule for the same value at the same place, and only one of them has the value on a suppression list — is dropped: the unmarked finding reports that value, and an id stays unique across the findings and the suppressed list.
 
 #### Rule: what counts a marked finding and what does not
 
@@ -76,9 +78,22 @@ A marked finding is taken out after exact-ID deduplication and CSV column assign
 
 #### Scenario: another plugin's finding of the same value stays active
 
-- GIVEN `gitleaks` returns a marked finding and `secrets_regex` returns an unmarked finding with a lower confidence for the same file, line and match
+- GIVEN `gitleaks` returns a marked finding with rule `generic-api-key` and `secrets_regex` returns an unmarked finding with rule `hardcoded-secret` and a lower confidence for the same file, line and match
 - WHEN the scan completes
 - THEN the `secrets_regex` finding is active and the `gitleaks` finding is in the suppressed list
+
+#### Scenario: another plugin's finding with the same rule id stays active
+
+- GIVEN `gitleaks` returns a marked finding with rule `jwt` and confidence 0.85, and `secrets_regex` returns an unmarked finding with rule `jwt` and confidence 0.80 for the same file, line and match, so both have the same id
+- WHEN the scan completes
+- THEN the `secrets_regex` finding is active and the TLP level is RED
+- AND the suppressed list holds no finding with that id
+
+#### Scenario: two marked findings with the same id
+
+- GIVEN a plugin returns the same marked finding twice
+- WHEN the scan completes
+- THEN the suppressed list holds it once
 
 #### Scenario: a value other than true marks nothing
 

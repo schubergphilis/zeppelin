@@ -34,3 +34,32 @@ One kind of plugin-produced finding SHALL NOT be retained: a finding that a supp
 - WHEN a scan runs with pre-deduplication retention requested
 - THEN `pre_dedup_findings` contains the unmarked finding only
 - AND the marked finding is in `suppressed`
+
+### Requirement: pipeline-overview
+
+The system SHALL execute the pipeline in this order:
+
+1. **File discovery** -- walk the scan root, apply exclude patterns (this spec: file-discovery)
+2. **Plugin execution** -- load enabled plugins, execute sequentially, collect raw findings (this spec: plugin-loading, sequential-execution; cache: `pipeline-cache/spec.md`)
+3. **Suppression-list separation** -- set aside the findings a plugin marked as suppressed by one of its suppression lists; they take part in no later stage and are added to the suppressed findings (`pipeline-classification/spec.md`: confidence-determines-trust)
+4. **Exact-ID deduplication** -- collapse identical findings, keep highest confidence (`pipeline-deduplication/spec.md`)
+5. **CSV column assignment** -- assign csv_column_index to findings in CSV files (`pipeline-deduplication/spec.md`)
+6. **Cross-plugin deduplication** -- collapse same-location same-match findings across plugins (`pipeline-deduplication/spec.md`)
+7. **Context confidence adjustment** -- structured lowering, file-type adjustment, co-occurrence boosting, test flagging (`pipeline-context-adjustment/spec.md`)
+8. **Allow-list resolution** -- apply .zeppelin-allow entries and inline comments (`pipeline-allow-list/spec.md`)
+9. **Confidence filtering** -- assign trust levels, split active vs suppressed (`pipeline-classification/spec.md`)
+10. **TLP classification** -- compute repository TLP level from participating findings (`pipeline-classification/spec.md`)
+
+The scanning pipeline executes a fixed sequence of stages. Each stage has a dedicated spec; this requirement documents the end-to-end order and links to those specs.
+
+#### Scenario: full pipeline produces classified result
+
+- GIVEN a scan root with files, plugins, and configuration
+- WHEN the scan completes
+- THEN the result contains a TLP level, active findings (with trust levels assigned), and suppressed findings
+
+#### Scenario: a marked finding skips the later stages
+
+- GIVEN a plugin returns a finding marked as suppressed by one of its suppression lists
+- WHEN the scan completes
+- THEN the finding is among the suppressed findings and was not deduplicated against, adjusted, allow-listed or classified
