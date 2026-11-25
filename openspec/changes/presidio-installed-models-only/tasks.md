@@ -37,7 +37,7 @@
 - [x] 5.3 (quality) Scan the private sample corpus with the base source and with the branch, `--no-cache --format json`. Verify: identical findings.
 - [x] 5.4 (quality) Real run with the model truly absent: an environment whose import path lacks `en_core_web_lg`, network available, the console entry point, an audit hook writing to a file. Verify: with `--disable-plugin gitleaks`, exit 255, the message, no process started, no connection, and the environment's package list unchanged; without that flag the same except that the only process started is `gitleaks`; `zeppelin interactive` in the same environment starts and shows the notification on scan.
 - [x] 5.5 (pii-expert) Review the change for false-negative risk: any `languages` value or filesystem layout that still reaches `spacy.load` with a path, a `blank:` name or a directory; any way a repository still gets a weaker model loaded than the one installed. Verify: findings are fixed or recorded with a reason.
-- [ ] 5.6 (engine) `ruff check` and `ruff format --check` on `src`, `tests`, `scripts`; `openspec validate presidio-installed-models-only --strict`; the repository's own scan of the changed files shows 0 active findings. Verify: all four commands succeed.
+- [x] 5.6 (engine) `ruff check` and `ruff format --check` on `src`, `tests`, `scripts`; `openspec validate presidio-installed-models-only --strict`; the repository's own scan of the changed files shows 0 active findings. Verify: all four commands succeed.
 
 ## Workflow follow-up
 
