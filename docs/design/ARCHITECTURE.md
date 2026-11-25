@@ -389,7 +389,7 @@ Both `infrastructure` and `secrets_regex` import from this module to avoid logic
 
 ### `url_credentials` shared module
 
-`src/zeppelin/url_credentials.py` decides where the userinfo of a URL ends. `secrets_regex` uses it to report the password and the host; `regex_pii` uses it so that `password@host` is not reported as an e-mail address. Both must agree, so neither has its own parser.
+`src/zeppelin/url_credentials.py` decides where the userinfo of a URL ends. `secrets_regex` uses it to report the password and the host, and exposes `url_password_spans()` so that `regex_pii` does not report `password@host` as an e-mail address: up to the password that is reported, or up to the userinfo when none is. The e-mail detector has no parser and no placeholder rules of its own; it imports that function when it first needs it, because importing a plugin module registers the plugin.
 
 A URL parser ends the authority at the first `/`, `?` or `#`, and a pattern ends a URL at the first quote, backtick, `<`, `>` or blank. A password may contain any of those unencoded. The module therefore takes the userinfo up to the last `@` that is followed by a host (a named host or IP literal before a bare word), follows a password across a character that ended the URL token when the next word leads to a host and no host with a path has been seen yet, keeps the earlier `@` as other readings so that a real password is reported whichever `@` was chosen, and reads an authority that is a plain `host[:port]` as having no userinfo, however many `@` its path or query holds. It never raises and runs in time linear in the text. The rules and their known limits are in the module docstring and in `openspec/specs/plugins-secrets-regex/spec.md` (`url-userinfo-parsing`, `oracle-jdbc-detection`).
 
@@ -398,7 +398,6 @@ A URL parser ends the authority at the first `/`, `?` or `#`, and a pattern ends
 | `parse_url(text, sep) -> UrlCredentials \| None` | The URL whose `://` is at index `sep`: extent, scheme, password and its position, host. |
 | `parse_oracle(text, match) -> UrlCredentials \| None` | `jdbc:oracle:thin:user/password@target` at an `ORACLE_PREFIX` match. |
 | `host_is_certain(text, url)` | Whether a host class may be recorded for the URL's host. |
-| `password_spans(text)` | Positions of every URL password in a text, for the e-mail detector. |
 
 ### Scan Modes: Full, Diff, and Partial
 

@@ -487,6 +487,66 @@ def _is_real_password(password: str, *, service: bool, is_local: bool, templates
     return not (_is_placeholder(password) or _names_a_credential(password))
 
 
+def _is_local(url: UrlCredentials) -> bool:
+    return bool(url.hosts) and classify_host(url.hosts[0]) == HostClass.LOCALHOST
+
+
+def _reported_reading(
+    url: UrlCredentials, *, service: bool, templates: bool
+) -> tuple[int, int] | None:
+    """``(index of the "@", end of the URL)`` of the reading that is reported.
+
+    The chosen "@" may lie in the path, with the real password ending at an
+    earlier one: the first reading that holds a real password is the finding,
+    the chosen one first. ``None`` when no reading does.
+    """
+    is_local = _is_local(url)
+    readings = ((url.password, url.userinfo_end, url.end), *url.readings)
+    return next(
+        (
+            (at, end)
+            for password, at, end in readings
+            if _is_real_password(password, service=service, is_local=is_local, templates=templates)
+        ),
+        None,
+    )
+
+
+def _password_span(
+    url: UrlCredentials, *, service: bool, templates: bool
+) -> tuple[int, int] | None:
+    """What ``url_password_spans`` returns for one URL."""
+    if not url.password:
+        return None
+    reported = _reported_reading(url, service=service, templates=templates)
+    first = url.readings[0][1] if url.readings else url.userinfo_end
+    return url.password_start, reported[0] if reported else first
+
+
+def url_password_spans(text: str) -> list[tuple[int, int]]:
+    """Where an "@" in ``text`` belongs to a URL's credentials, for the e-mail detector.
+
+    One sorted ``(first character of the password, index of an "@")`` per URL
+    or Oracle connect string with a password. The "@" is the one that ends the
+    password this plugin reports for it. When it reports none (a placeholder,
+    a variable), it is the first "@" that can end the userinfo: what follows
+    that one in the URL is a path, and an address there is an address.
+    """
+    spans = []
+    sep = text.find("://")
+    while sep != -1:
+        url = parse_url(text, sep)
+        if url is not None:
+            service = _service_scheme(url.scheme) is not None
+            spans.append(_password_span(url, service=service, templates=not service))
+        sep = text.find("://", sep + 3)
+    for prefix in ORACLE_PREFIX.finditer(text):
+        url = parse_oracle(text, prefix)
+        if url is not None:
+            spans.append(_password_span(url, service=True, templates=True))
+    return sorted(span for span in spans if span is not None)
+
+
 def _connection_findings(
     url: UrlCredentials,
     full_text: str,
@@ -509,20 +569,10 @@ def _connection_findings(
     ``https://`` link would be noise.
     """
     findings: list[dict[str, Any]] = []
-    classes = [(host, classify_host(host)) for host in url.hosts if host]
-    is_local = bool(classes) and classes[0][1] == HostClass.LOCALHOST
+    classes = [(host, classify_host(host)) for host in url.hosts]
+    is_local = _is_local(url)
 
-    # The chosen "@" may lie in the path, with the real password ending at an
-    # earlier one: any reading that holds a real password is a finding, and
-    # its match is the URL as that reading delimits it.
-    reported = next(
-        (
-            end
-            for password, end in ((url.password, url.end), *url.readings)
-            if _is_real_password(password, service=service, is_local=is_local, templates=templates)
-        ),
-        None,
-    )
+    reported = _reported_reading(url, service=service, templates=templates)
     if reported is not None:
         confidence = 0.75 if is_local else (0.90 if service else 0.85)
         findings.append(
@@ -531,7 +581,8 @@ def _connection_findings(
                 "category": Category.SECRET,
                 "severity": Severity.CRITICAL,
                 "confidence": confidence,
-                "match": full_text[start:reported],
+                # The URL as the reported reading delimits it.
+                "match": full_text[start : reported[1]],
                 "description": (
                     "Database/service connection string with embedded password"
                     if service

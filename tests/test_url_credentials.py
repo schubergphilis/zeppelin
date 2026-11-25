@@ -17,7 +17,6 @@ from zeppelin.url_credentials import (
     host_is_certain,
     parse_oracle,
     parse_url,
-    password_spans,
 )
 
 HOST = "db-01.corp.exampleco.internal"
@@ -98,7 +97,7 @@ class TestParseUrl:
         url = _parse(text)
         assert url.hosts == ("exampleco.nl",)
         assert url.password == "Zr7Pw7x@api.exampleco.nl/users/$USER"
-        assert url.readings == (("Zr7Pw7x", len(text)),)
+        assert url.readings == (("Zr7Pw7x", text.index("@"), len(text)),)
 
     def test_single_reading(self):
         assert _parse(f"postgres://svc:Zq8@Pw:7x@{HOST}/app").readings == ()
@@ -106,7 +105,10 @@ class TestParseUrl:
     def test_at_most_eight_readings(self):
         url = _parse("amqp://u:Zq8Pw7x" + "@a/" * 50 + "@h.nl")
         assert len(url.readings) == 8
-        assert url.readings[0] == ("Zq8Pw7x", url.end)
+        assert url.readings[0] == ("Zq8Pw7x", 16, url.end)
+        assert [at for _password, at, _end in url.readings] == sorted(
+            at for _password, at, _end in url.readings
+        )
 
     @pytest.mark.parametrize(
         ("text", "end"),
@@ -213,22 +215,6 @@ class TestParseOracle:
         assert (url.end, url.hosts) == (len(first), (HOST,))
 
 
-class TestPasswordSpans:
-    def test_spans_cover_password_through_the_userinfo_at_sign(self):
-        text = (
-            f"A=postgres://svc:Zq8Pw7x@{HOST}/app\n"
-            "B=https://docs.exampleco.nl/users/jan@exampleco.nl\n"
-            f"C=jdbc:oracle:thin:svc_app/Zr7OraPw7x@{HOST}:1521/ORCL\n"
-            f"D=https://deploy@{HOST}/x\n"
-        )
-        spans = password_spans(text)
-        assert [text[start:end] for start, end in spans] == ["Zq8Pw7x", "Zr7OraPw7x"]
-        assert all(text[end] == "@" for _, end in spans)
-
-    def test_text_without_urls(self):
-        assert password_spans("jan.devries@exampleco.nl\n") == []
-
-
 @redos_guard
 class TestRunningTime:
     """A megabyte of connect strings on one line costs one pass."""
@@ -246,8 +232,13 @@ class TestRunningTime:
         ],
     )
     def test_one_megabyte_line(self, unit):
-        line = unit * (1_000_000 // len(unit)) + " jan.devries@exampleco.nl\n"
+        line = unit * (1_000_000 // len(unit)) + "\n"
         start = time.perf_counter()
         with _time_limit(30.0):
-            password_spans(line)
+            sep = line.find("://")
+            while sep != -1:
+                parse_url(line, sep)
+                sep = line.find("://", sep + 3)
+            for prefix in ORACLE_PREFIX.finditer(line):
+                parse_oracle(line, prefix)
         assert time.perf_counter() - start < 5.0

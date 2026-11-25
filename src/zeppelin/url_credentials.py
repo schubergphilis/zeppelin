@@ -1,9 +1,8 @@
 """Where the credentials of a URL start and end in scanned text.
 
-Shared by ``secrets_regex``, which reports the password, and ``regex_pii``,
-which must not report ``password@host`` as an e-mail address. Both have to
-agree on which ``@`` ends the userinfo, so the decision lives here. Nothing in
-this module judges whether a password is real; that stays in the plugin.
+Used by ``secrets_regex``, which reports the password and tells ``regex_pii``
+which ``password@host`` is not an e-mail address. Nothing in this module judges
+whether a password is real; that stays in the plugin.
 
 A strict URL parser ends the authority at the first ``/``, ``?`` or ``#`` and
 a pattern-based detector ends the URL at the first quote, backtick, ``<``,
@@ -153,9 +152,10 @@ class UrlCredentials:
     ended the userinfo instead, or the port is not a port. It says nothing
     about the text after ``host_end``: see ``host_is_certain``.
 
-    ``readings`` are the other ways to read the URL: ``(password, end)`` for
-    each earlier ``@`` that is followed by a host. ``password`` and ``end``
-    are the reading up to the chosen ``@``; whether a password is real has to
+    ``readings`` are the other ways to read the URL: ``(password, index of
+    the "@", end)`` for each earlier ``@`` that is followed by a host, in the
+    order of the text. ``password``, ``userinfo_end`` and ``end`` are the
+    reading up to the chosen ``@``; whether a password is real has to
     be asked of every reading, because the chosen one may run through a path
     (``https://ci:<pw>@api.exampleco.nl/users/$USER@exampleco.nl``).
     """
@@ -169,7 +169,7 @@ class UrlCredentials:
     hosts: tuple[str, ...]
     host_certain: bool
     host_end: int
-    readings: tuple[tuple[str, int], ...] = ()
+    readings: tuple[tuple[str, int, int], ...] = ()
 
 
 def _scheme_start(text: str, sep: int, floor: int = 0) -> int | None:
@@ -311,8 +311,8 @@ def _earlier_readings(
     sep: str,
     base_end: int,
     search_end: int,
-) -> tuple[tuple[str, int], ...]:
-    """``(password, end of the URL)`` for the first candidates before the chosen one."""
+) -> tuple[tuple[str, int, int], ...]:
+    """``(password, "@", end of the URL)`` for the first candidates before the chosen one."""
     readings = []
     for match, _host, _named in candidates[:_MAX_READINGS]:
         if match.start() >= userinfo_end:
@@ -321,7 +321,7 @@ def _earlier_readings(
         if password:
             inside = match.end() <= base_end
             end = base_end if inside else _TOKEN.match(text, match.end(), search_end).end()
-            readings.append((password, end))
+            readings.append((password, match.start(), end))
     return tuple(readings)
 
 
@@ -572,20 +572,3 @@ def parse_oracle(text: str, prefix: re.Match[str]) -> UrlCredentials | None:
         end,
         readings,
     )
-
-
-def password_spans(text: str) -> list[tuple[int, int]]:
-    """``(first character of the password, index of the userinfo "@")`` for every
-    URL and Oracle connect string in ``text`` that carries a password, sorted."""
-    spans = []
-    sep = text.find("://")
-    while sep != -1:
-        url = parse_url(text, sep)
-        if url is not None and url.password:
-            spans.append((url.password_start, url.userinfo_end))
-        sep = text.find("://", sep + 3)
-    for prefix in ORACLE_PREFIX.finditer(text):
-        url = parse_oracle(text, prefix)
-        if url is not None and url.password:
-            spans.append((url.password_start, url.userinfo_end))
-    return sorted(spans)

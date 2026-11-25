@@ -169,7 +169,7 @@ On any other scheme a password from the placeholder blocklist or a word for a cr
 
 The system SHALL take as the userinfo of a URI the text between `://` and the last `@` that is followed by a host, and SHALL NOT end a password at the first `/`, `?`, `#`, quote, backtick, `<`, `>` or blank. The system SHALL NOT read an `@` behind a plain `host[:port]` authority as the end of a userinfo. A failure while parsing a URI SHALL NOT suppress its finding.
 
-The same split is used by `plugins-regex-pii` / `email-detection`, so that `password@host` is not reported as an e-mail address.
+The e-mail detector follows the outcome (`plugins-regex-pii` / `email-detection`): it skips `password@host` up to the password that is reported here, or up to the userinfo when none is.
 
 #### Rule: which `@` ends the userinfo
 
@@ -281,7 +281,7 @@ The `@` chosen above decides the host. Whether the URI holds a real password is 
 
 #### Known tradeoff: an e-mail address in the path of a credentialed URI
 
-`sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` has the shape of a password containing `@files.exampleco.nl/home/jan.devries`. The SECRET finding is produced either way, also when the address or the path in front of it holds a variable; the host reported is the last one (`exampleco.nl`) and the e-mail address is not reported.
+`sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` has the shape of a password containing `@files.exampleco.nl/home/jan.devries`. The SECRET finding is produced either way, also when the address or the path in front of it holds a variable; the host reported is the last one (`exampleco.nl`). The e-mail address is not reported when it is the tail of the reading that is reported, as here; it is reported when the reported password ends at an earlier `@`, or when no password is reported.
 
 #### Known tradeoff: a templated host behind a host-shaped password fragment
 
