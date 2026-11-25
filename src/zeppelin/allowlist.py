@@ -21,6 +21,7 @@ re-deriving the rules.
 """
 
 import datetime
+import difflib
 import logging
 import re
 import tomllib
@@ -279,9 +280,9 @@ def _match_org_entry(finding: Finding, entries: list[dict], shown: tuple[str, st
     return None
 
 
-# The keys an allow entry is read for. Every one of them holds a string; any
-# other key is ignored, whatever its value, so a file can carry annotations of
-# its own (a ticket reference, a review date) without being rejected.
+# The whole allow-entry format; every key holds a string. Any other key makes
+# the entry invalid: a misspelt ``match`` or ``path`` read as absent would widen
+# what the entry covers.
 ENTRY_FIELDS = ("rule_id", "match", "path", "reason")
 
 # TOML's own names for the value types tomllib can return. ``bool`` is listed
@@ -306,6 +307,28 @@ def _toml_type_name(value: object) -> str:
     return type(value).__name__
 
 
+def _unknown_keys_problem(keys: list[str]) -> str:
+    """Name the keys of an entry that are not allow-entry fields.
+
+    Keys are shown with ``ascii()``, so a look-alike letter or a control
+    character is visible as an escape instead of reading like the field it
+    imitates. A near miss of a field is answered with that field; when a key
+    resembles none, the fields are listed.
+    """
+    named = []
+    list_fields = False
+    for key in keys:
+        close = difflib.get_close_matches(key.casefold(), ENTRY_FIELDS, n=1)
+        if close:
+            named.append(f"{key!a} (did you mean {close[0]!r}?)")
+        else:
+            named.append(ascii(key))
+            list_fields = True
+    noun = "an unknown key" if len(keys) == 1 else "unknown keys"
+    fields = f" (an entry takes {', '.join(ENTRY_FIELDS)})" if list_fields else ""
+    return f"{noun} {', '.join(named)}{fields}"
+
+
 def entry_validity_error(entry: object) -> str | None:
     """Return why an allow entry is structurally invalid, or ``None`` when it is valid.
 
@@ -319,25 +342,29 @@ def entry_validity_error(entry: object) -> str | None:
     ``object``: a hand-written allow file can hold anything, and this
     predicate runs on the scan path where raising would abort the scan.
 
-    An entry is valid when it is a table whose ``rule_id``, ``match``,
-    ``path`` and ``reason`` are strings wherever present, with a non-empty
-    ``rule_id`` and ``reason`` and a non-empty ``match`` or ``path``. A
-    wrong-typed field invalidates the entry outright rather than being read
-    as absent: an unquoted ``match = 123456782`` taken as "no match" would
-    turn an exact-value entry into a wildcard and suppress every finding of
-    its rule. Keys outside :data:`ENTRY_FIELDS` are ignored.
+    An entry is valid when it is a table with no key outside
+    :data:`ENTRY_FIELDS`, whose ``rule_id``, ``match``, ``path`` and
+    ``reason`` are strings wherever present, with a ``rule_id`` and a
+    ``reason`` that are not blank and a non-empty ``match`` or ``path``. An
+    unknown key or a wrong-typed field invalidates the entry outright rather
+    than being read as absent: ``mach = "123456782"`` or an unquoted
+    ``match = 123456782`` taken as "no match" would turn an exact-value entry
+    into a wildcard and suppress every finding of its rule.
 
     The returned text names the defect and reads as the object of "has ...".
     """
     if not isinstance(entry, dict):
         return "a value that is not a table"
+    unknown = [key for key in entry if key not in ENTRY_FIELDS]
+    if unknown:
+        return _unknown_keys_problem(unknown)
     for field in ENTRY_FIELDS:
         value = entry.get(field, "")
         if not isinstance(value, str):
             return f"a non-string {field} ({_toml_type_name(value)})"
-    if not entry.get("rule_id", ""):
+    if not entry.get("rule_id", "").strip():
         return "no rule_id (mandatory)"
-    if not entry.get("reason", ""):
+    if not entry.get("reason", "").strip():
         return "no reason (mandatory)"
     if not entry.get("match", "") and not entry.get("path", ""):
         return "neither match nor path (one is required)"
@@ -348,12 +375,12 @@ def describe_entry(entry: object, position: int) -> str:
     """Name an allow entry for a message: ``allow entry 2 for 'bsn'``.
 
     *position* is the entry's 1-based index in its file's ``allow`` array,
-    the one way to point at an entry whose ``rule_id`` is missing, repeated or
-    not a string. The matched value is never included: it is the sensitive
-    data the entry exists to suppress.
+    the one way to point at an entry whose ``rule_id`` is missing, blank,
+    repeated or not a string. The matched value is never included: it is the
+    sensitive data the entry exists to suppress.
     """
     rule_id = entry.get("rule_id") if isinstance(entry, dict) else None
-    if isinstance(rule_id, str) and rule_id:
+    if isinstance(rule_id, str) and rule_id.strip():
         return f"allow entry {position} for {rule_id!r}"
     return f"allow entry {position}"
 

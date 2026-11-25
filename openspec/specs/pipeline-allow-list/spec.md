@@ -83,10 +83,10 @@ The system SHALL load `.zeppelin-allow` files in TOML format from any directory 
 
 - `rule_id` (string, required) -- the finding's rule identifier to match
 - `match` (string, optional) -- the exact matched text to match; when omitted or empty, the entry acts as a wildcard matching any finding of `rule_id` within the entry's path scope
-- `reason` (string, required) -- justification for suppression; entries without a reason are skipped
+- `reason` (string, required) -- justification for suppression; entries without a reason, or with one that is only whitespace, are skipped
 - `path` (string, optional when `match` is provided; required when `match` is omitted) -- scope restriction; a file path for exact-file scoping, or a path ending with `/` for directory scoping
 
-Any other key in an entry is ignored, whatever its value, so an entry may carry annotations of its own (a ticket reference, a review date).
+These four keys are the whole entry format. An entry with any other key is invalid (see `entry-validity`); a note about an entry belongs in a TOML comment.
 
 Example (exact match):
 
@@ -299,16 +299,15 @@ The system SHALL define **entry validity** as the single authority for whether a
 An entry is valid when ALL of the following hold, checked in this order; the first that fails is the reason reported:
 
 - It is a table.
+- It has no key other than `rule_id`, `match`, `path` and `reason`. Key names are compared exactly, case-sensitively and without Unicode normalisation, so `Match`, `paths` and a spelling with a look-alike letter are unknown keys. An unknown key is never ignored, whatever its value: reading `mach = "123456782"` next to `path = "data/"` as "no match" would turn an exact-value entry into a wildcard for every finding of its rule under `data/`, and an ignored `expires` would leave in force an entry its author believed would lapse.
 - Each of `rule_id`, `match`, `path` and `reason` that is present is a string. A value of any other TOML type — integer, float, boolean, array, table, date, date-time or time — makes the entry invalid; it is never read as if the key were absent. Reading an unquoted `match = 123456782` as "no match" would turn an exact-value entry into a wildcard, and reading `path = 123` as "no path" would widen a file-scoped entry to the whole allow-file directory.
-- `rule_id` is non-empty.
-- `reason` is non-empty (see `mandatory-justification`).
+- `rule_id` is non-empty after stripping leading and trailing whitespace.
+- `reason` is non-empty after stripping leading and trailing whitespace (see `mandatory-justification`).
 - `match` or `path` is non-empty (see `path-scoping`).
-
-Keys other than those four are ignored whatever their type and do not affect validity.
 
 An invalid entry SHALL suppress nothing, and SHALL NOT cause allow-list resolution, `baseline`, `clean` or the TUI to raise. Validity is judged per entry: the valid entries in the same file, before or after the invalid one, SHALL still apply.
 
-For each invalid entry, the system SHALL log a warning naming the allow file, the entry's 1-based position among that file's `[[allow]]` entries, its `rule_id` when that is a non-empty string, and the reason it is invalid. The warning SHALL NOT include the entry's `match` value. Entry coverage (see `entry-coverage`) SHALL treat a non-string `match` or `path` as covering nothing, so a caller that bypasses validity still cannot suppress a finding through one.
+For each invalid entry, the system SHALL log a warning naming the allow file, the entry's 1-based position among that file's `[[allow]]` entries, its `rule_id` when that is a string that is not blank, and the reason it is invalid. For unknown keys the reason SHALL name every unknown key of the entry, with non-ASCII and control characters written as escapes so that a look-alike spelling is visible; it SHALL suggest the field a key closely resembles ("did you mean 'match'?"), and SHALL list the four fields when a key resembles none. The warning SHALL NOT include the entry's `match` value, nor the value of an unknown key. Entry coverage (see `entry-coverage`) SHALL treat a non-string `match` or `path` as covering nothing, so a caller that bypasses validity still cannot suppress a finding through one.
 
 #### Scenario: a mistyped field invalidates only its entry
 
@@ -348,15 +347,47 @@ For each invalid entry, the system SHALL log a warning naming the allow file, th
 - AND the valid org entry still applies
 - AND a warning names the org allow file and the invalid entry
 
-#### Scenario: unknown keys are ignored
+#### Scenario: a misspelt match does not leave a wildcard
 
-- GIVEN a valid entry that also has `expires = 2026-01-01` and `ticket = [1, 2]`
+- GIVEN a `.zeppelin-allow` entry with `rule_id = "bsn"`, `mach = "123456782"`, `path = "data/"` and a reason
+- AND three findings with rule "bsn" in files under `data/`, one of them with matched value "123456782"
 - WHEN allow-list resolution runs
-- THEN the entry applies as if those keys were absent, and no warning is logged
+- THEN none of the three findings is marked as allowed
+- AND a warning names the file, "allow entry 1 for 'bsn'", and "an unknown key 'mach' (did you mean 'match'?)"
+- AND the warning does not contain "123456782"
+
+#### Scenario: a key that is not part of the format invalidates the entry
+
+- GIVEN an entry with a `rule_id`, a `match`, a reason, and also `ticket = "SEC-1234"` or `expires = 2026-01-01`
+- AND a finding the entry would cover without that key
+- WHEN allow-list resolution runs
+- THEN the finding is not marked as allowed
+- AND a warning names the unknown key and lists `rule_id`, `match`, `path` and `reason` as the keys an entry takes
+
+#### Scenario: a key that differs only in case or by a look-alike letter is unknown
+
+- GIVEN an entry that spells `match` as `Match`, or with a Cyrillic "а" (U+0430) in place of the Latin "a"
+- WHEN allow-list resolution runs
+- THEN the entry is skipped
+- AND the warning shows the key as written, the Cyrillic letter as `\u0430`, and suggests `match`
+
+#### Scenario: a whitespace-only reason is not a justification
+
+- GIVEN an entry with `rule_id = "bsn"`, `match = "123456782"` and `reason = "   "`, or a reason holding only a tab or a line break
+- AND a finding with rule "bsn" and matched value "123456782"
+- WHEN allow-list resolution runs
+- THEN the finding is not marked as allowed
+- AND a warning names "no reason (mandatory)"
+
+#### Scenario: a whitespace-only rule_id is no rule_id
+
+- GIVEN an entry with `rule_id = "  "`, a `match` and a reason
+- WHEN allow-list resolution runs
+- THEN the entry is skipped with a warning naming "allow entry 1" by position alone and "no rule_id (mandatory)"
 
 ### Requirement: mandatory-justification
 
-The system SHALL skip file-based allow entries that have no reason or an empty reason.
+The system SHALL skip file-based allow entries that have no reason, an empty reason, or a reason that consists only of whitespace.
 
 The system SHALL provide a default reason for inline comments that omit the reason parameter.
 

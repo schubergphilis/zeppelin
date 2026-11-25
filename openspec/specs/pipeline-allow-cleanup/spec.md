@@ -566,7 +566,7 @@ Duplicates share coverage exactly, so an entry can only be a stale duplicate whe
 
 The system SHALL skip any `.zeppelin-allow` file it cannot parse, SHALL NOT rewrite or delete such a file, and SHALL report the file path and the parse error. Rewriting a file whose contents could not be read risks destroying entries the system never saw.
 
-The system SHALL remove entries the allow-list engine rejects as structurally invalid (see the `entry-validity` requirement of the allow-list capability) — those with a `rule_id`, `match`, `path` or `reason` that is not a string, no `rule_id`, no `reason`, or neither `match` nor `path` — and report each with the reason it is invalid. Such entries suppress nothing, so removing them cannot re-expose a finding. The report SHALL redact a non-string `match` like a string one, and an invalid entry SHALL NOT make cleanup raise.
+The system SHALL remove entries the allow-list engine rejects as structurally invalid (see the `entry-validity` requirement of the allow-list capability) — those with a key that is not part of the entry format, a `rule_id`, `match`, `path` or `reason` that is not a string, no `rule_id` or `reason` or a blank one, or neither `match` nor `path` — and report each with the reason it is invalid. Such entries suppress nothing, so removing them cannot re-expose a finding. The report SHALL redact a non-string `match` like a string one, and an invalid entry SHALL NOT make cleanup raise.
 
 Entry validity SHALL be decided by the same predicate the allow-list engine applies when loading entries, not by a second copy of the rule. If the two ever diverge, an entry the engine rejects but cleanup considers valid is instead judged as covering nothing and reported as stale — which means it survives every run where stale removal is refused, and is reported under the wrong reason when it does not.
 
@@ -589,6 +589,14 @@ Entry validity SHALL be decided by the same predicate the allow-list engine appl
 - AND a valid entry in the same file
 - WHEN cleanup runs
 - THEN the entry is removed and reported as invalid, with "has a non-string match (integer)"
+- AND the valid entry is retained
+
+#### Scenario: entry with an unknown key is removed as invalid
+
+- GIVEN an entry with `rule_id = "bsn"`, `mach = "123456782"`, `path = "data/"` and a reason
+- AND a valid entry in the same file
+- WHEN cleanup runs
+- THEN the entry is removed and reported as invalid, with "has an unknown key 'mach' (did you mean 'match'?)"
 - AND the valid entry is retained
 
 #### Scenario: an invalid org entry subsumes nothing
