@@ -34,7 +34,7 @@ SAMPLE = 'server = "db01"\r\nowner = "Jan de Vries"\r\ntoken = "abc"\r\n'
 PROSE = {
     "english": "The password was changed on 12 March.\r\nRegards, the service desk.\r\n",
     "dutch": "Uw aanvraag is ontvangen; het één-loket-bureau belt u terug.\r\n",
-    "russian": "Уважаемый Иван Петров, ваш пароль был изменён 12 марта.\r\n",
+    "russian": "Уважаемый клиент, ваш пароль был изменён 12 марта.\r\n",
     "greek": "Αγαπητέ κύριε Παπαδόπουλε, ο κωδικός σας άλλαξε.\r\n",  # noqa: RUF001
     "arabic": "عزيزي المستخدم، تم تغيير كلمة المرور في 12 مارس.\r\n",
     "hindi": "प्रिय उपयोगकर्ता, आपका पासवर्ड 12 मार्च को बदल दिया गया था।\r\n",
@@ -48,8 +48,8 @@ CHINESE_PROSE = (
 JAPANESE_PROSE = (
     "お客様各位　パスワードは３月１２日に変更されました。ご不明な点はサポートまで。\r\n"
 )
-CHINESE_CSV = "张伟,北京市朝阳区建国路88号,13800138000,zhang.wei@exampleco.cn\r\n"
-JAPANESE_CSV = "山田太郎,東京都千代田区丸の内1-1,090-1234-5678,yamada@exampleco.jp\r\n"
+CHINESE_CSV = "张伟,北京市朝阳区建国路88号,13800138000,zhang.wei@example.com\r\n"
+JAPANESE_CSV = "山田太郎,東京都千代田区丸の内1-1,090-1234-5678,yamada@example.com\r\n"
 BYTE_ORDERS = ("utf-16-le", "utf-16-be")
 
 
@@ -185,12 +185,12 @@ class TestBinaryDetection:
 
     def test_real_binary_formats_are_binary(self, tmp_path):
         """Scenario: real binary formats are binary"""
-        secret = "contact=jan.devries@exampleco.nl"
+        hidden = "contact: jan@devries.nl"
         samples = {
-            "png": binary_samples.png(secret),
-            "zip": binary_samples.zip_archive(secret),
-            "sqlite": binary_samples.sqlite_database(tmp_path, secret),
-            "pyc": binary_samples.compiled_python(tmp_path, secret),
+            "png": binary_samples.png(hidden),
+            "zip": binary_samples.zip_archive(hidden),
+            "sqlite": binary_samples.sqlite_database(tmp_path, hidden),
+            "pyc": binary_samples.compiled_python(tmp_path, hidden),
             "gzip": binary_samples.gzip_stream(),
             "executable": Path(sys.executable).resolve().read_bytes()[:2_000_000],
         }
@@ -216,7 +216,7 @@ class TestBinaryDetection:
         """Scenario: more NUL low bytes than NUL high bytes"""
         text = (
             "┌" + "─" * 40 + "┐\r\n"
-            "│ jan.devries@exampleco.nl 0031 20 000 0000   │\r\n"
+            "│ jan@devries.nl          0031 20 000 0000    │\r\n"
             "├" + "─" * 40 + "┤\r\n"
         ) * 12
         data = text.encode(byte_order)
@@ -325,15 +325,15 @@ class TestRecordUnread:
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
     def test_permission_denied_is_unreadable(self, tmp_path):
-        secret = tmp_path / "secret.txt"
-        secret.write_text("token")
-        secret.chmod(0o000)
+        locked = tmp_path / "locked.txt"
+        locked.write_text("text")
+        locked.chmod(0o000)
         try:
             with record_unread() as noted:
-                assert read_text(secret) is None
+                assert read_text(locked) is None
         finally:
-            secret.chmod(0o644)
-        assert noted == {secret: UNREADABLE}
+            locked.chmod(0o644)
+        assert noted == {locked: UNREADABLE}
 
     def test_nothing_is_noted_outside_the_block(self, tmp_path):
         binary = tmp_path / "logo.png"

@@ -66,9 +66,9 @@ Every component that turns a finding's line number back into a line of the file 
 
 #### Scenario: values separated by NUL bytes stay apart
 
-- GIVEN a file of 600 bytes of text followed by `id<NUL>AKIAQ4XZ7MHTE2RWLPNS<NUL>name`
+- GIVEN a file of 600 bytes of text followed by `id<NUL>TOKEN<NUL>name`, where TOKEN is a synthetic GitHub token
 - WHEN the file is read and scanned with the default plugins
-- THEN the access key is reported, as it is when the two NUL bytes are spaces
+- THEN the token is reported, as it is when the two NUL bytes are spaces
 
 #### Scenario: NUL bytes beyond the sniffed bytes become spaces
 

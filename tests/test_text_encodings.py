@@ -19,11 +19,14 @@ from zeppelin.plugins.base import registry
 from zeppelin.scanner import Scanner
 from zeppelin.tui.dialogs import _read_source_context
 
+TOKEN = "ghp_ABCDEFghijklmnop1234567890ABCDEF1234"
+TOKEN_LINE = "GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234"
+
 # One realistic file per plugin: (file name, text with Windows line ends).
 PLUGIN_FILES = {
     "secrets_regex": (
         "deploy.env",
-        "# deployment\r\nGITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234\r\n",
+        f"# deployment\r\n{TOKEN_LINE}\r\n",
     ),
     "regex_pii": (
         "export.txt",
@@ -92,11 +95,7 @@ class TestEveryPluginReadsEncodedText:
 class TestLeadingNulBytes:
     """The reproduction of the reported problem: three bytes in front of a text file."""
 
-    TEXT = (
-        "GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234\n"
-        "contact=jan@devries.nl\n"
-        "host=10.1.2.3\n"
-    )
+    TEXT = f"{TOKEN_LINE}\ncontact=jan@devries.nl\nhost=10.1.2.3\n"
     PLUGINS = ("secrets_regex", "regex_pii", "infrastructure")
 
     def _result(self, root: Path, data: bytes):
@@ -120,7 +119,7 @@ class TestLeadingNulBytes:
 
     def test_values_separated_by_nul_bytes_stay_apart(self, tmp_path):
         """A file read before: no NUL in its first 512 bytes, NUL-separated values after."""
-        values = b"id\x00ghp_ABCDEFghijklmnop1234567890ABCDEF1234\x00name\x00123456782\x00"
+        values = b"id\x00" + TOKEN.encode() + b"\x00name\x00123456782\x00"
         data = b"x = 1\n" * 100 + values
         spaced = data.replace(b"\x00", b" ")
         with_nuls = self._result(tmp_path / "nul", data)
@@ -170,7 +169,7 @@ class TestCacheFromBeforeTheChange:
 
         from zeppelin.cache import compute_config_hash, compute_file_hash
 
-        text = "GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234\r\n"
+        text = f"{TOKEN_LINE}\r\n"
         (tmp_path / "deploy.env").write_bytes(text.encode("utf-16"))
         old_entry = {
             "file_hash": compute_file_hash(tmp_path, Path("deploy.env")),

@@ -1781,8 +1781,8 @@ class TestPluginInterface:
     def test_binary_file_skipped(self, tmp_path: Path):
         plugin = SecretsRegexPlugin()
         plugin.configure({})
-        token = "GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234"
-        (tmp_path / "data.bin").write_bytes(binary_samples.png(token))
+        hidden = "GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234"
+        (tmp_path / "data.bin").write_bytes(binary_samples.png(hidden))
         ctx = ScanContext(root=tmp_path, files=[Path("data.bin")])
         assert plugin.scan(ctx) == []
 
