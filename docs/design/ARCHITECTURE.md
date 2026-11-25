@@ -136,6 +136,8 @@ class MyPlugin:
 
 **Rule for plugin authors:** declare a key only when its value can never be, or contain, a credential or personal data taken from the scanned content. Concretely, the value must be a boolean or number you computed, a word from a fixed vocabulary, or scanned text you have *reduced* to a form that cannot hold a credential. Text copied from the file as written does not qualify, whatever you expect it to contain: a Docker registry key is "a host" until someone writes `user:password@host` there, a JWT `alg` is "an algorithm name" until a header says otherwise.
 
+**Suppression lists.** An option whose entries set a finding aside because of its value (gitleaks `suppress_placeholder_values`, `structured_pii` `false_positive_hints`) does not discard the finding. The plugin returns it with the boolean `True` in its metadata under the option's key, declares that key public, and lists the option in `SUPPRESSION_LISTS` in `config.py`. The scanner takes such findings out before any deduplication, so a marked finding can never win over another plugin's finding of the same value, and adds them to `ScanResult.suppressed` with trust level SUPPRESSED; `config.suppressing_option(finding)` names the option for the reports. They are not part of `pre_dedup_findings`, so allow-entry staleness is judged as if the plugin had discarded them.
+
 A host is the commonest case, and the rule for it is stricter than "reduce it": **a host is reported as the match of an INFRASTRUCTURE finding, and stored nowhere else** (see below). Metadata carries no host, no port and no source.
 
 The declaration is the first of two layers, both implemented in `src/zeppelin/redaction.py` and applied by every renderer through `public_metadata(finding)` and `public_description(finding)`:
@@ -253,7 +255,7 @@ The pipeline produces a `ScanResult` (see `src/zeppelin/models.py`) that collect
 class ScanResult:
     tlp_level: TLPLevel                   # GREEN / AMBER / RED
     findings: list[Finding]               # Active + allowed findings (post-dedup)
-    suppressed: list[Finding]             # Below-threshold findings
+    suppressed: list[Finding]             # Below-threshold findings, and findings a suppression list set aside
     allow_errors: list[tuple[Path, str]]  # Allow-list parse errors
 
     # Diagnostic timing — does NOT affect classification, exit code, or any output format
@@ -352,7 +354,7 @@ Both tabular arrays (lists of employee records) and nested config structures (de
 
 **Shared keyword registry**: `src/zeppelin/keywords.py` is the single source of truth for field/column/key classification. It provides segment-based matching (for .env/JSON/YAML keys) and exact matching (for CSV headers), with camelCase header normalization (`firstName` → `first_name`). Both `format_parsers.py` (confidence adjustment) and `structured_pii` (detection) use the same registry, ensuring consistency.
 
-**gitleaks placeholder suppression**: The gitleaks plugin suppresses findings whose matched value is a known placeholder (e.g., `REDACTED`, `CHANGEME`, `YOUR_PASSWORD_HERE`). These appear frequently in `.env.example` and template files — gitleaks flags them because they match password/secret patterns, but they carry zero risk. The matched value is stripped of surrounding quotes (`"`, `'`) and whitespace, then compared case-insensitively against a configurable list. Suppressed findings are dropped before entering the pipeline and never appear in output.
+**gitleaks placeholder suppression**: The gitleaks plugin suppresses findings whose matched value is a known placeholder (e.g., `REDACTED`, `CHANGEME`, `YOUR_PASSWORD_HERE`). These appear frequently in `.env.example` and template files — gitleaks flags them because they match password/secret patterns, but they carry zero risk. The matched value is stripped of surrounding quotes (`"`, `'`) and whitespace, then compared case-insensitively against a configurable list. The plugin returns such a finding with `suppress_placeholder_values: true` in its metadata, and the pipeline reports it as suppressed (see "Pipeline Flow"): it is counted, listed with `--show-suppressed`, and never active.
 
 Built-in defaults: `REDACTED`, `CHANGEME`, `PLACEHOLDER`, `REPLACE_ME`, `YOUR_PASSWORD_HERE`, `TODO`, `FIXME`, `EXAMPLE`, `DUMMY`, `FAKE`, `TEST`, `SAMPLE`.
 
@@ -451,6 +453,10 @@ The `result-json` payload includes a top-level `scan_mode` field (`"full"`, `"di
          |
          v
 [Unified findings collected]
+         |
+         v
+[Suppression-list separation]    Findings a plugin marked as suppressed by one of its suppression
+                                 lists leave here and join the suppressed findings at the end
          |
          v
 [Deduplication (by finding id)]  Remove exact duplicates from overlapping plugins

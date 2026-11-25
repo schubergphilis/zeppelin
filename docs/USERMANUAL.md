@@ -201,7 +201,7 @@ A link's target path is not scanned in its place either: the file it points to i
 | `--format result-json` | Repository-level summary JSON for central scan management (no finding detail). See [§12.2](#122-organization-wide). |
 | `--summary-json-out PATH` | Also write the result-json summary to `PATH`, whatever `--format` renders to stdout. Lets one run log masked findings *and* produce the summary artifact. Exits 255 if `PATH` cannot be written. See [§12.2](#122-organization-wide). |
 | `--non-interactive` | Plain text output, no rich formatting — suitable for CI/CD |
-| `--show-suppressed` | Include suppressed findings (confidence below the low threshold) in output |
+| `--show-suppressed` | Include suppressed findings in output: those with a confidence below the low threshold, and those a plugin's suppression list set aside (see [Finding counts](#finding-counts)) |
 | `--hide-low-trust` | Hide LOW-trust findings (between low and medium thresholds) from terminal/plain output. Pure display filter — does not change TLP, exit code, JSON, SARIF, or result-json. |
 | `--show-allowed` | Include accepted findings in the output table (tagged `[accepted]`). Default: off. |
 | `--exclude PATTERN` | Exclude an additional glob pattern (repeatable). Adds to config-file `exclude_paths`. |
@@ -322,7 +322,14 @@ Findings: 3 active, 1 allowed, 2 suppressed
 
 - **Active** — findings above the low threshold, not allow-listed; these drive classification.
 - **Allowed** — findings covered by an allow-list entry (`.zeppelin-allow` or inline comment).
-- **Suppressed** — findings below the low confidence threshold; shown with `--show-suppressed`.
+- **Suppressed** — findings below the low confidence threshold, and findings a plugin's suppression list set aside; shown with `--show-suppressed`.
+
+A suppression list is a plugin option whose entries set a finding aside because of its value: gitleaks `suppress_placeholder_values` (its built-in placeholder list included) and `structured_pii` `false_positive_hints`. Such a finding is suppressed whatever its confidence. It is never active, never changes the TLP level, and an allow entry is not needed for it. With `--show-suppressed` it names the option:
+
+```
+  [suppressed] PII key-inferred-name deploy.yml:2 (35%)
+  [suppressed] SECRET generic-api-key deploy.yml:4 (75%) suppressed by plugins.gitleaks.suppress_placeholder_values
+```
 
 ### Skipped-plugins warning
 
@@ -467,7 +474,7 @@ A column named `firstName` in a CSV alongside `email` and `phone` columns is ove
 
 **Rule IDs**: CSV findings use `column-inferred-name`, `column-inferred-address`, and `column-inferred-dob`. JSON/YAML findings use `key-inferred-name`, `key-inferred-address`, and `key-inferred-dob`. The distinct IDs allow them to be allow-listed and filtered independently.
 
-**False-positive suppression**: Use `false_positive_hints` to suppress findings where the value contains org-specific non-name terms. A JSON `name: "Acmecorp Treasury"` under a name key will be suppressed if `"acmecorp"` or `"treasury"` appears in the hints list. Matching is word-level and case-insensitive. Multi-word hint entries (e.g., `"acme corp"`) require all words to be present in the value to suppress. Set this at the top level (`false_positive_hints = [...]` outside any section) to apply to both `structured_pii` and `presidio_pii` at once; use `[plugins.structured_pii] false_positive_hints` for terms specific to this plugin only.
+**False-positive suppression**: Use `false_positive_hints` to suppress findings where the value contains org-specific non-name terms. A JSON `name: "Acmecorp Treasury"` under a name key will be suppressed if `"acmecorp"` or `"treasury"` appears in the hints list. Matching is word-level and case-insensitive. Multi-word hint entries (e.g., `"acme corp"`) require all words to be present in the value to suppress. A suppressed value is not dropped: its finding is counted as suppressed and listed with `--show-suppressed`, followed by `suppressed by plugins.structured_pii.false_positive_hints`. Set this at the top level (`false_positive_hints = [...]` outside any section) to apply to both `structured_pii` and `presidio_pii` at once; use `[plugins.structured_pii] false_positive_hints` for terms specific to this plugin only.
 
 **Sibling co-occurrence in JSON/YAML**: When multiple PII-classified keys appear in the same JSON or YAML mapping, findings boost each other. Each additional PII sibling key adds +0.05 confidence (capped at +0.30 total). A YAML mapping with `first_name`, `last_name`, and `email` keys gives the name findings a +0.10 sibling boost (two PII siblings each). This reflects the real-world signal: a record with multiple PII-labelled fields is overwhelmingly likely to contain real personal data.
 
@@ -726,7 +733,7 @@ For a connection string this means the password finding carries the scheme and n
 
 `host_class` is one of `internal`, `private` or `public`. It is omitted when the host is not certain — for instance when the URL's password contains characters that make it impossible to tell where the host starts — in which case the host finding carries the scheme only.
 
-Pass `--show-suppressed` to also include a `"suppressed"` array.
+Pass `--show-suppressed` to also include a `"suppressed"` array. A finding in it that a suppression list set aside has a `suppressed_by` member with the option, for example `"plugins.gitleaks.suppress_placeholder_values"`; a finding that is suppressed for its confidence has no such member.
 
 #### Aggregation fields
 
@@ -1055,8 +1062,8 @@ timeout = 600              # Seconds per gitleaks/git process (1-604800, default
 
 # Values to suppress (case-insensitive, quotes stripped).
 # When a finding's matched value — after stripping surrounding quotes and
-# whitespace — appears in this list, the finding is dropped before it
-# enters the pipeline. Useful for sanitised Terraform plans and
+# whitespace — appears in this list, the finding is reported as
+# suppressed, not as active. Useful for sanitised Terraform plans and
 # .env.example files where placeholder strings trip gitleaks rules.
 #
 # Providing this option REPLACES the built-in defaults entirely.
