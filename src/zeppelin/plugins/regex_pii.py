@@ -10,9 +10,10 @@ Confidence model:
 - SSN range validation → 0.85 (no checksum exists for SSN)
 - Email (RFC 5321 compliant, via email-validator library) → 0.95
 - Email (broad regex match only, not RFC 5321 compliant) → 0.85
-- ``password@host`` in the userinfo of a URL or of an Oracle JDBC connect
-  string is not an e-mail address and is not reported (the split is the one
-  ``secrets_regex`` uses: ``zeppelin.url_credentials``)
+- ``password@host`` in a URL or an Oracle JDBC connect string is not an
+  e-mail address and is not reported: up to the "@" that ends the password
+  ``secrets_regex`` reports for that URL, or, when it reports none, up to the
+  "@" that ends its userinfo. An address further on in the URL is reported.
 - Phone (validated by phonenumbers library) → 0.95
 
 Detectors can be filtered per project:
@@ -38,7 +39,6 @@ from email_validator import EmailNotValidError, validate_email
 from zeppelin.fileutil import line_index, line_number, read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.plugins.base import ConfigOption, registry
-from zeppelin.url_credentials import password_spans
 
 logger = logging.getLogger(__name__)
 
@@ -416,6 +416,7 @@ class RegexPiiPlugin:
     """
 
     name = "regex_pii"
+    # Bump together with secrets_regex when its verdict on URL passwords changes.
     version = "0.2.1"
     categories: ClassVar[list[Category]] = [Category.PII]
 
@@ -503,7 +504,10 @@ class RegexPiiPlugin:
                 confidence = detector.base_confidence
             if detector.rule_id == "email":
                 if url_passwords is None:
-                    url_passwords = password_spans(text)
+                    # Imported here: importing a plugin registers it, out of order.
+                    from zeppelin.plugins.secrets_regex import url_password_spans
+
+                    url_passwords = url_password_spans(text)
                 if _in_url_password(url_passwords, m.start(1) + matched.index("@")):
                     continue
             if idx is None:

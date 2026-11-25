@@ -314,7 +314,12 @@ The system SHALL suppress emails at the RFC 2606 second-level reserved domains `
 
 The system SHALL NOT suppress emails at real registered domains (e.g., `test.com`, `email.com`, `foo.com`) — only IETF-reserved names are excluded. Users who need to suppress project-specific placeholder domains can do so via the email allow-list.
 
-The system SHALL NOT report a match whose `@` lies in, or ends, the password of a URI's userinfo or of an Oracle JDBC connect string: `password@host` is not an e-mail address. The userinfo is delimited as in `plugins-secrets-regex` / `url-userinfo-parsing` and `oracle-jdbc-detection`, whether or not that plugin runs and whether or not it reports the password. An e-mail address used as the user name, in the path or query of a URI without credentials, or next to a URI is still reported.
+The system SHALL NOT report a match whose `@` lies in, or ends, the password of a URI or of an Oracle JDBC connect string: `password@host` is not an e-mail address. Which `@` ends the password follows the connection-string detector (`plugins-secrets-regex` / `url-userinfo-parsing`, `oracle-jdbc-detection`), whether or not that plugin is enabled:
+
+- for a URI it reports, the `@` that ends the reading reported as the SECRET finding: the text in front of it is what the line reports as a password;
+- for a URI with a password it does not report (a placeholder, a variable), the first `@` that can end the userinfo.
+
+An `@` further on in the URI is not skipped. An e-mail address used as the user name, in the path or query of a URI without credentials, in the path of a URI behind its password, or next to a URI is still reported.
 
 Detects email addresses with two-tier confidence. Tier 1: RFC 5321 compliant (validated by email-validator library) yields confidence 0.95. Tier 2: broad regex match that fails RFC 5321 yields confidence 0.85. Emails at RFC 2606 / RFC 6761 / RFC 6762 reserved domains are suppressed entirely regardless of tier — those domains are guaranteed by the IETF to never resolve to real hosts. Confidence rationale: 0.95 for RFC-valid because structural + library validation is strong; 0.85 for broad match because the pattern is less selective but still identifies something that looks like an email.
 
@@ -335,6 +340,18 @@ Detects email addresses with two-tier confidence. Tier 1: RFC 5321 compliant (va
 - GIVEN text containing "BROKER_URL=amqp://svc_app:Zq8Synth/Pw3xLongEnough@mq-01.exampleco.nl:5672/vhost", "git clone https://user:password@git.exampleco.nl/repo.git" or "jdbc:oracle:thin:svc_app/Zr7OraSynth7x@ora-01.exampleco.nl:1521/ORCL"
 - WHEN the email detector runs
 - THEN no finding is produced
+
+#### Scenario: e-mail address in the path of a URI with a placeholder password
+
+- GIVEN text containing "curl https://user:${TOKEN}@api.exampleco.nl/u/jan@exampleco.nl" or "curl https://user:${TOKEN}@api.exampleco.nl/v1/a:b/users/jan@exampleco.nl"
+- WHEN the email detector runs
+- THEN one finding is produced, with the match "jan@exampleco.nl"
+
+#### Scenario: e-mail address behind the password that is reported
+
+- GIVEN text containing "curl https://deploy:Zq8SynthPw3x@api.exampleco.nl/v1/users/feature-test@exampleco.nl"
+- WHEN the email detector runs
+- THEN one finding is produced, with the match "feature-test@exampleco.nl" (the SECRET finding's password ends at the first "@": "feature-test" before the last one is a placeholder-shaped word, not a password)
 
 #### Scenario: e-mail address as the user name of a URI
 
@@ -402,7 +419,8 @@ Detects email addresses with two-tier confidence. Tier 1: RFC 5321 compliant (va
 
 #### Known tradeoff: an e-mail address in the path of a credentialed URI
 
-In `sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` the address has the shape of the tail of a password followed by the host, and is not reported. The line carries a SECRET finding either way.
+In `sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in`, with a real password, the reading up to the last `@` is the one reported as the SECRET finding (`plugins-secrets-regex` / `url-userinfo-parsing`), and the address is its tail: it is not reported as an e-mail address, and the host reported is `exampleco.nl`. An address is skipped only as part of a reading that is reported, so the line then carries that SECRET finding. When the password is a placeholder or a variable, or the reported password ends at an earlier `@`, the address is reported. One exception is stated in `plugins-secrets-regex` / `url-userinfo-parsing`: a placeholder word as password in front of a named `@` in the path is reported as a SECRET, and the address with it is not reported. The same holds for the one shape in which an address after a URI is read as part of it: a URI without a path, one blank, and an address at the end of the line (`plugins-secrets-regex` / `url-userinfo-parsing`, known limits).
+
 ### Requirement: phone-detection
 
 The system SHALL detect phone numbers validated by the phonenumbers library with confidence 0.95.

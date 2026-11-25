@@ -19,7 +19,7 @@ import pytest
 from tests.test_secrets_regex import _time_limit, redos_guard
 from zeppelin.models import Category, Finding, ScanContext
 from zeppelin.plugins.regex_pii import RegexPiiPlugin
-from zeppelin.plugins.secrets_regex import SecretsRegexPlugin
+from zeppelin.plugins.secrets_regex import SecretsRegexPlugin, url_password_spans
 
 HOST = "mq-01.corp.exampleco.internal"
 FRAGMENT = "frag.corp.exampleco.internal"
@@ -1186,9 +1186,71 @@ class TestEmailDetectorAndUrlPasswords:
         """``user@host`` has always matched the pattern; only a password position is excluded."""
         assert _emails(text + "\n") == expected
 
-    def test_known_limit_address_in_the_path_of_a_credentialed_url(self):
+    @pytest.mark.parametrize(
+        "path",
+        ["/u/jan@exampleco.nl", "/v1/a:b/users/jan@exampleco.nl", "/u/jan@exampleco.nl/keys"],
+    )
+    @pytest.mark.parametrize(
+        "userinfo",
+        ["user:${TOKEN}", "user:$TOKEN", "deploy:<password>", "x-access-token:{{token}}"],
+    )
+    def test_address_in_the_path_of_a_url_with_a_placeholder_password(self, userinfo, path):
+        """Was not reported, and nothing else was: the line scanned GREEN."""
+        line = f"curl https://{userinfo}@api.exampleco.nl{path}\n"
+        assert _scan(line) == []
+        assert _emails(line) == ["jan@exampleco.nl"]
+
+    @pytest.mark.parametrize(
+        ("path", "address"),
+        [
+            ("/v1/users/feature-test@exampleco.nl", "feature-test@exampleco.nl"),
+            ("/v1/users/$USER@exampleco.nl/keys", "USER@exampleco.nl"),
+        ],
+    )
+    def test_address_behind_the_reading_that_is_reported(self, path, address):
+        """The secret ends at the first "@"; what follows the host is its path."""
+        line = f"curl https://deploy:Zq8SynthPw3x@api.exampleco.nl{path}\n"
+        assert len(_secrets(_scan(line))) == 1
+        assert _emails(line) == [address]
+
+    def test_known_limit_address_in_the_path_of_a_url_with_a_real_password(self):
+        """The reading up to the last "@" is the one reported as the secret, so
+        the address is its tail: one SECRET finding, host ``exampleco.nl``, no
+        e-mail finding."""
         url = "sftp://deploy:Zr7PathSynth7x@files.exampleco.nl/home/jan.devries@exampleco.nl/in"
+        findings = _scan(f"URL={url}\n")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == ["exampleco.nl"]
         assert _emails(f"URL={url}\n") == []
+
+    def test_spans_end_at_the_reported_password_or_at_the_userinfo(self):
+        text = (
+            f"A=postgres://svc:Zq8Pw7x@{HOST}/app\n"
+            "B=https://docs.exampleco.nl/users/jan@exampleco.nl\n"
+            f"C=jdbc:oracle:thin:svc_app/Zr7OraPw7x@{HOST}:1521/ORCL\n"
+            f"D=https://deploy@{HOST}/x\n"
+            "E=https://user:${TOKEN}@api.exampleco.nl/u/jan@exampleco.nl\n"
+            "F=https://ci:Zr7Pw7x@api.exampleco.nl/u/jan@exampleco.nl\n"
+            "G=https://ci:Zr7Pw7x@api.exampleco.nl/u/a-test@exampleco.nl\n"
+        )
+        spans = url_password_spans(text)
+        assert [text[start:end] for start, end in spans] == [
+            "Zq8Pw7x",
+            "Zr7OraPw7x",
+            "${TOKEN}",
+            "Zr7Pw7x@api.exampleco.nl/u/jan",
+            "Zr7Pw7x",
+        ]
+        assert all(text[end] == "@" for _, end in spans)
+        assert url_password_spans("jan.devries@exampleco.nl\n") == []
+
+    @redos_guard
+    def test_one_megabyte_line_of_connect_strings_and_an_address(self):
+        line = "jdbc:oracle:thin:u/p@(" * 45_000 + " jan.devries@exampleco.nl\n"
+        start = time.perf_counter()
+        with _time_limit(30.0):
+            assert _emails(line) == ["jan.devries@exampleco.nl"]
+        assert time.perf_counter() - start < 5.0
 
     def test_known_limit_password_that_starts_like_a_port(self):
         """Read as a URL without userinfo, so the tail still looks like an address."""
