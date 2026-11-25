@@ -1092,11 +1092,13 @@ def repo_scan_narrowing(config: ZeppelinConfig, inherited: ZeppelinConfig) -> Re
         if plugins_disabled:
             options.append(NarrowedOption("plugins.enabled", "removed"))
 
-    for name in ("scan_history", "use_default_excludes"):
-        if name in own:
+    for name in _MANAGED_TOP_LEVEL_KEYS:
+        if name == "cache":
+            # Any mode but "off" replays a cache file the repository can commit.
+            if inherited.cache == "off" and own.get("cache", "off") != "off":
+                options.append(NarrowedOption("cache", "enabled"))
+        elif name != "exclude_paths" and name in own:
             note(name, _TOP_LEVEL_NARROWS.get(name), own[name], getattr(inherited, name))
-    if inherited.cache == "off" and own.get("cache", "off") != "off":
-        options.append(NarrowedOption("cache", "enabled"))
     for name, value in _table(own.get("thresholds")).items():
         note(f"thresholds.{name}", "raised", value, getattr(inherited.thresholds, name))
     for name, value in _table(own.get("context_adjustment")).items():
