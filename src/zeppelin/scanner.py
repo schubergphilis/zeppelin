@@ -22,10 +22,12 @@ from zeppelin.cache import (
     is_cache_file,
 )
 from zeppelin.config import ZeppelinConfig, symlink_on_named_path
-from zeppelin.fileutil import is_regular_file, open_regular
+from zeppelin.fileutil import UNREADABLE, is_regular_file, open_regular, record_unread
 from zeppelin.gitutil import file_at_commit
 from zeppelin.models import (
+    NOT_READ_REASONS,
     Category,
+    FileNotRead,
     Finding,
     PluginError,
     PluginSkip,
@@ -33,6 +35,8 @@ from zeppelin.models import (
     ScanResult,
     TLPLevel,
     TrustLevel,
+    is_pci_rule,
+    is_red,
 )
 from zeppelin.pathutil import (
     escape_undecodable,
@@ -54,12 +58,15 @@ logger = logging.getLogger(__name__)
 # Re-exported for backwards compatibility: the fatal plugin-error family now
 # lives in ``zeppelin.plugins.base`` (the strict-init contract belongs to the
 # plugin system), but existing ``from zeppelin.scanner import PluginInitError``
-# imports must keep resolving, alongside the two newer names.
+# imports must keep resolving, alongside the two newer names. ``is_red`` and
+# ``is_pci_rule`` live in ``zeppelin.models``, where masking needs them.
 __all__ = [
     "FatalPluginError",
     "PluginExecutionError",
     "PluginInitError",
     "Scanner",
+    "is_pci_rule",
+    "is_red",
 ]
 
 
@@ -330,7 +337,7 @@ class Scanner:
         cache = ScanCache.load(cache_path) if self._cache_mode != "off" else ScanCache()
 
         with _phase("plugins"):
-            findings, timings, plugin_errors = self._run_plugins(
+            findings, timings, plugin_errors, files_not_read = self._run_plugins(
                 plugins, context, cache, _progress
             )
             findings = self._without_own_file_history(root, findings)
@@ -339,6 +346,7 @@ class Scanner:
         # before context adjustment writes them, so a value printed under one
         # of those names always comes from the pipeline.
         discard_reserved(findings)
+        mark_secret_lines(findings)
 
         # Evict entries for files that no longer exist (skip when an explicit
         # file set was supplied — single-file or diff mode — because the list is
@@ -389,6 +397,7 @@ class Scanner:
             plugin_errors=plugin_errors,
             pre_dedup_findings=pre_dedup_findings,
             scanned_file_count=len(files),
+            files_not_read=files_not_read,
         )
 
     @staticmethod
@@ -651,7 +660,7 @@ class Scanner:
         context: ScanContext,
         cache: ScanCache,
         progress: Callable[[str], None] = lambda _msg: None,
-    ) -> tuple[list[Finding], dict[str, float], list[PluginError]]:
+    ) -> tuple[list[Finding], dict[str, float], list[PluginError], list[FileNotRead]]:
         """Execute each plugin and collect all findings.
 
         When caching is enabled and a plugin supports it, files whose content
@@ -660,17 +669,21 @@ class Scanner:
         Only changed/new files are passed to the plugin for scanning.
 
         Returns the collected findings, a ``name -> seconds`` mapping of each
-        plugin's ``scan()`` wall-clock time, and the non-fatal plugin failures.
+        plugin's ``scan()`` wall-clock time, the non-fatal plugin failures, and
+        the files a plugin asked the shared reader for and did not get.
         A plugin gets no timing entry if its ``scan()`` was never invoked (fully
         cached) or raised (caught below).
 
         A plugin that raises contributes nothing to the findings — its cache
         hits are only extended onto the result once the whole plugin body has
-        succeeded, so they are discarded along with its fresh results.
+        succeeded, so they are discarded along with its fresh results. The same
+        holds for the files it did not read.
         """
         all_findings: list[Finding] = []
         timings: dict[str, float] = {}
         errors: list[PluginError] = []
+        # file -> plugin -> reason
+        not_read: dict[str, dict[str, str]] = {}
 
         # Pre-compute file hashes once, shared across all plugins
         file_hashes: dict[str, str] = {}
@@ -694,7 +707,8 @@ class Scanner:
 
                 if not use_cache:
                     start = time.perf_counter()
-                    findings = plugin.scan(context)
+                    with record_unread() as noted:
+                        findings = plugin.scan(context)
                     elapsed = time.perf_counter() - start
                     timings[plugin.name] = elapsed
                     logger.info(
@@ -704,6 +718,8 @@ class Scanner:
                     )
                     logger.info("Plugin %r scan took %.3fs", plugin.name, elapsed)
                     all_findings.extend(findings)
+                    for fp, reason in _noted_files(noted, context).items():
+                        not_read.setdefault(fp, {})[plugin.name] = reason
                     continue
 
                 config_hash = compute_config_hash(self._config.plugin_config(plugin.name))
@@ -711,6 +727,7 @@ class Scanner:
                 # Split files into cache hits and misses
                 cached_findings: list[Finding] = []
                 missed_files: list[Path] = []
+                unread: dict[str, str] = {}
 
                 for rel_path in context.files:
                     fp = str(rel_path)
@@ -720,12 +737,14 @@ class Scanner:
                         continue
 
                     hit = (
-                        cache.lookup(fp, plugin.name, fh, plugin.version, config_hash)
+                        cache.lookup_entry(fp, plugin.name, fh, plugin.version, config_hash)
                         if serve_hits
                         else None
                     )
                     if hit is not None:
-                        cached_findings.extend(hit)
+                        cached_findings.extend(hit.findings)
+                        if hit.not_read is not None:
+                            unread[fp] = hit.not_read
                     else:
                         missed_files.append(rel_path)
 
@@ -738,12 +757,16 @@ class Scanner:
                         exclude_patterns=context.exclude_patterns,
                     )
                     start = time.perf_counter()
-                    fresh_findings = plugin.scan(reduced_context)
+                    with record_unread() as noted:
+                        fresh_findings = plugin.scan(reduced_context)
                     elapsed = time.perf_counter() - start
                     timings[plugin.name] = elapsed
                     logger.info("Plugin %r scan took %.3fs", plugin.name, elapsed)
+                    fresh_unread = _noted_files(noted, reduced_context)
                 else:
                     fresh_findings = []
+                    fresh_unread = {}
+                unread.update(fresh_unread)
 
                 # Store fresh results in cache
                 # Group fresh findings by file so we can store per-file entries
@@ -756,8 +779,14 @@ class Scanner:
                     fh = file_hashes.get(fp)
                     if fh is None:
                         continue
+                    reason = fresh_unread.get(fp)
+                    # Unreadable is a state of this moment, not of the hashed content.
+                    if reason == UNREADABLE:
+                        continue
                     file_findings = fresh_by_file.get(fp, [])
-                    cache.store(fp, plugin.name, fh, plugin.version, config_hash, file_findings)
+                    cache.store(
+                        fp, plugin.name, fh, plugin.version, config_hash, file_findings, reason
+                    )
 
                 total = len(cached_findings) + len(fresh_findings)
                 logger.info(
@@ -770,6 +799,8 @@ class Scanner:
                 )
                 all_findings.extend(cached_findings)
                 all_findings.extend(fresh_findings)
+                for fp, reason in unread.items():
+                    not_read.setdefault(fp, {})[plugin.name] = reason
 
             except FatalPluginError:
                 # Fatal plugin errors (cannot-start or failed-to-complete) are
@@ -779,7 +810,15 @@ class Scanner:
             except Exception as exc:
                 logger.exception("Plugin %r failed during scan", plugin.name)
                 errors.append(PluginError(name=plugin.name, message=str(exc)))
-        return all_findings, timings, errors
+        files_not_read = [
+            FileNotRead(
+                path=fp,
+                reason=min(reasons.values(), key=NOT_READ_REASONS.index),
+                plugins=tuple(reasons),
+            )
+            for fp, reasons in sorted(not_read.items())
+        ]
+        return all_findings, timings, errors, files_not_read
 
     def _deduplicate(self, findings: list[Finding]) -> list[Finding]:
         """Remove duplicate findings (same id from overlapping plugins).
@@ -1004,70 +1043,94 @@ class Scanner:
         )
 
 
-# Rule IDs (or rule_id suffixes) that represent Payment Card Industry data —
-# the cardholder PAN and its lexical variants. Findings matching these are
-# escalated to RED regardless of their nominal category. Scope is intentionally
-# narrow: PCI DSS is about card data, so IBAN / bank-account identifiers stay
-# in the AMBER PII bucket.
-#
-# NOTE: No production detector currently emits these rule_ids. The PCI → RED
-# branch is a forward-looking hook; the detector wiring (Luhn-validated
-# regex in ``regex_pii`` + column / key inference in ``structured_pii``) is
-# tracked separately in the issue tracker. The classification
-# rule is the contract — when the detector lands, no change here is needed.
-PCI_RULE_IDS: frozenset[str] = frozenset(
-    {
-        "credit_card",
-        "creditcard",
-        "cc_number",
-        "cc_num",
-    }
-)
+def mark_secret_lines(findings: list[Finding]) -> None:
+    """Flag every finding that may be a piece of a RED finding.
 
+    A detector that reads a credential on its own terms reports a piece of it
+    under another category: a host-shaped or address-shaped run of characters
+    inside a password. Masked as what it claims to be, that finding would
+    print a prefix of the password. Two rules flag it, within one file and
+    commit; either is enough:
 
-def is_pci_rule(rule_id: str) -> bool:
-    """Return True if the rule_id represents payment / cardholder data (PCI).
+    - *Same line.* A finding has no column, so the line is the finest position
+      two findings can be compared on: everything on the line of a RED finding
+      is flagged. A finding without a line number can be anywhere in its file,
+      so it is compared on the file alone. This holds whatever the detectors
+      took for the match.
+    - *Same text.* Plugins do not number lines alike (a lone carriage return
+      starts a line for some, a CSV record is a row for others), so a piece
+      can carry another line number than the credential. A finding whose match
+      is contained in the match of a RED finding, or contains it, is flagged
+      wherever in the file it was reported.
 
-    Matches one of three forms:
-
-    - the exact PCI token (``"credit_card"``)
-    - ``"_" + token`` suffix (``"column_inferred_credit_card"``)
-    - ``"-" + token`` suffix (``"column-inferred-credit_card"``)
-
-    The boundary character is required so unrelated rule_ids ending in the
-    same characters (e.g. a hypothetical ``"bcc_num"``) do NOT match.
+    Only masking changes; the finding keeps its category, confidence and TLP
+    level. Runs on everything the plugins returned, before any finding is
+    dropped, so a RED finding counts whether it ends up active, allowed or
+    suppressed. The flag is not cached: it depends on what other plugins found.
     """
-    if not rule_id:
+    by_file: dict[tuple[str, str | None], list[Finding]] = {}
+    for finding in findings:
+        by_file.setdefault((finding.file_path, finding.commit), []).append(finding)
+
+    for file_findings in by_file.values():
+        red = [f for f in file_findings if is_red(f)]
+        if not red:
+            for finding in file_findings:
+                finding.on_secret_line = False
+            continue
+        red_lines = {f.line_number for f in red}
+        unplaced = None in red_lines
+        red_matches = sorted({f.match for f in red if f.match}, key=len)
+        # One search finds a match inside any RED match: a hit cannot span
+        # two of them unless the match itself holds the separator.
+        haystack = _RED_SEPARATOR.join(red_matches)
+        shares: dict[str, bool] = {}  # a data file repeats the same value many times
+        for finding in file_findings:
+            if unplaced or finding.line_number is None or finding.line_number in red_lines:
+                finding.on_secret_line = True
+                continue
+            match = finding.match
+            if match not in shares:
+                shares[match] = _shares_text(match, red_matches, haystack)
+            finding.on_secret_line = shares[match]
+
+
+# Joins the RED matches of a file into one text to search.
+_RED_SEPARATOR = "\x00"
+
+
+def _shares_text(match: str, red_matches: list[str], haystack: str) -> bool:
+    """Whether ``match`` is inside one of ``red_matches`` (shortest first), or holds one."""
+    if not match:
         return False
-    lowered = rule_id.lower()
-    if lowered in PCI_RULE_IDS:
+    if _RED_SEPARATOR in match:
+        if any(match in red for red in red_matches):
+            return True
+    elif match in haystack:
         return True
-    return any(
-        lowered.endswith(f"-{token}") or lowered.endswith(f"_{token}") for token in PCI_RULE_IDS
-    )
-
-
-def is_red(finding: Finding) -> bool:
-    """Return True if a finding's natural TLP level is RED.
-
-    RED is reserved for credentials and PCI cardholder-PAN data:
-
-    - ``Category.SECRET`` → RED (every secret rule).
-    - ``Category.PII`` with a PCI rule_id (see :func:`is_pci_rule`) → RED.
-
-    All other findings (non-PCI PII, INFRASTRUCTURE, CUSTOM) are AMBER.
-    Single source of truth shared by ``Scanner._natural_tlp`` and the TUI
-    rendering / sort helpers in :mod:`zeppelin.tui.screens`.
-    """
-    if finding.category == Category.SECRET:
-        return True
-    return is_pci_rule(finding.rule_id)
+    for red in red_matches:
+        if len(red) > len(match):
+            break
+        if red in match:
+            return True
+    return False
 
 
 def _worst_tlp(a: TLPLevel, b: TLPLevel) -> TLPLevel:
     """Return the worst (most restrictive) TLP level."""
     order = {TLPLevel.GREEN: 0, TLPLevel.AMBER: 1, TLPLevel.RED: 2}
     return a if order[a] >= order[b] else b
+
+
+def _noted_files(noted: dict[Path, str], context: ScanContext) -> dict[str, str]:
+    """The files of *context* among the paths ``record_unread`` noted, with the reason."""
+    if not noted:
+        return {}
+    return {
+        str(rel_path): noted[path]
+        for rel_path in context.files
+        if (path := context.root / rel_path) in noted
+    }
 
 
 def _refused_named(path: Path) -> bool:

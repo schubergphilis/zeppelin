@@ -15,7 +15,13 @@ from pathlib import Path
 
 import zeppelin
 from zeppelin.gitutil import git_head_sha, inspect_git
-from zeppelin.models import AllowSource, Category, ScanResult, TrustLevel
+from zeppelin.models import (
+    AllowSource,
+    Category,
+    ScanResult,
+    TrustLevel,
+    files_not_read_summary,
+)
 from zeppelin.plugins.base import registry
 
 SCHEMA_VERSION = 1
@@ -82,6 +88,8 @@ def build_result_json(
         "plugin_errors": [{"name": error.name} for error in result.plugin_errors],
         "summary": _build_summary(result),
         "by_category": _build_by_category(result),
+        # Counts only: this payload never carries a file path.
+        "scan_coverage": {"files_not_read": files_not_read_summary(result.files_not_read)},
     }
     if scan_mode == "diff":
         payload["base_ref"] = base_ref

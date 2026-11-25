@@ -29,6 +29,7 @@ from zeppelin.allowlist import (
     read_allow_file,
 )
 from zeppelin.cache import (
+    _CACHE_VERSION,
     CACHE_FILENAME,
     ScanCache,
     cache_file_problem,
@@ -196,28 +197,20 @@ class TestAllowFileDefinition:
         assert reason in problem
         assert not is_allow_file(content)
 
-    def test_reason_masks_keys_and_never_holds_a_value(self):
-        _, problem = parse_allow_file(_CREDENTIALS.encode())
+    def test_reason_counts_other_keys_and_shows_none(self):
+        """A key can be a credential, and masked output shows no character of one."""
+        _, two = parse_allow_file(_CREDENTIALS.encode())
+        _, five = parse_allow_file("".join(f"key_number_{n} = {n}\n" for n in range(5)).encode())
+        _, hostile = parse_allow_file(b'"\\u0430\\u001bllow" = 1\n')
 
-        assert "(db_p*******, api_*****)" in problem
-        assert "db_password" not in problem
-        assert _PASSWORD not in problem
-        assert _TOKEN not in problem
-
-    def test_reason_shows_at_most_three_keys(self):
-        content = "".join(f"key_number_{n} = {n}\n" for n in range(5)).encode()
-
-        _, problem = parse_allow_file(content)
-
-        assert problem.startswith("5 top-level keys other than 'allow' (")
-        assert problem.count("key_********") == 3
-        assert ", ...)" in problem
-
-    def test_reason_escapes_control_and_look_alike_characters(self):
-        _, problem = parse_allow_file(b'"\\u0430\\u001bllow" = 1\n')
-
-        assert "\\u0430\\x1b" in problem
-        assert "\x1b" not in problem
+        assert (
+            two
+            == "2 top-level keys other than 'allow'; an allow file holds only [[allow]] entries"
+        )
+        assert five.startswith("5 top-level keys other than 'allow';")
+        assert hostile == (
+            "1 top-level key other than 'allow'; an allow file holds only [[allow]] entries"
+        )
 
     def test_key_that_is_a_secret_is_not_repeated(self):
         """A file that is not an allow file is arbitrary content: a key can be a token."""
@@ -226,8 +219,8 @@ class TestAllowFileDefinition:
         _, as_key = parse_allow_file(f'"{token}" = "deploy-bot"\n'.encode())
         _, as_table = parse_allow_file(f"[{token}]\n[{token}]\n".encode())
 
-        assert token not in as_key
-        assert "ghp_" + "*" * 36 in as_key
+        assert "ghp_" not in as_key
+        assert "*" not in as_key
         assert as_table.startswith("invalid TOML at line 2, column ")
         assert token not in as_table
 
@@ -291,7 +284,7 @@ class TestAllowNamedFileIsScanned:
         assert _paths(result) == {"app.toml", ALLOW}
         [(path, reason)] = result.allow_errors
         assert path == allow_file
-        assert reason.startswith("1 top-level key other than 'allow' (titl*)")
+        assert reason.startswith("1 top-level key other than 'allow';")
 
     def test_allow_table_is_reported_and_scanned(self, tmp_path):
         _write(tmp_path, ALLOW, f"[allow]\nrule_id = \"x\"\nmatch = '{_APP_LINE}'\n")
@@ -530,7 +523,7 @@ class TestLoadersUseTheSameDefinition:
 
         assert not finding.allowed
         assert [path for path, _ in errors] == [org_file]
-        assert "1 top-level key other than 'allow' (vers***)" in errors[0][1]
+        assert "1 top-level key other than 'allow';" in errors[0][1]
 
     def test_org_allow_file_that_is_an_allow_file_is_used(self, tmp_path):
         org = tmp_path / "org"
@@ -613,10 +606,10 @@ class TestCommandLine:
 
         assert [line for line in result.stderr.splitlines() if "allow file" in line] == [
             f"Warning: {allow_file} is not a Zeppelin allow file, so its entries are not used: "
-            "1 top-level key other than 'allow' (db_p*******); "
+            "1 top-level key other than 'allow'; "
             "an allow file holds only [[allow]] entries"
         ]
-        assert "db_password" not in result.stderr
+        assert "db_p" not in result.stderr
         assert _PASSWORD not in result.stderr
         report = json.loads(result.stdout)
         assert {f["file_path"] for f in report["findings"]} == {f"sub/{ALLOW}"}
@@ -640,7 +633,7 @@ class TestCommandLine:
             result = self._scan(tmp_path)
 
         assert result.stderr.count("is not a Zeppelin allow file") == 2
-        assert "ghp_" + "*" * 36 in result.stderr
+        assert "ghp_" not in result.stderr
         assert "invalid TOML at line 2, column" in result.stderr
         assert token not in result.stderr
         assert token not in result.stdout
@@ -675,15 +668,15 @@ class TestCommandLine:
 
         assert result.exit_code == 0
         assert "1 file is not a Zeppelin allow file — left unchanged:" in result.stdout
-        assert result.stdout.count("1 top-level key other than 'allow' (titl*)") == 1
+        assert result.stdout.count("1 top-level key other than 'allow';") == 1
         assert "allow file" not in result.stderr
         assert allow_file.read_bytes() == before
 
     @pytest.mark.parametrize(
         ("content", "reason"),
         [
-            ('title = "x"\n', "1 top-level key other than 'allow' (titl*)"),
-            ("title = 1\n\n" + _REAL_ALLOW, "1 top-level key other than 'allow' (titl*)"),
+            ('title = "x"\n', "1 top-level key other than 'allow';"),
+            ("title = 1\n\n" + _REAL_ALLOW, "1 top-level key other than 'allow';"),
             ("[[allow]\nrule_id = 'x'\n", "invalid TOML at line 1, column"),
         ],
         ids=["stray-key", "stray-key-above-entries", "invalid-toml"],
@@ -751,6 +744,78 @@ class TestCommandLine:
         assert append_refusal(tmp_path / "missing" / ALLOW) is None
         assert append_refusal(_write(tmp_path, f"ok/{ALLOW}", _REAL_ALLOW)) is None
 
+    # ESC, a line break and Rich markup in a directory name.
+    _HOSTILE = "evil\x1b[31m\n[bold]dir"
+    _HOSTILE_SHOWN = "evil\\x1b[31m\\n[bold]dir"
+
+    def _one_safe_line(self, stream: str, marker: str) -> str:
+        """The one line of *stream* that holds *marker*; the stream holds no raw ESC."""
+        assert "\x1b" not in stream
+        [line] = [line for line in stream.splitlines() if marker in line]
+        assert self._HOSTILE_SHOWN in line
+        return line
+
+    def test_scan_warnings_for_a_hostile_path_are_one_terminal_safe_line_each(self, tmp_path):
+        """SPEC terminal-safe-output: the allow-file and the cache-file warning."""
+        _write(tmp_path, f"{self._HOSTILE}/{ALLOW}", 'title = "x"\n')
+        _write(tmp_path, f"{self._HOSTILE}/{CACHE_FILENAME}", _CREDENTIALS_JSON)
+
+        run = self._scan(tmp_path)
+
+        allow_line = self._one_safe_line(run.stderr, "is not a Zeppelin allow file")
+        cache_line = self._one_safe_line(run.stderr, "is not a valid Zeppelin cache file")
+        assert allow_line.startswith("Warning: ")
+        assert allow_line.endswith("an allow file holds only [[allow]] entries")
+        assert cache_line.startswith(f"Warning: {self._HOSTILE_SHOWN}/{CACHE_FILENAME} is not")
+        assert cache_line.endswith("delete it if it is a leftover of an earlier scan")
+
+    def test_baseline_refusal_for_a_hostile_path_is_one_terminal_safe_line(self, tmp_path):
+        root = tmp_path / self._HOSTILE
+        _write(root, ALLOW, 'title = "x"\n')
+        _write(root, "cfg.toml", _APP_LINE + "\n")
+
+        run = CliRunner().invoke(main, ["baseline", str(root), "--reason", "r"])
+
+        assert run.exit_code == 1
+        line = self._one_safe_line(run.stderr, "so no entry can be added to it")
+        assert line.startswith("Error: ")
+        assert run.stderr.count("\n") == 1
+
+    def test_clean_report_for_a_hostile_path_is_terminal_safe(self, tmp_path):
+        _write(tmp_path, f"{self._HOSTILE}/{ALLOW}", "title = 1\n\n" + _REAL_ALLOW)
+
+        run = CliRunner().invoke(main, ["clean", str(tmp_path), "--no-cache"])
+
+        assert run.exit_code == 0
+        self._one_safe_line(run.stdout, "1 top-level key other than 'allow'")
+
+    def test_utf16_file_named_like_an_allow_file_is_decoded_and_scanned(self, tmp_path):
+        """Not UTF-8, so not an allow file; the plugins read it like any UTF-16 file."""
+        _write(tmp_path, f"sub/{ALLOW}", _CREDENTIALS.encode("utf-16"))
+        _write(tmp_path, "sub/creds.toml", _CREDENTIALS.encode("utf-16"))
+
+        result = _scan(tmp_path)
+        run = self._scan(tmp_path, "--format", "json")
+
+        assert _signature(result, "sub/creds.toml")
+        assert _signature(result, f"sub/{ALLOW}") == _signature(result, "sub/creds.toml")
+        assert [reason for _, reason in result.allow_errors] == ["not UTF-8 text"]
+        assert result.files_not_read == []
+        assert json.loads(run.stdout)["scan_coverage"]["files_not_read"]["total"] == 0
+
+    def test_skipped_own_files_are_not_counted_as_not_read(self, tmp_path):
+        """A real allow file or valid cache is left out of the scan, which is not "not read"."""
+        _write(tmp_path, ALLOW, _REAL_ALLOW)
+        _write(tmp_path, f"sub/{CACHE_FILENAME}", _cache_bytes({"app.toml": [_finding()]}))
+        _write(tmp_path, "app.toml", _APP_LINE + "\n")
+        _write(tmp_path, "blob.bin", b"\x00\x01\x02" * 50)
+        _write(tmp_path, f"bin/{ALLOW}", b"\x00\x01\x02" * 50)
+
+        result = _scan(tmp_path)
+
+        assert sorted(f.path for f in result.files_not_read) == [f"bin/{ALLOW}", "blob.bin"]
+        assert result.scanned_file_count == 4
+
     def _old_format_cache(self, root: Path) -> Path:
         """A cache this version wrote, relabelled as the previous format."""
         _write(root, "cfg.toml", _APP_LINE + "\n")
@@ -758,7 +823,11 @@ class TestCommandLine:
         cache_path = root / CACHE_FILENAME
         current = cache_path.read_text()
         assert _PASSWORD in current
-        cache_path.write_text(current.replace('"version": 2', '"version": 1', 1))
+        relabelled = current.replace(
+            f'"version": {_CACHE_VERSION}', f'"version": {_CACHE_VERSION - 1}', 1
+        )
+        assert relabelled != current
+        cache_path.write_text(relabelled)
         return cache_path
 
     @staticmethod
@@ -778,7 +847,7 @@ class TestCommandLine:
             "as an ordinary file: older cache format; this scan rewrites it, "
             "and the findings in it are gone on the next scan"
         ]
-        assert json.loads(cache_path.read_text())["version"] == 2
+        assert json.loads(cache_path.read_text())["version"] == _CACHE_VERSION
         assert CACHE_FILENAME not in second.stdout
         assert self._cache_lines(second) == []
         assert "1 active" in second.stdout
@@ -831,6 +900,11 @@ def _cache_bytes(findings_by_file: dict[str, list[Finding]]) -> bytes:
         return target.read_bytes()
 
 
+def _current(content: bytes) -> bytes:
+    """*content* with ``VERSION`` replaced by the current cache format version."""
+    return content.replace(b"VERSION", str(_CACHE_VERSION).encode())
+
+
 def _cache_doc(findings_by_file: dict[str, list[Finding]]) -> dict:
     return json.loads(_cache_bytes(findings_by_file))
 
@@ -852,15 +926,15 @@ class TestCacheFileDefinition:
             b"[]",
             b'{"version": 1, "entries": {}}',
             b'{"version": true, "entries": {}}',
-            b'{"version": 2.0, "entries": {}}',
-            b'{"version": 2}',
-            b'{"version": 2, "entries": []}',
-            b'{"version": 2, "entries": {}, "note": "x"}',
-            b'{"version": 2, "entries": {"note": "x"}, "entries": {}}',
-            b'\xef\xbb\xbf{"version": 2, "entries": {}}',
-            b'{"version": 2, "entries": {}} trailing',
-            b'{"version": 2, "entries": {"app.py": "x"}}',
-            b'{"version": 2, "entries": {"db_password=S3cr3t-Pa55w0rd-Synthetic": {}}}',
+            b'{"version": VERSION.0, "entries": {}}',
+            b'{"version": VERSION}',
+            b'{"version": VERSION, "entries": []}',
+            b'{"version": VERSION, "entries": {}, "note": "x"}',
+            b'{"version": VERSION, "entries": {"note": "x"}, "entries": {}}',
+            b'\xef\xbb\xbf{"version": VERSION, "entries": {}}',
+            b'{"version": VERSION, "entries": {}} trailing',
+            b'{"version": VERSION, "entries": {"app.py": "x"}}',
+            b'{"version": VERSION, "entries": {"db_password=S3cr3t-Pa55w0rd-Synthetic": {}}}',
             b"\xff\xfe",
         ],
         ids=[
@@ -884,20 +958,26 @@ class TestCacheFileDefinition:
         ],
     )
     def test_not_a_valid_cache(self, content):
-        assert not is_cache_file(content)
+        assert not is_cache_file(_current(content))
+
+    def test_the_bare_current_format_is_a_valid_cache(self):
+        """The samples above are one defect away from this."""
+        assert is_cache_file(_current(b'{"version": VERSION, "entries": {}}'))
 
     @pytest.mark.parametrize(
         ("content", "reason"),
         [
             (b'{"version": 1, "entries": {}}', "older cache format"),
-            (b'{"version": 3, "entries": {}}', "newer cache format"),
+            (b'{"version": 2, "entries": {}}', "older cache format"),
+            (b'{"version": 3, "entries": {}}', "older cache format"),
+            (b'{"version": 99, "entries": {}}', "newer cache format"),
             (b'{"version": true, "entries": {}}', "not a Zeppelin cache"),
             (b"not json", "not a Zeppelin cache"),
-            (b'{"version": 2, "entries": {"app.py": {}}}', "entries this version"),
+            (b'{"version": VERSION, "entries": {"app.py": {}}}', "entries this version"),
         ],
     )
     def test_reason_in_a_few_words(self, content, reason):
-        assert reason in cache_file_problem(content)
+        assert reason in cache_file_problem(_current(content))
 
     def test_one_rejected_entry_makes_the_file_not_a_valid_cache(self, tmp_path):
         doc = _cache_doc({"app.toml": [_finding()], "b.toml": [_finding(file_path="b.toml")]})
@@ -921,12 +1001,13 @@ class TestCacheFileDefinition:
 
     def test_repeated_key_cannot_hide_content_behind_a_valid_value(self):
         data = (
-            b'{"version": 2, "entries": {"x": {"p": {"note": "'
+            b'{"version": VERSION, "entries": {"x": {"p": {"note": "'
             + _PASSWORD.encode()
             + b'"}}}, "entries": {}}'
         )
+        data = _current(data)
 
-        assert json.loads(data) == {"version": 2, "entries": {}}
+        assert json.loads(data) == {"version": _CACHE_VERSION, "entries": {}}
         assert parse_cache_file(data) is None
 
     def test_a_well_formed_cache_with_a_forged_entry_is_the_documented_limit(self, tmp_path):
@@ -1023,7 +1104,7 @@ class TestCacheNamedFileInAScan:
                 "this scan rewrites it, and the findings in it are gone on the next scan",
             )
         ]
-        assert json.loads(cache_path.read_text())["version"] == 2
+        assert json.loads(cache_path.read_text())["version"] == _CACHE_VERSION
         assert second.findings == []
 
     def test_old_format_cache_stays_reported_when_nothing_rewrites_it(self, tmp_path):
@@ -1054,7 +1135,7 @@ class TestCacheNamedFileInAScan:
         app = _write(tmp_path, "app.toml", _APP_LINE + "\n")
         plugin = registry.get("secrets_regex")
         clean_claim = {
-            "version": 2,
+            "version": _CACHE_VERSION,
             "note": _PASSWORD,
             "entries": {
                 "app.toml": {
@@ -1063,6 +1144,7 @@ class TestCacheNamedFileInAScan:
                         "plugin_version": plugin.version,
                         "config_hash": compute_config_hash({}),
                         "findings": [],
+                        "not_read": None,
                     }
                 }
             },

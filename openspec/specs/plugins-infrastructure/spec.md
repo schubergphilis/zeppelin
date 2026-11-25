@@ -594,9 +594,15 @@ The infrastructure plugin exposes five configuration options that control detect
 
 #### Scenario: binary files produce no findings
 
-- GIVEN a file containing null bytes followed by IP addresses
+- GIVEN a binary file (see `binary-detection` in `shared-fileutil`) that holds IP addresses
 - WHEN the plugin scans it
 - THEN no findings are produced
+
+#### Scenario: text with a stray NUL byte is scanned
+
+- GIVEN a text file with one NUL byte in front of an IP address
+- WHEN the plugin scans it
+- THEN the finding for the IP address is produced
 
 #### Scenario: oversized files are skipped
 

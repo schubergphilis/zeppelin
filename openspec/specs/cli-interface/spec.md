@@ -33,6 +33,19 @@ the org or repo `.zeppelin.toml` cannot be loaded (invalid TOML, or a value
 rejected by configuration validation). Nothing is scanned in this case, so no
 TLP exit code (0/1/2) is emitted.
 
+The scan command SHALL exit with code 130, after an `Aborted!` line on stderr
+and without writing a crash file, when it is interrupted (Ctrl-C, SIGINT)
+before it exits. Click's default for an interrupt is 1, which reads as AMBER.
+
+The scan command SHALL exit with code 255, with one line on stderr naming the
+error and without a traceback or crash file, when any write or flush of its
+output to stdout fails (for example a pipe closed by `head`, or a full disk),
+while rendering or when stdout is flushed at exit, and when stdout is closed
+(`>&-`). A closed stderr (`2>&-`) does not change the exit code. The scan output on stdout is
+then incomplete, so no TLP exit code is given. Click's
+`Abort`, `EOFError` and non-usage `ClickException` paths SHALL also exit 255
+from scan; usage errors keep Click's exit 2.
+
 The exit code SHALL reflect the TLP level regardless of the output format selected.
 
 #### Scenario: GREEN scan exits 0
@@ -72,6 +85,20 @@ The exit code SHALL reflect the TLP level regardless of the output format select
 - GIVEN an `--org-config` directory whose `.zeppelin.toml` contains `scan_history = "false"`
 - WHEN the user runs `zeppelin scan`, `zeppelin baseline`, or `zeppelin clean` with `--org-config`
 - THEN the process exits with code 255
+
+#### Scenario: interrupted scan exits 130
+
+- GIVEN a scan in progress
+- WHEN the user presses Ctrl-C
+- THEN the process prints `Aborted!` on stderr and exits with code 130
+- AND no crash file is written
+
+#### Scenario: closed stdout exits 255
+
+- GIVEN a repository whose full scan exits 2 (RED)
+- WHEN the user runs `set -o pipefail; zeppelin scan --non-interactive | head -c 100`, with terminal, JSON or SARIF output
+- THEN the scan exits with code 255, not 1 or 2
+- AND stderr holds one error line, no traceback, and no crash file is written
 
 #### Scenario: exit code consistent across output formats
 
@@ -1113,15 +1140,20 @@ The system SHALL include the file path in the warning message.
 - **AND** entries from the valid file are applied normally
 
 ### Requirement: unhandled-exception-exit
-On any unhandled exception in a CLI command, the system SHALL exit with code 1 and print a user-friendly message to stderr. The raw Python traceback SHALL NOT be printed to stderr; it SHALL be written to a crash file instead.
+On any unhandled exception in a CLI command, the system SHALL exit with code 255 and print a user-friendly message to stderr. The raw Python traceback SHALL NOT be printed to stderr; it SHALL be written to a crash file instead.
 
-Note: exit code 1 is already used for AMBER-level scan results (see `scan-exit-codes`). Crash exits also use code 1. Both represent failure states; CI pipelines that distinguish RED findings from crashes MUST inspect stderr for the crash message pattern rather than relying on the exit code alone.
+255 is outside the TLP range (0/1/2), as in `scan-exit-codes`: a crashed scan produced no TLP classification, and exit 1 would read as AMBER to a CI gate that tolerates AMBER.
 
 #### Scenario: Unhandled exception in CLI command prints friendly message
 - **WHEN** a CLI command raises an unhandled exception
 - **THEN** the process SHALL print a one-line error summary and crash file path to stderr
-- **AND** the process SHALL exit with code 1
+- **AND** the process SHALL exit with code 255
 - **AND** no raw Python traceback SHALL appear on stderr
+
+#### Scenario: Exception inside a scan exits 255
+- **GIVEN** an exception that escapes the scanner during `zeppelin scan --non-interactive`
+- **WHEN** the crash handler reports it
+- **THEN** the process SHALL exit with code 255, not 1
 
 #### Scenario: Unhandled exception in CLI command writes crash file
 - **WHEN** a CLI command raises an unhandled exception
@@ -1129,16 +1161,24 @@ Note: exit code 1 is already used for AMBER-level scan results (see `scan-exit-c
 - **AND** the stderr message SHALL include the full path to that crash file
 
 ### Requirement: unhandled-exception-tui-exit
-On any unhandled exception in the TUI, the system SHALL restore the terminal, print a user-friendly message to stderr, and exit with code 1.
+On any unhandled exception in the TUI, the system SHALL restore the terminal, print a user-friendly message to stderr, and exit with code 255.
+
+When the `tui` extra is not installed, the `interactive` and `ui` commands SHALL print a line on stderr naming the extra and how to install it, and exit with code 255.
 
 #### Scenario: TUI crash restores terminal before printing message
 - **WHEN** an unhandled exception terminates the TUI
 - **THEN** the terminal SHALL be in its normal (non-alternate-screen) state when the crash message is printed
 - **AND** the message SHALL be legible to the user without any terminal reset required
 
-#### Scenario: TUI crash exits with code 1
+#### Scenario: TUI crash exits with code 255
 - **WHEN** an unhandled exception terminates the TUI
-- **THEN** the process SHALL exit with code 1
+- **THEN** the process SHALL exit with code 255
+
+#### Scenario: TUI extra not installed
+- **GIVEN** an installation without the `tui` extra
+- **WHEN** the user runs `zeppelin interactive` or `zeppelin ui`
+- **THEN** the process SHALL print `pip install "zeppelin[tui]"` guidance on stderr
+- **AND** the process SHALL exit with code 255
 
 ### Requirement: version-flag
 `zeppelin --version` SHALL print `zeppelin, version <version>` to stdout and exit with code 0, without writing a crash file.
@@ -1978,7 +2018,7 @@ No output of the `scan` command SHALL carry a finding's own raw match, or plugin
 - `--format sarif` SHALL emit the description projection in `results[].message.text` and `tool.driver.rules[].shortDescription.text`.
 - The terminal table and the plain text output print neither `description` nor `metadata`; they SHALL continue to print only the redacted match.
 - `--format result-json` and `--summary-json-out` carry no finding-level detail (see `output-formats`).
-- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged in its redacted form. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
+- Log messages at every level, including the DEBUG messages enabled by `--verbose`, SHALL NOT contain the text a plugin matched or considered: a candidate that is logged (accepted, rejected or suppressed) SHALL be logged as asterisks only, one per character: a log line is written before the pipeline knows whether the candidate is a piece of a credential. A record received from an external tool that cannot be converted is covered by the plugin's own requirement (`plugins-gitleaks` / `report-parsing`: the warning contains no value taken from the record).
 
 #### Rule: a credential finding carries no host
 
@@ -1990,7 +2030,7 @@ The interactive finding inspector of the TUI SHALL use the same projection for t
 
 #### Boundary: out of scope
 
-Out of scope for this requirement, each with its own contract: the scan cache file, which stores raw matches so that they can be replayed (`pipeline-cache`); `.zeppelin-allow` entries, which identify a finding by its match (`pipeline-allow-list`); and the text of an exception raised by a plugin, which is free-form and reaches the log and the crash report as written (`crash-handler`).
+Out of scope for this requirement, each with its own contract: the scan cache file, which stores raw matches so that they can be replayed (`pipeline-cache`); `.zeppelin-allow` entries, which identify a finding by its match (`pipeline-allow-list`); and the text of an exception raised by a plugin, which is free-form and reaches the log and the crash report unredacted (`crash-handler`).
 
 #### Scenario: credentialed URL does not reach JSON output
 
@@ -2004,7 +2044,7 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - GIVEN a file containing "DATABASE_URL=postgres://svc_app:Zq8SyntheticPw3x@db-01.corp.exampleco.internal:5432/app"
 - WHEN the user runs `zeppelin scan --format json`
 - THEN the `connection-string` finding's metadata contains no `hostname`, `host`, `host_class`, `registry` or source key, and "db-01.corp.exampleco.internal" does not occur in anything printed for that finding
-- AND the `connection-string-host` finding, whose match is that host, shows it only as "db-0*************************" in `match_redacted`, and its metadata is the scheme and the host class
+- AND the `connection-string-host` finding, whose match is that host, shows it only as twenty-nine asterisks in `match_redacted` (it is on the line of the credential, see `pipeline-classification` / `secret-line-masking`), and its metadata is the scheme and the host class
 
 #### Scenario: characters of a password split across lines are not printed as a port
 
@@ -2017,7 +2057,14 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 - GIVEN any scan
 - WHEN the user runs `zeppelin scan --format json`
-- THEN every finding's `match_redacted` is the first four characters of its raw match followed by asterisks (all asterisks for a match of four characters or fewer) and its `match_length` is the length of the raw match
+- THEN every finding's `match_redacted` is its raw match masked as `shared-data-models` / `redacted-match-display` prescribes (asterisks only for a credential, a card number and anything reported where one is; otherwise a prefix of at most four characters and at most a quarter of the match) and its `match_length` is the length of the raw match
+
+#### Scenario: no format prints a prefix of a credential
+
+- GIVEN a `.pgpass` file whose password is "Xk9q7", and a file holding "postgres://svc:Hj4wT@db-01.corp.exampleco.internal:5432/app"
+- WHEN the user runs `zeppelin scan` with each output format, with and without `--verbose`
+- THEN the password finding is shown as "*****" with length 5, never as "Xk9q*"
+- AND neither "Xk9", "Hj4" nor "db-0" occurs in stdout, in stderr or in the summary file
 
 #### Scenario: no format prints the credential
 
@@ -2054,10 +2101,17 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 
 #### Scenario: verbose logging does not print matched text
 
-- GIVEN a file in which a person name is detected and reported as "Klau*********"
+- GIVEN a file in which a person name is detected and reported as "Kla**********"
 - WHEN the user runs `zeppelin scan --verbose`
-- THEN the DEBUG lines on stderr name the candidate as "Klau*********"
+- THEN the DEBUG lines on stderr name the candidate as thirteen asterisks
 - AND the full name does not occur anywhere on stderr
+
+#### Scenario: verbose logging of a name-shaped piece of a password
+
+- GIVEN a file containing `admin_password = "Klaus Mueller Zq8R7x"`
+- WHEN the user runs `zeppelin scan --verbose`
+- THEN the DEBUG line for the person-name candidate names it as thirteen asterisks
+- AND neither "Kla" nor "Zq8" occurs anywhere on stderr
 
 #### Scenario: cache written by an older plugin version is not replayed
 
@@ -2071,6 +2125,72 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - GIVEN a `connection-string-host` finding replayed from a cache whose metadata still holds a `source_url` (the matched URL, or `scheme://host:port`)
 - WHEN the finding is rendered with `--format json`
 - THEN the entry is printed as "[redacted-key-1]": "[redacted]" and nothing of its value occurs in the output
+
+### Requirement: terminal-safe-output
+
+Text that comes from the scanned repository, its configuration, the command line or an external tool SHALL be written in the terminal-safe spelling (`shared-data-models` / `terminal-safe-spelling`) on every text surface a person reads: stdout and stderr of `scan` in the terminal format (rich and `--non-interactive`), of `baseline` and of `clean`, and every log record. A finding line, banner, warning, error and log record SHALL each occupy exactly one line, whatever the text they quote.
+
+#### Rule: what is covered
+
+File paths, rule ids, redacted matches, plugin names, the text of plugin and configuration errors, configuration values, allow entries (rule id, match, scope, source file), unparseable allow files, the `--changed-since` ref and git's answer to it, and the PATH arguments named in a warning or usage error.
+
+#### Rule: machine-readable formats keep the exact text
+
+`--format json`, `--format sarif`, `--format result-json` and `--summary-json-out` SHALL NOT use the terminal-safe spelling. Their encoder escapes every control and non-ASCII character, so the document holds no raw control character and a consumer reads back the exact file name and rule id.
+
+#### Rule: rich output is not markup
+
+In the rich terminal format a file path, rule id, redacted match or plugin name SHALL be shown as written and SHALL NOT be read as console markup: brackets in it neither style the report nor stop it.
+
+#### Rule: log records
+
+One formatter, installed by `scan`, `baseline` and `clean`, SHALL apply to the records of every logger, those of libraries included: the message is one line, and a traceback keeps one line per header, stack-frame line and exception message (`crash-handler`).
+
+#### Scenario: file name with an escape sequence and a newline
+
+- GIVEN a file named `conf`, ESC, `[2J`, newline, `TLP: GREEN (forged).env` that contains a detectable value
+- WHEN the user runs `zeppelin scan . --non-interactive`
+- THEN stdout contains no ESC byte
+- AND the finding is one line that names the file as `conf\x1b[2J\nTLP: GREEN (forged).env:1`
+- AND exactly one line of stdout starts with `TLP:`, the summary
+
+#### Scenario: one output line per finding over a hostile tree
+
+- GIVEN a repository with one detectable file per control, separator and bidirectional character a file name can hold
+- WHEN it is scanned in the terminal format, with and without `--non-interactive`, and with `--verbose`
+- THEN no line of stdout or stderr contains one of those characters
+- AND stdout has one line per finding and one summary line
+
+#### Scenario: rule id with control characters and markup
+
+- GIVEN a finding whose rule id is `rule`, ESC, `[2J`, newline, `[bold red]x[/]`
+- WHEN it is shown in the rich terminal format
+- THEN the Rule cell reads `rule\x1b[2J\n[bold red]x[/]` and no part of it is styled
+
+#### Scenario: path that reads as a closing markup tag
+
+- GIVEN a finding in the file `]tag.env` inside the directory `closing[`
+- WHEN the user runs `zeppelin scan` in the rich terminal format
+- THEN the finding is reported for `closing[/]tag.env` and the exit code is the one of its TLP level
+
+#### Scenario: verbose log record quoting a file name
+
+- GIVEN a symbolic link whose name contains ESC and a newline
+- WHEN the user runs `zeppelin scan --verbose`
+- THEN the `Skipping symbolic link` record is one line of stderr with both characters escaped
+
+#### Scenario: warning and error text
+
+- GIVEN an unparseable `.zeppelin-allow` in a directory whose name contains ESC and a newline, a configuration that enables a plugin name containing them, or a `--changed-since` ref containing them
+- WHEN the warning or error is printed
+- THEN it is one line of stderr with both characters escaped
+
+#### Scenario: JSON and SARIF keep the exact name
+
+- GIVEN a finding in a file whose name contains ESC, a newline and U+202E
+- WHEN the user runs `zeppelin scan --format json` or `--format sarif`
+- THEN the output contains none of those characters raw
+- AND `file_path` (JSON) and `artifactLocation.uri` (SARIF) decode to the exact file name
 
 ### Requirement: symlink-path-arguments
 
@@ -2137,3 +2257,103 @@ The `baseline`, `clean`, `interactive` and `ui` commands SHALL apply the same ru
 - WHEN `zeppelin scan notes.txt plain.txt` runs
 - THEN stderr warns that `notes.txt` is not scanned
 - AND `plain.txt` is scanned and determines the exit code
+
+### Requirement: files-not-read-report
+
+When the scan result lists files that were not read (`scan-result-files-not-read` in `shared-data-models`), the scan command SHALL report them: one line in terminal output, the list of files with `--verbose`, and a `scan_coverage` object in every machine output. It is information, not a warning: nothing is written to stderr for it and the exit code does not change. When every file was read, terminal output SHALL be the same as without this requirement.
+
+#### Rule: terminal line
+
+In plain and rich terminal output the line is printed directly above the TLP summary line, which stays the last line of the report. It gives the number of files and the number per reason, in the order binary, over the size limit, unreadable, leaving out a reason with no file:
+
+`3 files not read: 2 binary, 1 over the size limit (--verbose lists them)`
+
+One file reads `1 file not read: 1 binary (--verbose lists them)`.
+
+#### Rule: list with --verbose
+
+With `--verbose` the hint in brackets is left out and one line per file follows the line, ordered by path: two spaces, the reason, a colon and the path (`  binary: assets/logo.png`). A path is printed in its terminal-safe spelling (`terminal-safe-output`).
+
+#### Rule: machine outputs
+
+`--format json` SHALL have a top-level `scan_coverage` object with one member, `files_not_read`:
+
+- `total`: the number of files;
+- `by_reason`: an object with the integer members `binary`, `too_large` and `unreadable`, all three always present;
+- `files`: an array, ordered by path, of objects with `path` (spelled like a finding's `file_path`), `reason` and `plugins` (the names of the plugins that did not read the file).
+
+`--format result-json` and `--summary-json-out` SHALL have the same `scan_coverage.files_not_read` object with `total` and `by_reason` only: this payload holds no file path. `schema_version` stays 1.
+
+`--format sarif` SHALL have `scanCoverage.filesNotRead` in the run's `properties`, with `total`, `byReason` and `files`, where a file is an object with `uri` (spelled like a result's artifact URI), `reason` and `plugins`.
+
+The object is present in every machine output of every scan, with zero counts and an empty array when every file was read. No existing field of any output changes.
+
+#### Scenario: line in plain output
+
+- GIVEN a repository with one text file, two PNG images and one file over a plugin's size limit
+- WHEN the user runs `zeppelin scan --non-interactive`
+- THEN stdout has the line `3 files not read: 2 binary, 1 over the size limit (--verbose lists them)` directly above the TLP summary line
+- AND stderr has no line about it
+
+#### Scenario: line in rich output
+
+- GIVEN the same repository
+- WHEN the user runs `zeppelin scan`
+- THEN the output has the same sentence above the TLP summary line
+
+#### Scenario: nothing printed when every file was read
+
+- GIVEN a repository of text files within every size limit
+- WHEN the user runs `zeppelin scan --non-interactive`
+- THEN the output has no line containing `not read`
+
+#### Scenario: list with --verbose
+
+- GIVEN a repository with `assets/logo.png` and a text file
+- WHEN the user runs `zeppelin scan --non-interactive --verbose`
+- THEN stdout has `1 file not read: 1 binary` followed by the line `  binary: assets/logo.png`, above the TLP summary line
+
+#### Scenario: control characters in a listed path
+
+- GIVEN a binary file whose name holds an escape character and a line break
+- WHEN the user runs `zeppelin scan --non-interactive --verbose`
+- THEN the file is listed on one line with the characters shown as `\x1b` and `\n`
+
+#### Scenario: exit code is unchanged
+
+- GIVEN a repository whose only file is a PNG image
+- WHEN the user runs `zeppelin scan --non-interactive`
+- THEN the output has `1 file not read: 1 binary (--verbose lists them)` and `TLP: GREEN`, and the exit code is 0
+
+#### Scenario: JSON output
+
+- GIVEN a repository with `assets/logo.png` and a text file with one finding
+- WHEN the user runs `zeppelin scan --format json`
+- THEN `scan_coverage.files_not_read.total` is 1, `by_reason` is `{"binary": 1, "too_large": 0, "unreadable": 0}` and `files` holds one object with `path` `assets/logo.png`, `reason` `binary` and a non-empty `plugins` array
+- AND the finding keeps every field it had, `match_redacted` and `match_length` included
+
+#### Scenario: JSON output when every file was read
+
+- GIVEN a repository of text files
+- WHEN the user runs `zeppelin scan --format json`
+- THEN `scan_coverage.files_not_read` is `{"total": 0, "by_reason": {"binary": 0, "too_large": 0, "unreadable": 0}, "files": []}`
+
+#### Scenario: result-json has counts and no paths
+
+- GIVEN a repository with `assets/logo.png`
+- WHEN the user runs `zeppelin scan --format result-json --non-interactive`, or any format with `--summary-json-out`
+- THEN the payload's `scan_coverage.files_not_read` has `total` 1 and `by_reason.binary` 1, no `files` member, and the text `logo.png` appears nowhere in the payload
+- AND `schema_version` is 1
+
+#### Scenario: SARIF output
+
+- GIVEN a repository with `assets/logo.png`
+- WHEN the user runs `zeppelin scan --format sarif`
+- THEN the run's `properties.scanCoverage.filesNotRead` has `total` 1 and one file with `uri` `assets/logo.png` and `reason` `binary`
+- AND `properties.tlpLevel` is unchanged
+
+#### Scenario: machine formats print nothing else
+
+- GIVEN a repository with a binary file
+- WHEN the user runs `zeppelin scan --format json`
+- THEN stdout is one valid JSON document and stderr has no line about files that were not read

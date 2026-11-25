@@ -52,7 +52,7 @@ What stays possible inside an allow file: anything within the `allow` array is n
 
 Alternative considered: require every array member to be a valid entry. Rejected for the double-warning reason above, and because it would make the scan's file set depend on the entry rules that the lower pull request of this stack is still changing.
 
-Reason texts are one line and never repeat text of the file as written. A file that is not an allow file is arbitrary content, so a key can be a token or an email address, and the reason goes to stderr, CI logs, the TUI banner and the `clean` report, where `no-unmasked-finding-data-in-output` forbids raw matches. The texts: `invalid TOML at line 2, column 12` (the position is taken from the `tomllib` message; the message itself is dropped because it can quote a key, as in `Cannot declare ('<key>',) twice`), or `invalid TOML` when there is no position; `not UTF-8 text`; `cannot be read: <os message>`; `2 top-level keys other than 'allow' (db_p*******, api_*****); an allow file holds only [[allow]] entries`, with at most three keys shown, each through `redaction.mask` (the first four characters, as a finding's match is shown) and then `ascii()`-escaped, and `, ...` when there are more; `ALLOW_NOT_AN_ARRAY`.
+Reason texts are one line and never repeat text of the file as written. A file that is not an allow file is arbitrary content, so a key can be a token or an email address, and the reason goes to stderr, CI logs, the TUI banner and the `clean` report, where `no-unmasked-finding-data-in-output` forbids raw matches. The texts: `invalid TOML at line 2, column 12` (the position is taken from the `tomllib` message; the message itself is dropped because it can quote a key, as in `Cannot declare ('<key>',) twice`), or `invalid TOML` when there is no position; `not UTF-8 text`; `cannot be read: <os message>`; `2 top-level keys other than 'allow'; an allow file holds only [[allow]] entries`, the number only (a key may be a credential, and masked output shows no character of one, so a masked key would add nothing but its length); `ALLOW_NOT_AN_ARRAY`.
 
 ### 2. The loaders
 
@@ -151,7 +151,7 @@ The check reads and parses a file only when its name is one of the two, so a nor
 
 ## Risks / Trade-offs
 
-- [A hand-edited allow file with a stray top-level key stops applying] → Decided in the issue. The warning gives the number of other keys and shows them masked; the user manual says an allow file holds only `[[allow]]` entries; listed as a behaviour change for the release notes.
+- [A hand-edited allow file with a stray top-level key stops applying] → Decided in the issue. The warning gives the number of other keys; the user manual says an allow file holds only `[[allow]]` entries; listed as a behaviour change for the release notes.
 - [Raw matches of an old or foreign cache are reported, repeatedly for a leftover nested cache] → Warning names the file; documentation says to delete it and to keep the cache out of git.
 - [A forged, well-formed cache hides text] → Stated in the spec, the documentation and the pull request; closing it is the cache-integrity issue.
 - [History scans start one git process per distinct commit and path of a finding in such a file] → Memoised; only findings in these two file names; history scanning is opt-in.

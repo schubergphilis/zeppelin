@@ -642,6 +642,7 @@ class TestScanWithALinkedAllowFile:
 
         assert {f.file_path for f in result.findings} == {"real/creds.txt"}
         assert result.tlp_level == TLPLevel.RED
+        assert result.files_not_read == [], "a refused own file is no scanned file a plugin missed"
 
     def test_regular_allow_file_scans_without_a_warning(self, tmp_path):
         repo = _repo(tmp_path)
@@ -1251,3 +1252,141 @@ class TestTuiCustomLocation:
         assert [severity for severity, _ in notes] == ["information"]
         assert not still_open
         assert read_existing_keys(target) == {(_RULE, _KEY)}
+
+
+class TestHostilePathInMessages:
+    """Every line that names a refused file is one line a terminal only displays."""
+
+    _NAME = "re\x1b[31mpo\n[bold]Error: forged"
+    _SHOWN = "re\\x1b[31mpo\\n[bold]Error: forged"
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        repo = tmp_path / self._NAME
+        (repo / "real").mkdir(parents=True)
+        (repo / "real" / "creds.txt").write_text(_SECRET_LINE)
+        (tmp_path / "outside").mkdir()
+        (tmp_path / "outside" / "target.txt").write_text(_ENTRY)
+        return repo
+
+    def _assert_one_safe_line(self, text: str, start: str) -> str:
+        lines = [line for line in text.splitlines() if line.startswith(start)]
+        assert len(lines) == 1, text
+        assert "\x1b" not in text
+        assert self._SHOWN in lines[0]
+        assert not any(line.startswith("[bold]Error: forged") for line in text.splitlines())
+        return lines[0]
+
+    def test_configuration_error(self, tmp_path, repo):
+        (repo / TOML).symlink_to(tmp_path / "outside" / "target.txt")
+        result = _scan_cli(repo)
+        assert result.exit_code == 255
+        line = self._assert_one_safe_line(result.stderr, "Configuration error: ")
+        assert line.endswith(_REFUSED)
+
+    def test_scan_warning(self, tmp_path, repo):
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        (repo / ALLOW).symlink_to(tmp_path / "outside" / "target.txt")
+        result = _scan_cli(repo)
+        assert result.exit_code == 2
+        line = self._assert_one_safe_line(result.stderr, "Warning: /")
+        assert line.endswith(_REFUSED)
+
+    def test_baseline_refusal(self, tmp_path, repo):
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        (repo / ALLOW).symlink_to(tmp_path / "outside" / "target.txt")
+        result = _cli("baseline", str(repo), "--reason", "Test fixture")
+        assert result.exit_code == 1
+        self._assert_one_safe_line(result.stderr, "Error: ")
+
+    @read_only_dirs
+    def test_baseline_write_failure(self, repo):
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        (repo / ALLOW).write_text("# notes\n")
+        repo.chmod(0o555)
+        try:
+            result = _cli("baseline", str(repo), "--reason", "Test fixture")
+        finally:
+            repo.chmod(0o755)
+        assert result.exit_code == 1
+        self._assert_one_safe_line(result.stderr, "Error: no entry can be added to ")
+
+    def test_clean_report(self, tmp_path, repo):
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        (repo / ALLOW).symlink_to(tmp_path / "outside" / "target.txt")
+        result = _cli("clean", str(repo), "--no-cache")
+        assert result.exit_code == 0
+        line = self._assert_one_safe_line(result.stdout, "  - /")
+        assert line.endswith(_REFUSED)
+
+    @staticmethod
+    def _notifications(repo: Path, drive) -> list:
+        from textual.app import App
+
+        from zeppelin.models import ScanResult
+        from zeppelin.tui.screens import ResultsScreen
+
+        result = ScanResult(tlp_level=TLPLevel.RED, findings=[_finding()], suppressed=[])
+        notes: list = []
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(repo, ZeppelinConfig(), result))
+
+        async def _test():
+            app = _DriverApp()
+            async with app.run_test(headless=True, size=(140, 50)) as pilot:
+                await pilot.pause()
+                app.screen.action_allow_list()
+                await pilot.pause()
+                await drive(pilot, app)
+                await pilot.pause()
+                notes.extend(app._notifications)
+
+        asyncio.run(_test())
+        return notes
+
+    def _assert_literal_notification(self, notes: list) -> None:
+        assert [n.severity for n in notes] == ["error"]
+        assert notes[0].markup is False, "shown as written, never read as markup"
+        assert "\x1b" not in notes[0].message
+        assert "\n" not in notes[0].message
+        assert self._SHOWN in notes[0].message
+
+    def test_tui_refusal_for_a_linked_allow_file(self, tmp_path, repo):
+        (repo / ALLOW).symlink_to(tmp_path / "outside" / "target.txt")
+
+        async def _confirm(pilot, app):
+            app.screen.dismiss(("Test fixture", repo, None))
+
+        self._assert_literal_notification(self._notifications(repo, _confirm))
+
+    @read_only_dirs
+    def test_tui_write_failure(self, repo):
+        (repo / ALLOW).write_text("# notes\n")
+
+        async def _confirm(pilot, app):
+            app.screen.dismiss(("Test fixture", repo, None))
+
+        repo.chmod(0o555)
+        try:
+            notes = self._notifications(repo, _confirm)
+        finally:
+            repo.chmod(0o755)
+        self._assert_literal_notification(notes)
+
+    def test_tui_location_refusal(self, tmp_path, repo):
+        from textual.widgets import Input
+
+        (repo / "li\x1b[1mnk").symlink_to(tmp_path / "outside")
+
+        async def _type_location(pilot, app):
+            await pilot.press("l")
+            await pilot.pause()
+            app.screen.query_one("#allowlist-location-input", Input).value = "li\x1b[1mnk"
+            await pilot.press("enter")
+
+        notes = self._notifications(repo, _type_location)
+        self._assert_literal_notification(notes)
+        assert "li\\x1b[1mnk is a symbolic link" in notes[0].message
+        assert _names(tmp_path / "outside") == ["target.txt"]

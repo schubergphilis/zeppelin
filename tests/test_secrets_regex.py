@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import binary_samples
 from zeppelin.models import Category, ScanContext, Severity
 from zeppelin.plugins.secrets_regex import (
     _PAT_HARDCODED_SECRET,
@@ -438,7 +439,7 @@ class TestConnectionStrings:
 
         SPEC: plugins-secrets-regex/connection-string-detection
         """
-        # http:// is not a recognised database/messaging scheme
+        # A URL without userinfo carries no credential, whatever its scheme
         findings = _scan_text(
             "link = 'http://example.com/page'",
             enabled_detectors=["connection-string"],
@@ -1711,11 +1712,9 @@ class TestPluginInterface:
         assert SecretsRegexPlugin.name == "secrets_regex"
 
     def test_version(self):
-        # 0.1.9: SECRET findings for connection strings carry no host, and the
-        # INFRASTRUCTURE findings no longer store the matched URL / connection
-        # string. Cached findings with the old metadata must not be replayed.
-        # Detection (rules, confidence) is unchanged.
-        assert SecretsRegexPlugin.version == "0.1.9"
+        # The scan cache replays findings per plugin version: a release that
+        # changes what is detected must not replay the previous one's results.
+        assert SecretsRegexPlugin.version == "0.2.0"
 
     def test_categories_contains_secret(self):
         assert Category.SECRET in SecretsRegexPlugin.categories
@@ -1784,13 +1783,10 @@ class TestPluginInterface:
     def test_binary_file_skipped(self, tmp_path: Path):
         plugin = SecretsRegexPlugin()
         plugin.configure({})
-        # Null byte triggers binary detection
-        (tmp_path / "data.bin").write_bytes(b"\x00\x01\x02AKIAIOSFODNN7EXAMPLE")
+        hidden = "GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234"
+        (tmp_path / "data.bin").write_bytes(binary_samples.png(hidden))
         ctx = ScanContext(root=tmp_path, files=[Path("data.bin")])
-        # Binary files should either be skipped or produce no text-based findings
-        findings = plugin.scan(ctx)
-        text_findings = [f for f in findings if f.rule_id == "aws-access-key-id"]
-        assert text_findings == []
+        assert plugin.scan(ctx) == []
 
     def test_oversized_file_skipped(self, tmp_path: Path):
         plugin = SecretsRegexPlugin()
@@ -2513,17 +2509,17 @@ class TestHostFindingMetadata:
         ["/", "#", "?", "'", '"', "`", "<", ">", " "],
         ids=["slash", "hash", "question", "apostrophe", "quote", "backtick", "lt", "gt", "space"],
     )
-    def test_host_that_may_be_a_password_fragment_gets_scheme_only(self, stop):
-        """The host is certain only if no "@" follows the authority.
+    def test_host_behind_a_host_shaped_password_fragment_gets_scheme_only(self, stop):
+        """The host is certain only if a single "@" can end the userinfo.
 
-        Inside the match (a password with "/", "#" or "?") or on the rest of
-        the line (a password with a character the pattern stops at). The
-        finding is still emitted — its match is the fragment, masked — but it
-        says no more about it.
+        A password with "@", a host-shaped piece and then "/", "#" or "?", or a
+        character a URL token stops at, has two. The host is what follows the
+        last of them — never the piece of the password — and the finding says
+        no more about it than the scheme.
         """
         url = f"mongodb://svc_app:Zq8AmbHeadSynth@{_FRAGMENT_HOST}:5432{stop}AmbTailSynth7x@{_HOST}/app"
         (host,) = _hosts(_scan_url(url))
-        assert host.match == _FRAGMENT_HOST
+        assert host.match == _HOST
         assert host.metadata == {"scheme": "mongodb"}
 
     def test_split_literal_with_digits_after_a_host_shaped_fragment(self):

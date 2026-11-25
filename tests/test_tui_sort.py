@@ -1039,7 +1039,7 @@ class TestUnmaskedPersistsAcrossSort:
                 # Unmask the first row (zzz-secret)
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell("0", "match") == "cl34r_t3xt_s3cr3t"
+                assert str(table.get_cell("0", "match")) == "cl34r_t3xt_s3cr3t"
 
                 # Sort by rule ascending — zzz-secret moves to row 1
                 await pilot.press("s")
@@ -1052,7 +1052,7 @@ class TestUnmaskedPersistsAcrossSort:
                 # After sort, find which row has zzz-secret and check its match cell
                 for orig_idx, finding in screen._visible_findings():
                     if finding.rule_id == "zzz-secret":
-                        match_cell = table.get_cell(str(orig_idx), "match")
+                        match_cell = str(table.get_cell(str(orig_idx), "match"))
                         assert match_cell == "cl34r_t3xt_s3cr3t", (
                             "Unmasked match must remain visible after sort"
                         )
@@ -1392,7 +1392,7 @@ class TestHideAllowedPreservesSort:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 # Now f2 is allowed but still shown (_hide_allowed=False)
