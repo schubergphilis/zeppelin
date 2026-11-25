@@ -741,6 +741,46 @@ class TestTerminalUI:
 
         _run(_test())
 
+    def test_allow_entry_that_is_a_closing_tag(self, tmp_path):
+        """Every field of the entry is ``[/]``, which closes a tag that was never opened."""
+        from textual.widgets import DataTable
+
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.tui.screens import AllowListManagementScreen
+
+        (tmp_path / ".zeppelin-allow").write_text(
+            '[[allow]]\nrule_id = "[/]"\nmatch = "[/]"\nreason = "[/]"\npath = "[/]"\n',
+            encoding="utf-8",
+        )
+        result = ScanResult(tlp_level=TLPLevel.GREEN)
+
+        async def _test():
+            app = _app(lambda: AllowListManagementScreen(tmp_path, ZeppelinConfig(), result))
+            async with app.run_test(headless=True, size=_SIZE) as pilot:
+                await pilot.pause()
+                table = app.screen.query_one("#allowmgmt-table", DataTable)
+                row = [str(cell) for cell in table.get_row("entry-0")]
+                assert row[1:5] == ["[/]", "***", "[/]", "[/]"]
+                # Rendered to the terminal as text, three times in the row alone.
+                assert _screen_text(app).count("[/]") >= 3
+                assert _widget_text(app, "#allowmgmt-detail").split("\n")[0] == (
+                    'Entry: [/] "***" \N{EM DASH} reason: "[/]"  scope: [/]'
+                )
+                await pilot.press("m")
+                await pilot.pause()
+                assert str(table.get_cell("entry-0", "match")) == "[/]"
+                await pilot.press("e")
+                await pilot.pause()
+                assert _widget_text(app, "#edit-reason-entry") == '  Entry: [/] "***"'
+                assert _widget_text(app, "#edit-reason-current") == "  Current: [/]"
+                await pilot.press("escape")
+                await pilot.pause()
+                await pilot.press("d")
+                await pilot.pause()
+                assert _widget_text(app, "#delete-confirm-body").split("\n")[2] == '  [/] "***"'
+
+        _run(_test())
+
     def test_edit_reason_dialog(self):
         from textual.widgets import Input
 
