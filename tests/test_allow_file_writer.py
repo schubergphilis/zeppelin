@@ -473,17 +473,6 @@ class TestLineSeparatorsInValues:
         assert set(_allow_by_match(root)) == {_TRAP_NAME.format(sep=sep), "prod.jks"}
 
     @pytest.mark.parametrize("sep", _SPLITLINES_ONLY_BREAKS, ids=lambda c: f"U+{ord(c):04X}")
-    def test_remove_entries_bulk_with_raw_separator_in_file(self, tmp_path, sep):
-        from zeppelin.allow_entries import load_allow_entries, remove_entries_bulk
-
-        root = _keystore_repo(tmp_path / "repo", sep)
-        _raw_allow_file(root, sep)
-
-        target = [e for e in load_allow_entries(root) if e.match == "test.jks"]
-        remove_entries_bulk(target)
-        assert set(_allow_by_match(root)) == {_TRAP_NAME.format(sep=sep), "prod.jks"}
-
-    @pytest.mark.parametrize("sep", _SPLITLINES_ONLY_BREAKS, ids=lambda c: f"U+{ord(c):04X}")
     def test_apply_removals_with_raw_separator_in_file(self, tmp_path, sep):
         from zeppelin.allow_entries import apply_removals, load_allow_entries
 

@@ -781,6 +781,34 @@ class TestTerminalUI:
 
         _run(_test())
 
+    def test_invalid_entry_with_a_hostile_key(self, tmp_path):
+        """The reason an entry is invalid quotes a key of the file."""
+        from textual.widgets import DataTable
+
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.tui.screens import AllowListManagementScreen
+
+        key = json.dumps(f"[/]{ESC}")
+        (tmp_path / ".zeppelin-allow").write_text(
+            f'[[allow]]\nrule_id = "email"\nmatch = "x"\nreason = "synthetic"\n{key} = "y"\n',
+            encoding="utf-8",
+        )
+        result = ScanResult(tlp_level=TLPLevel.GREEN)
+
+        async def _test():
+            app = _app(lambda: AllowListManagementScreen(tmp_path, ZeppelinConfig(), result))
+            async with app.run_test(headless=True, size=_SIZE) as pilot:
+                await pilot.pause()
+                assert not _raw_controls(_screen_text(app).replace("\n", ""))
+                table = app.screen.query_one("#allowmgmt-table", DataTable)
+                assert "INVALID" in str(table.get_cell("entry-0", "source"))
+                detail = _widget_text(app, "#allowmgmt-detail").split("\n")
+                assert len(detail) == 2
+                # Shown once, as text: neither read as markup nor escaped for it.
+                assert "  INVALID: has an unknown key '[/]\\x1b' (an entry takes " in detail[1]
+
+        _run(_test())
+
     def test_edit_reason_dialog(self):
         from textual.widgets import Input
 
@@ -821,3 +849,132 @@ class TestTerminalUI:
                 assert shown == ["vendor\\x1b[2J/**", "[/]", MARKUP]
 
         _run(_test())
+
+    def test_settings_option_values(self, tmp_path):
+        """Global and plugin option values come from ``.zeppelin.toml``."""
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.plugins.base import discover_plugins
+        from zeppelin.tui.settings import SettingsScreen
+
+        discover_plugins()
+        values = ["[/]", f"a{ESC}[2J"]
+        config = ZeppelinConfig()
+        config.exclude_paths = list(values)
+        config.plugin_configs["structured_pii"] = {"false_positive_hints": list(values)}
+
+        async def _test():
+            app = _app(lambda: SettingsScreen(tmp_path, config))
+            async with app.run_test(headless=True, size=_SIZE) as pilot:
+                await pilot.pause()
+                text = _screen_text(app)
+                assert not _raw_controls(text.replace("\n", ""))
+                assert "  Exclude paths: [/], a\\x1b[2J" in text
+                app.screen._render_plugin_panel("structured_pii")
+                await pilot.pause()
+                text = _screen_text(app)
+                assert not _raw_controls(text.replace("\n", ""))
+                assert "  false_positive_hints: [/], a\\x1b[2J" in text
+
+        _run(_test())
+
+
+# ---------------------------------------------------------------------------
+# Edit fields: confirming without typing keeps the stored value
+# ---------------------------------------------------------------------------
+
+_STORED_REASONS = [f"reason with\ttab and {ESC}esc", "multi\nline"]
+
+
+class TestUnchangedEditKeepsValue:
+    def _allow_file(self, tmp_path: Path, reason: str) -> Path:
+        allow_file = tmp_path / ".zeppelin-allow"
+        allow_file.write_text(
+            f'[[allow]]\nrule_id = "email"\nmatch = "x"\nreason = {json.dumps(reason)}\n',
+            encoding="utf-8",
+        )
+        return allow_file
+
+    def _edit_reason(self, tmp_path: Path, *keys: str) -> None:
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.tui.screens import AllowListManagementScreen
+
+        result = ScanResult(tlp_level=TLPLevel.GREEN)
+
+        async def _test():
+            app = _app(lambda: AllowListManagementScreen(tmp_path, ZeppelinConfig(), result))
+            async with app.run_test(headless=True, size=_SIZE) as pilot:
+                await pilot.pause()
+                await pilot.press("e")
+                await pilot.pause()
+                await pilot.press(*keys, "enter")
+                await pilot.pause()
+
+        _run(_test())
+
+    @pytest.mark.parametrize("reason", _STORED_REASONS)
+    def test_allow_entry_reason(self, tmp_path, reason):
+        import tomllib
+
+        allow_file = self._allow_file(tmp_path, reason)
+        self._edit_reason(tmp_path)
+        assert (
+            tomllib.loads(allow_file.read_text(encoding="utf-8"))["allow"][0]["reason"] == reason
+        )
+
+    def test_changed_reason_is_saved_as_typed(self, tmp_path):
+        import tomllib
+
+        allow_file = self._allow_file(tmp_path, f"old{ESC}esc")
+        self._edit_reason(tmp_path, "end", "!")
+        # The field showed the escape as text, and the text is what was edited.
+        assert tomllib.loads(allow_file.read_text(encoding="utf-8"))["allow"][0]["reason"] == (
+            "old\\x1besc!"
+        )
+
+    def test_settings_list_item(self):
+        from zeppelin.tui.settings import ListEditorModal
+
+        items = [f"vendor{ESC}[2J/**", "docs/**"]
+        results: list[list[str] | None] = []
+
+        async def _test():
+            from textual.app import App
+
+            class _DriverApp(App):
+                def on_mount(self) -> None:
+                    self.push_screen(ListEditorModal("Exclude paths", items), results.append)
+
+            app = _DriverApp()
+            async with app.run_test(headless=True, size=_SIZE) as pilot:
+                await pilot.pause()
+                await pilot.press("e")
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+
+        _run(_test())
+        assert results == [items]
+
+    def test_settings_string_option(self):
+        from types import SimpleNamespace
+
+        from zeppelin.tui.settings import SettingsScreen
+
+        def _submit(original: str, shown: str) -> list[str]:
+            accepted: list[str] = []
+            screen = SimpleNamespace(
+                _inline_edit_type="str",
+                _inline_edit_callback=accepted.append,
+                _inline_edit_original=original,
+                _inline_edit_default=None,
+                _remove_inline_edit=lambda: None,
+            )
+            event = SimpleNamespace(input=SimpleNamespace(id="inline-edit-input", value=shown))
+            SettingsScreen.on_input_submitted(screen, event)
+            return accepted
+
+        original = f"value{ESC}[2J"
+        assert _submit(original, "value\\x1b[2J") == [original]
+        assert _submit(original, "value\\x1b[2J!") == ["value\\x1b[2J!"]

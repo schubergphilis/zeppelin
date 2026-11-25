@@ -384,6 +384,10 @@ After any action on this screen that rewrites an allow file (editing a reason, d
 
 The `e` (edit reason) action SHALL refuse, without modifying the file and with a message telling the user to correct the entry in the file, when the entry already has a `reason` key whose value is not a string: replacing it in place is not supported, and inserting a second `reason` key would make the whole file unparseable. An entry with no `reason` key SHALL remain editable.
 
+The `e`, `d` (delete) and `D` (delete selected) actions SHALL edit and remove entries as the `file-writing` requirement of the allow-list capability specifies. When an entry cannot be located in its file, or the result would not hold exactly the expected entries, the action SHALL show a warning that names the file and says why, SHALL leave the file byte-for-byte unchanged, SHALL keep the entry in the list, and SHALL NOT report the edit or removal as done. For `e` the refusal SHALL come before the edit dialog opens when the file already shows it.
+
+After a removal the screen SHALL renumber the positions of the entries that remain in that file, so that a second edit or removal in the same session reaches the entry under the cursor.
+
 #### Scenario: a mistyped entry is listed as invalid
 
 - GIVEN a local `.zeppelin-allow` whose first entry has `match = 123456782` (an unquoted integer) and whose second entry is valid and covers a finding
@@ -406,6 +410,25 @@ The `e` (edit reason) action SHALL refuse, without modifying the file and with a
 - GIVEN a local entry with `reason = true`
 - WHEN the user presses `e`
 - THEN no edit dialog opens, a message says to correct the entry in the file by hand, and the file is byte-for-byte unchanged
+
+#### Scenario: editing a single-quoted reason keeps the file valid
+
+- GIVEN a local entry written with `reason = 'Company name, not a person'`
+- WHEN the user presses `e` and enters a new reason
+- THEN the file parses as TOML, the entry has the new reason, and a notification reads "Reason updated"
+
+#### Scenario: deleting two entries one after the other
+
+- GIVEN a local allow file with entries a, b, c and d
+- WHEN the user deletes b with `d`, and then deletes c with `d`
+- THEN the file holds exactly a and d
+
+#### Scenario: an entry that cannot be located is not edited or removed
+
+- GIVEN a local allow file that writes its entries as an inline array
+- WHEN the user presses `e`, or confirms `d`, or confirms `D` with its entries selected
+- THEN a warning names the file and says its entries are not written as `[[allow]]` blocks
+- AND the file is byte-for-byte unchanged and its entries are still listed
 
 #### Scenario: an entry the scanner rejects is not counted as covering findings
 
@@ -509,8 +532,9 @@ When the selection set is non-empty:
 - The dialog body SHALL begin with `"Remove N entries?"` where N is the selection size.
 - The dialog body SHALL list each selected entry as `"<rule_id> \"<redacted_match>\" in <source_file_rel>"`.
 - If the selection contains more than 20 entries, the dialog SHALL list the first 20 (in `_row_key_to_entry` insertion order — i.e. table-render order, grouped by source file) and append a single line `"… and M more"` where M is the remainder.
-- On confirm, the action SHALL invoke `zeppelin.allow_entries.remove_entries_bulk` with the corresponding `AllowEntry` list, drop the deleted entries from the screen's in-memory entries list, clear the selection set, and rebuild the table.
-- On confirm, the action SHALL emit a notify message `"Removed N entries"` (singular `"entry"` when N == 1), and append `" (K file(s) deleted)"` when `remove_entries_bulk` returns one or more drained file paths.
+- On confirm, the action SHALL invoke `zeppelin.allow_entries.apply_removals` with the corresponding `AllowEntry` list, drop the entries that were removed from the screen's in-memory entries list, clear the selection set, and rebuild the table.
+- On confirm, the action SHALL emit a notify message `"Removed N entries"` (singular `"entry"` when N == 1), where N counts the entries actually removed, and append `" (K file(s) deleted)"` when one or more files were drained and deleted.
+- For every file whose entries could not be removed, the action SHALL emit a warning `"Nothing removed from <file>: it <why>"`, leave that file unchanged and keep its entries in the list. When no entry at all was removed, no `"Removed …"` message SHALL be emitted.
 - On cancel, the selection set SHALL remain unchanged and no entries SHALL be removed.
 
 When the selection set is empty:
@@ -536,7 +560,7 @@ The previous one-shot `D` behaviour ("delete all stale") is removed by this chan
 #### Scenario: D confirm removes entries and clears selection
 
 - **GIVEN** the user pressed `D` on a 3-entry selection and confirms the dialog
-- **WHEN** `remove_entries_bulk` returns successfully
+- **WHEN** every selected entry is removed
 - **THEN** the three entries are removed from the in-memory entries list
 - **AND** the selection set is empty
 - **AND** the table is rebuilt without those rows
@@ -545,8 +569,15 @@ The previous one-shot `D` behaviour ("delete all stale") is removed by this chan
 #### Scenario: D confirm reports drained files
 
 - **GIVEN** the user confirms a delete that empties one `.zeppelin-allow` file completely
-- **WHEN** `remove_entries_bulk` returns one drained file path
+- **WHEN** the removal drains one file
 - **THEN** the notification reads `"Removed N entries (1 file deleted)"`
+
+#### Scenario: D confirm reports a file it could not change
+
+- **GIVEN** the selection spans two allow files, one of which writes its entries as an inline array
+- **WHEN** the user confirms the delete
+- **THEN** the entries of the other file are removed and reported as `"Removed N entries"`
+- **AND** a warning reads `"Nothing removed from <file>: it …"` for the inline-array file, which is unchanged and whose entries are still listed
 
 #### Scenario: D cancel preserves selection
 
@@ -688,7 +719,11 @@ The results table and its status bar, the finding inspector (title, source conte
 
 #### Rule: what stays exact
 
-A revealed match SHALL be shown exactly as matched apart from the escapes of the terminal-safe spelling, brackets and backslashes included. Source context lines are shown with tabs expanded. What the TUI writes to an allow file or to `.zeppelin.toml` is unaffected, except that a value loaded into an edit field (an entry's reason, a settings list item, a string option) is loaded in the terminal-safe spelling and is saved as edited.
+A revealed match SHALL be shown exactly as matched apart from the escapes of the terminal-safe spelling, brackets and backslashes included. Source context lines are shown with tabs expanded. What the TUI writes to an allow file or to `.zeppelin.toml` is unaffected.
+
+#### Rule: edit fields
+
+A value loaded into an edit field (an allow entry's reason, a settings list item, a string option) is shown in the terminal-safe spelling. Submitted as it was shown, it SHALL stand for the stored value itself, so confirming without typing never changes what is stored, control characters included. Once the user changes the text, the field is saved as typed: an escape left in it is saved as its literal text (`\x1b` as a backslash, `x`, `1`, `b`), not as the control character.
 
 #### Scenario: inspector for a finding with hostile fields
 
@@ -714,3 +749,15 @@ A revealed match SHALL be shown exactly as matched apart from the escapes of the
 - **GIVEN** a `.zeppelin-allow` entry whose rule id, match, reason and path contain ESC and `[/]`
 - **WHEN** the user opens the allow-list management screen, moves to the entry and opens the delete confirmation
 - **THEN** the table, the detail bar and the dialog show the escapes and the brackets as text
+
+#### Scenario: confirming an edit without typing
+
+- **GIVEN** an allow entry whose reason contains a tab and ESC, or a settings list item `vendor`, ESC, `[2J/**`
+- **WHEN** the user opens it for editing and confirms without typing
+- **THEN** the allow file, or the list handed back by the editor, holds exactly the value it held before
+
+#### Scenario: changing a value that was shown escaped
+
+- **GIVEN** an allow entry whose reason is `old`, ESC, `esc`
+- **WHEN** the user opens it for editing, appends `!` and confirms
+- **THEN** the stored reason is the literal text `old\x1besc!`

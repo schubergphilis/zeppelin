@@ -1,12 +1,41 @@
-"""Shared base class for non-modal Zeppelin TUI screens, and how repository text is shown."""
+"""Shared base class and helpers for Zeppelin TUI screens."""
 
+from pathlib import Path
 from typing import ClassVar
 
 from rich.text import Text
 from textual.binding import Binding, BindingType
 from textual.screen import Screen
 
-from zeppelin.pathutil import terminal_safe
+from zeppelin.pathutil import escape_undecodable, terminal_safe
+
+
+def truncate_path(path: str, line: int | None) -> str:
+    """Produce a truncated file:line string for compact display.
+
+    If the path has more than 3 segments, show ``first/[..]/parent/file.ext:line``.
+    Short paths are returned unchanged.
+
+    Examples:
+        >>> truncate_path("src/app/utils/data/users.csv", 3)
+        'src/[..]/data/users.csv:3'
+        >>> truncate_path("config/.env", 5)
+        'config/.env:5'
+        >>> truncate_path("a/b/c/d/e/f.py", 10)
+        'a/[..]/e/f.py:10'
+
+    A name that is not valid UTF-8 is shown in its printable spelling.
+    """
+    path = escape_undecodable(path)
+    parts = Path(path).parts
+    line_suffix = f":{line}" if line is not None else ":?"
+
+    if len(parts) <= 3:
+        return f"{path}{line_suffix}"
+
+    # first / [..] / parent / file
+    truncated = f"{parts[0]}/[..]/{parts[-2]}/{parts[-1]}"
+    return f"{truncated}{line_suffix}"
 
 
 def literal(*lines: object, style: str = "") -> Text:
@@ -18,6 +47,16 @@ def literal(*lines: object, style: str = "") -> Text:
     stop the screen from rendering.
     """
     return Text("\n".join(terminal_safe(str(line)) for line in lines), style=style)
+
+
+def edited(original: str, submitted: str) -> str:
+    """The value an edit field stands for when it was prefilled with *original*.
+
+    The field shows the terminal-safe spelling of *original*. Submitted as it
+    was shown, it stands for *original* itself, so confirming without typing
+    never rewrites a stored value. Changed text is taken as typed.
+    """
+    return original if submitted == terminal_safe(original) else submitted
 
 
 class ZeppelinScreen(Screen):

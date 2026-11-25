@@ -29,7 +29,7 @@ from zeppelin.pathutil import escape_undecodable, printable_path, terminal_safe
 from zeppelin.plugins.base import discover_plugins
 from zeppelin.scanner import FatalPluginError, Scanner, SymlinkRefusedError, is_red
 from zeppelin.tui.allowlist_ops import InlineAllowEntry, OrgAllowEntry
-from zeppelin.tui.base import ZeppelinScreen, literal
+from zeppelin.tui.base import ZeppelinScreen, literal, truncate_path
 
 SortColumn = Literal["category", "rule", "file", "trust", "confidence", "match"]
 SortDirection = Literal["asc", "desc"]
@@ -97,34 +97,6 @@ def _finding_in_scope(finding: Finding, scope_path: str | None) -> bool:
     if scope_path.endswith("/"):
         return finding.display_path.startswith(scope_path)
     return finding.display_path == scope_path
-
-
-def _truncate_path(path: str, line: int | None) -> str:
-    """Produce a truncated file:line string for compact display.
-
-    If the path has more than 3 segments, show ``first/[..]/parent/file.ext:line``.
-    Short paths are returned unchanged.
-
-    Examples:
-        >>> _truncate_path("src/app/utils/data/users.csv", 3)
-        'src/[..]/data/users.csv:3'
-        >>> _truncate_path("config/.env", 5)
-        'config/.env:5'
-        >>> _truncate_path("a/b/c/d/e/f.py", 10)
-        'a/[..]/e/f.py:10'
-
-    A name that is not valid UTF-8 is shown in its printable spelling.
-    """
-    path = escape_undecodable(path)
-    parts = Path(path).parts
-    line_suffix = f":{line}" if line is not None else ":?"
-
-    if len(parts) <= 3:
-        return f"{path}{line_suffix}"
-
-    # first / [..] / parent / file
-    truncated = f"{parts[0]}/[..]/{parts[-2]}/{parts[-1]}"
-    return f"{truncated}{line_suffix}"
 
 
 # -- Main Menu -----------------------------------------------------------------
@@ -412,7 +384,7 @@ class ScanningScreen(ZeppelinScreen):
         except FatalPluginError as exc:
             # In a TUI session, surface the fatal plugin failure as a toast and
             # pop back to the main menu so other features (allow-list editor,
-            # settings) remain reachable. Non-interactive `scan` still exits 1.
+            # settings) remain reachable. Non-interactive `scan` still exits 255.
             self.app.call_from_thread(self._on_fatal_plugin_error, exc)
         except SymlinkRefusedError as exc:
             self.app.call_from_thread(self._on_symlink_refused, exc)
@@ -753,7 +725,7 @@ class ResultsScreen(ZeppelinScreen):
 
         # File:Line — truncated or full
         if self._truncate_paths:
-            file_loc = _truncate_path(finding.file_path, finding.line_number)
+            file_loc = truncate_path(finding.file_path, finding.line_number)
         else:
             file_loc = f"{finding.display_path}:{finding.line_number or '?'}"
 
@@ -1000,7 +972,7 @@ class ResultsScreen(ZeppelinScreen):
         table.move_cursor(row=target_pos)
         self._refresh_status_bar(visible[target_pos][0])
 
-    def _refresh_after_allowlist_write(self) -> None:
+    def refresh_after_allowlist_write(self) -> None:
         """Re-resolve the allow-list against the in-memory findings and redraw.
 
         Reads ``.zeppelin-allow`` files fresh from disk, applies the same
@@ -1297,7 +1269,7 @@ class ResultsScreen(ZeppelinScreen):
             display = terminal_safe(
                 f"{f.rule_id} "
                 f'"{f.redacted_match()}" in '
-                f"{_truncate_path(f.file_path, f.line_number)}"
+                f"{truncate_path(f.file_path, f.line_number)}"
             )
         else:
             display = f"{count} findings selected"
@@ -1320,7 +1292,7 @@ class ResultsScreen(ZeppelinScreen):
             # and inline comments without re-executing plugins or touching
             # the scan cache. Replaces the previous (rule_id, match)-only
             # in-memory propagation.
-            self._refresh_after_allowlist_write()
+            self.refresh_after_allowlist_write()
             self.notify(
                 terminal_safe(f"Allow-listed: {findings_to_allow[0].rule_id}")
                 if count == 1
@@ -2012,7 +1984,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 reason_display = oentry.reason or "(no reason)"
                 if len(reason_display) > 40:
                     reason_display = reason_display[:37] + "..."
-                scope_display = _truncate_path(oentry.file_path, oentry.line_number)
+                scope_display = truncate_path(oentry.file_path, oentry.line_number)
                 table.add_row(
                     "",
                     literal(oentry.rule_id),
@@ -2050,7 +2022,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 reason_display = ientry.reason or "(no reason)"
                 if len(reason_display) > 40:
                     reason_display = reason_display[:37] + "..."
-                scope_display = _truncate_path(ientry.file_path, ientry.line_number)
+                scope_display = truncate_path(ientry.file_path, ientry.line_number)
                 table.add_row(
                     "",
                     literal(ientry.rule_id),
@@ -2299,7 +2271,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             return
 
         from zeppelin.allow_entries import redact_match as _redact
-        from zeppelin.allow_entries import remove_entry
+        from zeppelin.allow_entries import remove_entry, shift_positions
         from zeppelin.tui.dialogs import DeleteConfirmDialog
 
         entry = self._get_current_entry()
@@ -2321,8 +2293,17 @@ class AllowListManagementScreen(ZeppelinScreen):
         def _on_result(confirmed: bool) -> None:
             if not confirmed:
                 return
-            file_deleted = remove_entry(entry)
+            try:
+                file_deleted = remove_entry(entry)
+            except ValueError as exc:
+                self.notify(
+                    terminal_safe(f"Cannot remove this entry: {exc}"),
+                    severity="warning",
+                    markup=False,
+                )
+                return
             self._entries.remove(entry)
+            shift_positions(self._entries, [entry])
             self._selected_entry_ids.discard(id(entry))
             self._refresh_allow_warning()
             self._rebuild_table()
@@ -2347,8 +2328,8 @@ class AllowListManagementScreen(ZeppelinScreen):
         (delete selected), which lets the user exclude individual stale
         entries from the cleanup before confirming.
         """
+        from zeppelin.allow_entries import apply_removals, shift_positions
         from zeppelin.allow_entries import redact_match as _redact
-        from zeppelin.allow_entries import remove_entries_bulk
         from zeppelin.tui.dialogs import DeleteConfirmDialog
 
         if not self._selected_entry_ids:
@@ -2381,16 +2362,27 @@ class AllowListManagementScreen(ZeppelinScreen):
         def _on_result(confirmed: bool) -> None:
             if not confirmed:
                 return
-            deleted_files = remove_entries_bulk(selected_entries)
-            deleted_ids = {id(e) for e in selected_entries}
+            applied = apply_removals(selected_entries)
+            removed = applied.removed_entries
+            deleted_ids = {id(e) for e in removed}
             self._entries = [e for e in self._entries if id(e) not in deleted_ids]
+            shift_positions(self._entries, removed)
             self._selected_entry_ids.clear()
             self._refresh_allow_warning()
             self._rebuild_table()
             self.refresh_bindings()
-            msg = f"Removed {n} entr{'ies' if n != 1 else 'y'}"
-            if deleted_files:
-                k = len(deleted_files)
+            for file in (*applied.skipped, *applied.failed):
+                source = printable_path(file.entries[0].source_file_rel)
+                self.notify(
+                    terminal_safe(f"Nothing removed from {source}: it {file.detail}"),
+                    severity="warning",
+                    markup=False,
+                )
+            if not removed:
+                return
+            msg = f"Removed {len(removed)} entr{'ies' if len(removed) != 1 else 'y'}"
+            if applied.deleted:
+                k = len(applied.deleted)
                 fplural = "s" if k != 1 else ""
                 msg += f" ({k} file{fplural} deleted)"
             self.notify(msg)

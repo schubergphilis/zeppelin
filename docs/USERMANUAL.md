@@ -44,13 +44,23 @@ Scanning runs entirely locally. No data is sent to external services.
 
 ### Python package
 
-From the repository root:
+Zeppelin is not on PyPI yet. Install it from a [release tag](https://github.com/schubergphilis/zeppelin/tags):
 
 ```bash
-pip install .
+pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
 ```
 
+Or, from the root of a Zeppelin clone, `pip install .`.
+
 Requires Python 3.13 or later.
+
+### spaCy model for person-name detection
+
+The default-enabled `presidio_pii` plugin needs the spaCy model `en_core_web_lg`. Install it into the same Python environment before the first scan:
+
+```bash
+python -m spacy download en_core_web_lg
+```
 
 ### Gitleaks for secret detection
 
@@ -265,7 +275,7 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data. Human review required. |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected. Do not expose to AI tooling until resolved. |
 
-The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned.
+The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned. So does a crash (an unexpected error; Zeppelin names the crash report it saved), and an interrupted scan (Ctrl-C) exits **130**.
 
 ### Confidence and trust levels
 
@@ -1185,15 +1195,18 @@ Place `.zeppelin-allow` files close to the code they apply to. A root-level `.ze
 | `path` | Optional | Scope restriction: a file path, or a directory path ending in `/`. **Required when `match` is omitted** |
 | `reason` | Yes | Justification for suppressing this finding |
 
-Every field is a **quoted string**. Any other key in an entry is ignored, so you can keep notes of your own (`ticket = "SEC-1234"`, `reviewed = 2026-04-21`) next to the four above.
+Every field is a **quoted string**, and these four are the only keys an entry takes. Keep a note about an entry (a ticket reference, a review date) in its `reason` or in a `#` comment above it, not in a key of your own.
 
-**Invalid entries are skipped, never guessed at.** An entry is invalid when it has no `rule_id`, no `reason`, neither `match` nor `path`, or when any of the four fields holds something other than a string — an unquoted number (`match = 123456782`), `true`/`false`, a list, a table, or a date. An invalid entry suppresses nothing; every valid entry in the same file still applies. Zeppelin reports it on stderr, naming the file, the entry's position in it, and what is wrong:
+**Invalid entries are skipped, never guessed at.** An entry is invalid when it has a key other than the four above, no `rule_id`, no `reason` (one that is only whitespace counts as none), neither `match` nor `path`, or when any of the four fields holds something other than a string — an unquoted number (`match = 123456782`), `true`/`false`, a list, a table, or a date. An invalid entry suppresses nothing; every valid entry in the same file still applies. Zeppelin reports it on stderr, naming the file, the entry's position in it, and what is wrong:
 
 ```text
 zeppelin.allowlist: /repo/.zeppelin-allow: allow entry 3 for 'bsn' has a non-string match (integer), skipping
+zeppelin.allowlist: /repo/.zeppelin-allow: allow entry 4 for 'bsn' has an unknown key 'mach' (did you mean 'match'?), skipping
 ```
 
-The same applies to org-level allow files. Fix the entry by quoting the value (`match = "123456782"`), or let `zeppelin clean` remove it — it lists such entries under *Invalid*. In the interactive UI, the allow-list management screen marks them `INVALID` and shows the reason in the detail bar.
+An unknown key is not ignored because ignoring it changes what the entry covers: with `mach = "123456782"` read as absent, an entry that also has `path = "data/"` would accept every `bsn` finding under `data/` instead of that one value. Key names are case-sensitive (`Match` is unknown too).
+
+The same applies to org-level allow files. Fix the entry by correcting the key or quoting the value (`match = "123456782"`), or let `zeppelin clean` remove it — it lists such entries under *Invalid*. In the interactive UI, the allow-list management screen marks them `INVALID` and shows the reason in the detail bar.
 
 **Rule-scoped wildcards.** When a single file or subtree contains many vetted findings of the same rule — for example, a Terraform file pinning reviewed public IPs, or a fixtures directory full of synthetic BSNs — you can omit `match` to allow every finding of that `rule_id` in the `path` scope with one entry:
 
@@ -1299,7 +1312,7 @@ zeppelin baseline . --reason "Initial baseline — reviewed 2026-03-13 by team"
 
 | Flag | Description |
 |------|-------------|
-| `--reason TEXT` | **Required.** Justification written to every entry. |
+| `--reason TEXT` | **Required.** Justification written to every entry. A blank reason is refused. |
 | `--dry-run` | Preview what would be written without modifying any file. |
 | `--min-confidence FLOAT` | Only baseline findings at or above this confidence (default: scanner low threshold). |
 
@@ -1413,7 +1426,7 @@ zeppelin clean [PATH]
 
 | Reason | Meaning |
 |--------|---------|
-| **Invalid** | The allow-list engine already rejects this entry when resolving a scan: it has no `reason`, or it has neither `match` nor `path`. An entry like this suppresses nothing, so removing it cannot re-expose a finding. |
+| **Invalid** | The allow-list engine already rejects this entry when resolving a scan: for example it has a misspelt key (`mach` for `match`), no `reason`, or neither `match` nor `path`. An entry like this suppresses nothing, so removing it cannot re-expose a finding. |
 | **Duplicate** | Another retained entry has the identical `rule_id`, `match`, and effective scope. Two entries in *different* allow files can share a scope — a root entry scoped to `src/` and an unscoped entry in `src/.zeppelin-allow` cover exactly the same ground. Only the first in resolution order is kept; the rest were doing nothing extra. |
 | **Subsumed** | A *different*, broader retained entry already covers everything this entry covers: same `rule_id`, a `match` constraint no narrower, and a scope that is a superset. For example, an exact-match entry for one BSN in `data/seed.csv` is subsumed once a wildcard entry allows every `bsn` finding under `data/`. |
 | **Org-subsumed** | Only possible when `--org-config` is supplied: a broader entry in the *org-level* `.zeppelin-allow` file covers everything this repo-level entry covers, under the same predicate as **Subsumed**. See "Org-level entries" below. |
@@ -1832,7 +1845,8 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, `--summary-json-out` cannot be written, the scan output on stdout could not be written in full (for example piped into `head`, or a full disk), or Zeppelin crashed (the message names the crash report it saved) |
+| 130  | —         | The scan was interrupted (Ctrl-C); no TLP classification was produced |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
 
@@ -1982,10 +1996,26 @@ exit 1
 ```yaml
 zeppelin:
   image: python:3.13
+  variables:
+    ZEPPELIN_VERSION: "v4.0.0"
+    GITLEAKS_VERSION: "8.30.0"
+    GITLEAKS_SHA256: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
+    SPACY_MODEL_VERSION: "3.8.0"
+    SPACY_MODEL_SHA256: "293e9547a655b25499198ab15a525b05b9407a75f10255e405e8c3854329ab63"
   script:
-    - pip install .
+    - pip install "zeppelin-scanner @ git+https://github.com/schubergphilis/zeppelin@${ZEPPELIN_VERSION}"
+    - pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-${SPACY_MODEL_VERSION}/en_core_web_lg-${SPACY_MODEL_VERSION}-py3-none-any.whl#sha256=${SPACY_MODEL_SHA256}"
+    - curl -sSfL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+    - echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+    - tar xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
     - zeppelin scan . --non-interactive --no-cache
 ```
+
+The job installs Zeppelin from a release tag, the spaCy model and gitleaks at the versions the [GitHub Action](#action-inputs) pins, and checks both downloads against their SHA-256: pip rejects a model wheel that does not match the `#sha256=` fragment, and `sha256sum -c` fails the job before the gitleaks tarball is extracted. When you change a version, change its digest too (see [Action inputs](#action-inputs) for how to obtain it). The gitleaks tarball is for x86-64 runners; on arm64 use `linux_arm64` and its digest.
+
+To scan without one of the two detectors, drop its install lines and add `--disable-plugin presidio_pii` (no person-name detection) or `--disable-plugin gitleaks` (no provider-specific secret detection; `secrets_regex` still runs) to the scan line.
+
+`python:3.13` is a moving tag that receives security updates. If your policy requires pinned images, pin it by digest (`python:3.13@sha256:…`) and keep the digest updated with Renovate or a similar tool.
 
 ### 12.2 Organization-wide
 
@@ -3009,6 +3039,8 @@ The status bar includes the inline count alongside the file-based entry counts.
 
 Press `e` on an entry to open the edit reason dialog. The input is pre-filled with the current reason. Press `Enter` to save. An empty reason is rejected — a reason is mandatory for every allow entry.
 
+The reason in the file may be written in any TOML string style: double-quoted, single-quoted, or a multi-line string. The new reason is written as a double-quoted string, and everything else in the file — comments, blank lines, key order, line endings and the other entries — is left exactly as it was.
+
 #### Bulk selection and delete
 
 The status column shows `*` when a row is selected. The status bar appends `| N selected` while at least one row is in the selection. Selection is per-screen-instance — it is cleared by rescan and survives single-row deletes, mask toggles, and group fold/expand cycles.
@@ -3020,6 +3052,10 @@ Press `D` to delete every selected entry. A confirmation dialog lists each entry
 #### Deleting a single entry
 
 Press `d` on an entry to delete just that one row. A confirmation dialog shows the entry details, how many findings it currently covers, and a reminder that deletion cannot be undone (use git to restore).
+
+#### When an edit or delete is refused
+
+Zeppelin edits or removes an entry only when it can locate it in the file without doubt: each entry written as its own `[[allow]]` block (a comment after the header and spaces inside the brackets are fine). A file that writes its entries as an inline array (`allow = [ { ... } ]`), that has another table such as `[settings]` after its entries, or that was changed on disk after the screen loaded it, is left untouched: a warning names the file and says why, and the entry stays in the list. Change such a file by hand, or press `r` to reload it after an outside edit. `zeppelin clean` applies the same rule and reports such a file as skipped.
 
 #### Group fold
 
