@@ -132,8 +132,8 @@ E-commerce order export with mixed PII and business data, 9 orders.
 ### config/.env
 Full-featured `.env` with credentials and sensitive config.
 
-**Expected findings (13):** 1 `connection-string`, 1 `connection-string-host`, 2 `email`, 1 `generic-api-key`, 1 `github-pat`, 3 `hardcoded-secret`, 2 `internal-hostname`, 1 `phone`, 1 `private-ip`.
-- `DATABASE_URL` (line 2) gives four findings: `connection-string` (SECRET), `connection-string-host` (INFRASTRUCTURE), `hardcoded-secret`, and an `email` finding on `xK9mP2nL5qR8vW@db-prod.internal`, the password and host of the URL read as an address. See [Open questions](#open-questions).
+**Expected findings (12):** 1 `connection-string`, 1 `connection-string-host`, 1 `email`, 1 `generic-api-key`, 1 `github-pat`, 3 `hardcoded-secret`, 2 `internal-hostname`, 1 `phone`, 1 `private-ip`.
+- `DATABASE_URL` (line 2) gives three findings: `connection-string` (SECRET), `connection-string-host` (INFRASTRUCTURE) and `hardcoded-secret`. The password and host of the URL are not read as an e-mail address.
 - `DB_HOST` private IP (line 3), `DB_PASSWORD` (line 5, `generic-api-key` and `hardcoded-secret`), GitHub PAT (line 11, `github-pat` and `hardcoded-secret`), admin email and phone (lines 31, 32), two internal hostnames (lines 35, 36).
 - Not reported: the Stripe, SendGrid and OpenAI keys (lines 10, 12, 13), the AWS key pair (lines 16, 17), and `AWS_ACCOUNT_ID=123456789012` (line 19; the same account ID is reported in other files, see [Open questions](#open-questions)).
 - Not reported, as intended: `APP_NAME=CustomerPortal`, `LOG_LEVEL`, `DEBUG`, `PORT`, `NODE_ENV`, `TZ`, `MAX_RETRIES`, and the non-secret database fields.
@@ -312,9 +312,9 @@ Nested JSON application config.
 ### structured/k8s_secrets.yaml
 Kubernetes Secret followed by a Docker Compose document.
 
-**Expected findings (9):** 1 `connection-string`, 1 `connection-string-host`, 2 `email`, 1 `generic-api-key`, 2 `hardcoded-secret` (1 review), 1 `key-inferred-name` (1 suppressed), 1 `private-ip`.
-- `database-url` (line 9): `connection-string` (SECRET), `connection-string-host` (INFRASTRUCTURE), and the same `email` finding on password-and-host as in `config/.env`.
-- `smtp-password` (line 11) as `hardcoded-secret` at 0.77 (review). `metadata.name: app-secrets` is `key-inferred-name` at 0.35: suppressed.
+**Expected findings (8):** 1 `connection-string`, 1 `connection-string-host`, 1 `email`, 1 `generic-api-key`, 2 `hardcoded-secret` (1 review), 1 `key-inferred-name` (1 suppressed), 1 `private-ip`.
+- `database-url` (line 9): `connection-string` (SECRET) and `connection-string-host` (INFRASTRUCTURE).
+- `smtp-password` (line 11) as `hardcoded-secret` at 0.73 (review). `metadata.name: app-secrets` is `key-inferred-name` at 0.35: suppressed.
 - Docker Compose `environment` block: private IP, database password, admin address.
 - Not reported: `api-key` (the Stripe placeholder, line 10) and the AWS key pair (lines 22, 23).
 
@@ -433,7 +433,6 @@ Behaviour that a corpus file was written to show, or that a reader would expect,
 | `config/.netrc` line 7 | A plain-text `password` field in a credentials file. | Not reported. The password of the first machine is only found because it has the shape of a GitHub PAT. |
 | `code/django_settings.py` line 55 | The `DATABASES` password. | The literal fallback in `os.environ.get('DB_PASSWORD', 'fallback_pass_xyz')` is not reported. |
 | `structured/team_directory.yaml` lines 99, 103 | An ambiguous bare `name:` key starts at 0.35 and reaches 0.45 (LOW) with two PII siblings. | `person-name` at 0.85, confirmed: `presidio_pii` reports the value itself, and that finding replaces the key-inferred one. |
-| `config/.env` line 2; `structured/k8s_secrets.yaml` line 9 | A connection string is a secret and a host. | In addition, `password@host` is reported as an `email` at 0.95. |
 | `csv/orders_export.csv` line 4 | Postcode and city are part of an address. | `JA Utrecht` (from `3512 JA Utrecht`) is reported as a `person-name` at 0.95. |
 | `config/application.properties` line 2; `ci/github_actions_deploy.yml` line 2 | An author named in a comment. | `Jan de Vries` is not reported on these two lines, and is reported as `person-name` on comparable lines of other files. |
 
