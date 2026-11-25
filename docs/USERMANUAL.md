@@ -44,13 +44,23 @@ Scanning runs entirely locally. No data is sent to external services.
 
 ### Python package
 
-From the repository root:
+Zeppelin is not on PyPI yet. Install it from a [release tag](https://github.com/schubergphilis/zeppelin/tags):
 
 ```bash
-pip install .
+pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
 ```
 
+Or, from the root of a Zeppelin clone, `pip install .`.
+
 Requires Python 3.13 or later.
+
+### spaCy model for person-name detection
+
+The default-enabled `presidio_pii` plugin needs the spaCy model `en_core_web_lg`. Install it into the same Python environment before the first scan:
+
+```bash
+python -m spacy download en_core_web_lg
+```
 
 ### Gitleaks for secret detection
 

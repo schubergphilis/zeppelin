@@ -25,7 +25,6 @@ Structured PII detection and infrastructure scanning run as soon as Zeppelin is 
 **Fast start — skip the external dependencies (reduced coverage):**
 
 ```bash
-pip install .
 zeppelin scan . --disable-plugin presidio_pii --disable-plugin gitleaks
 ```
 
@@ -40,7 +39,6 @@ This warning appears for every output format and cannot be suppressed — reduce
 **Full coverage — install the spaCy model and gitleaks, then scan normally:**
 
 ```bash
-pip install .
 python -m spacy download en_core_web_lg
 brew install gitleaks   # macOS — see below for Linux
 zeppelin scan .
