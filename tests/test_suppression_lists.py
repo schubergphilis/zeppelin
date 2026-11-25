@@ -130,10 +130,11 @@ class TestPipeline:
         result = _scan(monkeypatch, tmp_path, _Stub("gitleaks", [_marked(), _marked()]))
         assert len(result.suppressed) == 1
 
-    def test_a_value_other_than_true_marks_nothing(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("value", ["yes", "true", 1, False, None])
+    def test_a_value_other_than_true_marks_nothing(self, monkeypatch, tmp_path, value):
         """Scenario: a value other than true marks nothing"""
         finding = _finding(
-            "gitleaks", "generic-api-key", "CHANGEME", 0.95, suppress_placeholder_values="yes"
+            "gitleaks", "generic-api-key", "CHANGEME", 0.95, suppress_placeholder_values=value
         )
         result = _scan(monkeypatch, tmp_path, _Stub("gitleaks", [finding]))
 
@@ -176,6 +177,16 @@ class TestPipeline:
         assert finding.confidence == 0.5
         assert finding.original_confidence is None
         assert finding.metadata == {"suppress_placeholder_values": True}
+
+    def test_a_marked_secret_still_masks_its_line(self, monkeypatch, tmp_path):
+        """Findings on the line of a marked credential keep the masking of that line."""
+        host = _finding("infrastructure", "internal-hostname", "db-01.corp.exampleco", 0.9)
+        host.category = Category.INFRASTRUCTURE
+        result = _scan(
+            monkeypatch, tmp_path, _Stub("gitleaks", [_marked()]), _Stub("infrastructure", [host])
+        )
+
+        assert [f.on_secret_line for f in result.findings] == [True]
 
     def test_not_retained_before_deduplication(self, monkeypatch, tmp_path):
         """Scenario: a finding suppressed by a suppression list is not retained"""

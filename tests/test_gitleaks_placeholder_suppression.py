@@ -378,6 +378,19 @@ class TestSuppressPlaceholderValuesIntegration:
         assert result.counts["suppressed"] == 1
         assert result.tlp_level is TLPLevel.GREEN
 
+    # SPEC plugins-gitleaks/placeholder-suppression: the mark survives the history scan
+    def test_placeholder_from_the_history_scan_keeps_the_mark(self, tmp_path):
+        from zeppelin.plugins.gitleaks import _as_history_finding
+
+        plugin = GitleaksPlugin()
+        report = tmp_path / "report.json"
+        report.write_text(json.dumps([{**_tf_item('"REDACTED"'), "Commit": "c6c88a5d0f1e"}]))
+        (finding,) = plugin._parse_report(report, tmp_path, returncode=1)
+        in_history = _as_history_finding(finding, "old/main.tf")
+
+        assert in_history.commit == "c6c88a5d0f1e"
+        assert _marked([in_history]) == [True]
+
     # SPEC plugins-gitleaks/placeholder-suppression: a placeholder finding under a lossy file name
     def test_placeholder_under_a_lossy_file_name_keeps_the_mark(self, tmp_path):
         name = os.fsdecode(b"caf\xe9.tf")
