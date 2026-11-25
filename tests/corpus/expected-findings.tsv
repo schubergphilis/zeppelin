@@ -12,14 +12,14 @@ detectors: gitleaks 8.30.0, en_core_web_lg 3.8.0
 libraries: email-validator 2.3.0, phonenumbers 9.0.43, presidio-analyzer 2.2.366, pyyaml 6.0.3, spacy 3.8.18
 plugins: credential_files, gitleaks, infrastructure, presidio_pii, regex_pii, secrets_regex, structured_pii
 tlp: red
-files scanned: 37
+files scanned: 38
 files without findings: certs/server.crt, config/.env.example, config/.htpasswd, config/config
-findings: 704 active, 1 allowed, 16 suppressed
-secret: 71 active, 0 allowed, 0 suppressed
-pii: 544 active, 1 allowed, 16 suppressed
-infrastructure: 89 active, 0 allowed, 0 suppressed
+findings: 712 active, 1 allowed, 16 suppressed
+secret: 75 active, 0 allowed, 0 suppressed
+pii: 546 active, 1 allowed, 16 suppressed
+infrastructure: 91 active, 0 allowed, 0 suppressed
 custom: 0 active, 0 allowed, 0 suppressed
-trust of active findings: 662 confirmed, 41 review, 1 low
+trust of active findings: 670 confirmed, 41 review, 1 low
 
 # file	line	rule	category	plugin	confidence	trust	allowed	match-length
 certs/server-bundle.pem	1	private-key	secret	gitleaks	0.9500	confirmed	no	1707
@@ -429,6 +429,14 @@ logs/app.log	6	person-name	pii	presidio_pii	0.8400	confirmed	no	24
 logs/app.log	7	internal-hostname	infrastructure	infrastructure	0.9500	confirmed	no	21
 logs/app.log	8	private-ip	infrastructure	infrastructure	0.9500	confirmed	no	8
 logs/app.log	9	private-ip	infrastructure	infrastructure	0.9500	confirmed	no	8
+logs/deploy_transcript.txt	2	private-ip	infrastructure	infrastructure	0.9500	confirmed	no	8
+logs/deploy_transcript.txt	3	hardcoded-secret	secret	secrets_regex	0.9500	confirmed	no	18
+logs/deploy_transcript.txt	3	odbc-connection-string	secret	secrets_regex	0.9500	confirmed	no	71
+logs/deploy_transcript.txt	3	private-ip	infrastructure	infrastructure	0.9500	confirmed	no	8
+logs/deploy_transcript.txt	4	github-pat	secret	secrets_regex	0.9500	confirmed	no	40
+logs/deploy_transcript.txt	4	hardcoded-secret	secret	secrets_regex	0.9500	confirmed	no	53
+logs/deploy_transcript.txt	5	email	pii	regex_pii	0.9500	confirmed	no	37
+logs/deploy_transcript.txt	5	person-name	pii	presidio_pii	0.9500	confirmed	no	19
 structured/app_config.json	3	key-inferred-name	pii	structured_pii	0.3500	suppressed	no	14
 structured/app_config.json	8	internal-hostname	infrastructure	infrastructure	0.9500	confirmed	no	21
 structured/app_config.json	10	key-inferred-name	pii	structured_pii	0.3500	suppressed	no	13
