@@ -20,6 +20,16 @@ def literal(*lines: object, style: str = "") -> Text:
     return Text("\n".join(terminal_safe(str(line)) for line in lines), style=style)
 
 
+def edited(original: str, submitted: str) -> str:
+    """The value an edit field stands for when it was prefilled with *original*.
+
+    The field shows the terminal-safe spelling of *original*. Submitted as it
+    was shown, it stands for *original* itself, so confirming without typing
+    never rewrites a stored value. Changed text is taken as typed.
+    """
+    return original if submitted == terminal_safe(original) else submitted
+
+
 class ZeppelinScreen(Screen):
     """Common chrome for every non-modal Zeppelin screen.
 

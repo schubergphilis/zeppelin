@@ -18,7 +18,7 @@ from zeppelin.fileutil import open_regular
 from zeppelin.models import AllowSource, Category, Finding
 from zeppelin.pathutil import escape_undecodable, terminal_safe
 from zeppelin.redaction import public_description, public_metadata
-from zeppelin.tui.base import literal
+from zeppelin.tui.base import edited, literal
 
 # -- Helpers -------------------------------------------------------------------
 
@@ -962,7 +962,7 @@ class EditReasonDialog(ModalScreen[str | None]):
 
     def _confirm(self) -> None:
         reason_input = self.query_one("#edit-reason-input", Input)
-        reason = reason_input.value.strip()
+        reason = edited(self.current_reason, reason_input.value).strip()
         if not reason:
             self.query_one("#edit-reason-error", Label).update("[red]Reason is required[/red]")
             reason_input.focus()

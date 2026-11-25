@@ -688,7 +688,11 @@ The results table and its status bar, the finding inspector (title, source conte
 
 #### Rule: what stays exact
 
-A revealed match SHALL be shown exactly as matched apart from the escapes of the terminal-safe spelling, brackets and backslashes included. Source context lines are shown with tabs expanded. What the TUI writes to an allow file or to `.zeppelin.toml` is unaffected, except that a value loaded into an edit field (an entry's reason, a settings list item, a string option) is loaded in the terminal-safe spelling and is saved as edited.
+A revealed match SHALL be shown exactly as matched apart from the escapes of the terminal-safe spelling, brackets and backslashes included. Source context lines are shown with tabs expanded. What the TUI writes to an allow file or to `.zeppelin.toml` is unaffected.
+
+#### Rule: edit fields
+
+A value loaded into an edit field (an allow entry's reason, a settings list item, a string option) is shown in the terminal-safe spelling. Submitted as it was shown, it SHALL stand for the stored value itself, so confirming without typing never changes what is stored, control characters included. Once the user changes the text, the field is saved as typed: an escape left in it is saved as its literal text (`\x1b` as a backslash, `x`, `1`, `b`), not as the control character.
 
 #### Scenario: inspector for a finding with hostile fields
 
@@ -714,3 +718,15 @@ A revealed match SHALL be shown exactly as matched apart from the escapes of the
 - **GIVEN** a `.zeppelin-allow` entry whose rule id, match, reason and path contain ESC and `[/]`
 - **WHEN** the user opens the allow-list management screen, moves to the entry and opens the delete confirmation
 - **THEN** the table, the detail bar and the dialog show the escapes and the brackets as text
+
+#### Scenario: confirming an edit without typing
+
+- **GIVEN** an allow entry whose reason contains a tab and ESC, or a settings list item `vendor`, ESC, `[2J/**`
+- **WHEN** the user opens it for editing and confirms without typing
+- **THEN** the allow file, or the list handed back by the editor, holds exactly the value it held before
+
+#### Scenario: changing a value that was shown escaped
+
+- **GIVEN** an allow entry whose reason is `old`, ESC, `esc`
+- **WHEN** the user opens it for editing, appends `!` and confirms
+- **THEN** the stored reason is the literal text `old\x1besc!`

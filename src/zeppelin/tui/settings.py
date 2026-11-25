@@ -41,7 +41,7 @@ from zeppelin.config import (
 )
 from zeppelin.pathutil import terminal_safe
 from zeppelin.plugins.base import ConfigOption, discover_plugins, registry
-from zeppelin.tui.base import ZeppelinScreen, literal
+from zeppelin.tui.base import ZeppelinScreen, edited, literal
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -210,7 +210,10 @@ class ListEditorModal(ModalScreen[list[str] | None]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         inp = self.query_one("#list-editor-input", Input)
-        value = inp.value.strip()
+        value = inp.value
+        if self._editing_index is not None:
+            value = edited(self._items[self._editing_index], value)
+        value = value.strip()
         if value:
             if self._editing_index is not None:
                 self._items[self._editing_index] = value
@@ -675,6 +678,7 @@ class SettingsScreen(ZeppelinScreen):
         self._inline_edit_min: float | int | None = None
         self._inline_edit_max: float | int | None = None
         self._inline_edit_default: Any = None
+        self._inline_edit_original: str = ""
 
     # -----------------------------------------------------------------------
     # Compose
@@ -1474,6 +1478,7 @@ class SettingsScreen(ZeppelinScreen):
 
         self._inline_edit_callback = callback
         self._inline_edit_type = "str"
+        self._inline_edit_original = current
         self._inline_edit_min = None
         self._inline_edit_max = None
         self._inline_edit_default = default
@@ -1532,8 +1537,11 @@ class SettingsScreen(ZeppelinScreen):
         if event.input.id != "inline-edit-input":
             return
 
-        value_str = event.input.value.strip()
         edit_type = getattr(self, "_inline_edit_type", None)
+        value_str = event.input.value
+        if edit_type == "str":
+            value_str = edited(getattr(self, "_inline_edit_original", ""), value_str)
+        value_str = value_str.strip()
         callback = getattr(self, "_inline_edit_callback", None)
 
         if value_str == "" and edit_type in ("float", "int", "str"):
