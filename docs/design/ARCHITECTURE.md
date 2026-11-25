@@ -269,6 +269,7 @@ class ScanResult:
 
     # Diagnostic — does NOT affect classification or exit code
     files_not_read: list[FileNotRead]     # Files a plugin asked the shared reader for and did not get, ordered by path
+    narrowing: ScanNarrowing              # What the repository's own configuration kept out of the result (see "Scan narrowing")
 
     # Diagnostic, opt-in — empty unless the caller asks for it
     pre_dedup_findings: list[Finding]     # Findings before cross-plugin dedup; populated only when Scanner(retain_pre_dedup=True)
@@ -676,6 +677,20 @@ A destination that cannot be written is fatal (exit 255, outside the TLP range),
     "files_not_read": {
       "total": 3,
       "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0}
+    },
+    "narrowed_by_repo_config": {
+      "narrowed": true,
+      "files_excluded": 12,
+      "plugins_disabled": ["gitleaks"],
+      "detectors_disabled": {"regex_pii": ["personnummer", "foedselsnummer"]},
+      "findings_suppressed": 1,
+      "options": [
+        {"option": "exclude_paths", "change": "added"},
+        {"option": "plugins.enabled", "change": "removed"},
+        {"option": "thresholds.medium", "change": "raised"},
+        {"option": "plugins.regex_pii.enabled_detectors", "change": "removed"},
+        {"option": "plugins.structured_pii.false_positive_hints", "change": "added"}
+      ]
     }
   }
 }
@@ -705,6 +720,7 @@ A destination that cannot be written is fatal (exit 255, outside the TLP range),
 | `summary.allowed_by_repo` | Subset of `allowed` matched by any non-org source — repo `.zeppelin-allow` entries (`AllowSource.FILE`) or inline comments (`AllowSource.INLINE`). Includes repo `.zeppelin-allow` entries **and** inline comments — effectively, every allow source that isn't `ORG_FILE`. |
 | `by_category` | Active finding counts by category (`SECRET`, `PII`, `INFRASTRUCTURE`, `CUSTOM`) |
 | `scan_coverage.files_not_read` | Always present. `total` and `by_reason` (`binary`, `too_large`, `unreadable`, all three always present): the files at least one plugin that ran did not read (see "Reading files" below). Counts only, never a file name. This field is additive: `schema_version` stays `1`. `scan_coverage` is an object so that other statements about what a scan covered can be added next to `files_not_read`. |
+| `scan_coverage.narrowed_by_repo_config` | Always present. What the repository's own `.zeppelin.toml` narrowed in this scan, compared with what it inherits (see "Scan narrowing" below): `narrowed` (`true` exactly when `options` is not empty), `files_excluded`, `plugins_disabled`, `detectors_disabled` (plugin name → detector names), `findings_suppressed`, and `options`, a list of `{"option": <path in the file>, "change": <code>}` with the codes `raised`, `lowered`, `added`, `removed`, `enabled`, `disabled`, `changed`. Zeppelin's own names and counts only: never an exclude pattern, a hint, a number or another value from the repository's file. This member is additive: `schema_version` stays `1`. |
 
 The `allowed_by_org` / `allowed_by_repo` split makes org-level suppression visible — central dashboards show when org-wide allow entries are doing most of the suppression work, which may indicate org-config drift or overly broad suppressions.
 
@@ -725,6 +741,18 @@ Decoding uses `errors="replace"`, and every U+0000 in the result becomes a space
 `read_text` also returns `None` for a file larger than `max_size` and for a file it cannot open. Inside `fileutil.record_unread()` it notes which of the three it was (`binary`, `too_large`, `unreadable`). `Scanner._run_plugins` wraps each `plugin.scan()` in that context manager and merges the notes into `ScanResult.files_not_read`: one `FileNotRead(path, reason, plugins)` per file that at least one plugin asked for and did not get, with the first of binary, too large, unreadable when plugins differ. A plugin that raised contributes no notes, as it contributes no findings. On a cache hit the plugin is not called, so the cache entry carries the reason (`not_read`; never `unreadable`, which is not a property of the hashed content). Plugin authors: read scanned files through `fileutil.read_text`, or the files your plugin skips are not reported. A wrapper that lets an external tool read the files (gitleaks) is outside this record.
 
 The CLI prints `format_files_not_read()` above the TLP line (the list with `--verbose`) and adds `scan_coverage.files_not_read` to the JSON and result-json outputs and `scanCoverage.filesNotRead` to the SARIF run properties; the TUI results screen shows the same sentence. None of it affects the TLP level or the exit code.
+
+### Scan narrowing
+
+A repository's own `.zeppelin.toml` may reduce what a scan reports. That is allowed (the file is committed and reviewed), but a result has to show it, so every scan records what the repository layer narrowed.
+
+**The configuration's record.** `load_config` keeps a copy of the inherited configuration (built-in defaults plus the org layer) before it applies the repository file, and afterwards stores `ZeppelinConfig.repo_narrowing`, a `RepoNarrowing` made by `repo_scan_narrowing(config, inherited)`. That function takes the repository's own values from `_config_to_toml_dict`, the comparison the settings save uses, and judges each against the inherited value with a direction table in `config.py`: `_PLUGIN_OPTION_NARROWS` per `(plugin, option)`, `_CONTEXT_ADJUSTMENT_NARROWS` and `_TOP_LEVEL_NARROWS`. A threshold narrows when raised, a size limit when lowered, a hint list when an entry is added, `enabled_detectors` when a detector is left out, and so on; an option without an entry is recorded as `changed` on any difference, and a test fails until a new built-in option has an entry. The record holds the repository's own exclude patterns, the plugins and detectors it switched off, and the other narrowing options by their TOML path. It is empty for a configuration built in code, is not touched by command-line overrides, and `save_repo_config` returns the record of the saved layer so the settings screen can keep the session's configuration current.
+
+**The scan's record.** `Scanner.scan` turns it into `ScanResult.narrowing`, a `ScanNarrowing`: `files_excluded`, `plugins_disabled`, `detectors_disabled`, `findings_suppressed` and `options`. It leaves out what changed nothing in this scan: a plugin that ran after all (`--enable-plugin`), the options and detectors of a plugin that did not run, the `cache` option when no cache was read. `findings_suppressed` counts the findings suppressed by a suppression list that is among the options.
+
+**Counting excluded files.** The scanner splits the exclude patterns into the repository's own and the rest (default excludes, org patterns, `--exclude`). A file counts when the full set excludes it and the rest does not: it would have been scanned without the repository's patterns. Without own patterns discovery is unchanged. With them, a directory that only an own pattern wholly excludes is still pruned from the main walk, but its subtree is enumerated by `os.scandir` (no `stat`, no open) to count its regular files, and a directory inside it that the rest wholly excludes is not entered. `_OtherExcludes.may_match` keeps the per-file question cheap: a pattern can only match a path whose last segment matches the pattern's last segment that is not `**`, so one regular expression over the file name rules out almost every file before the full match. A `changed_files` scan matches each dropped path in full. `exclude_paths` is one of the options when a file counts, or when the scan covers git history, where the patterns filter findings that cannot be counted as files.
+
+The CLI prints `format_narrowing()` above the files-not-read line (`narrowing_details()` with `--verbose`) and adds `narrowing_summary()` as `scan_coverage.narrowed_by_repo_config` to the JSON and result-json outputs and as `scanCoverage.narrowedByRepoConfig` to the SARIF run properties; the TUI results screen shows the same sentence. None of it affects the TLP level or the exit code, and none of it is a warning.
 
 ### Context Adjustment
 

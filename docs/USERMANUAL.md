@@ -215,7 +215,7 @@ A link's target path is not scanned in its place either: the file it points to i
 | `--cache-readonly` | Read from the cache but do not update it |
 | `--refresh-cache` | Force a full rescan and rewrite the cache — use this to repair poisoned or stale entries |
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
-| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value by asterisks only (its length), never by any of its characters. Also lists the [files that were not read](#files-that-were-not-read) |
+| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value by asterisks only (its length), never by any of its characters. Also lists the [files that were not read](#files-that-were-not-read) and the [settings that narrowed the scan](#what-the-repositorys-configuration-narrowed) |
 
 > **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
 
@@ -408,6 +408,40 @@ The line is information, not a warning: it is not printed when every file was re
 A GREEN result with files that were not read says nothing about those files. Zeppelin does not look inside binary files.
 
 gitleaks reads files itself and is not part of this count. It finds its secrets in a text file with stray NUL bytes; it finds nothing in UTF-16 or UTF-32 text, so there only the built-in `secrets_regex` rules apply.
+
+### What the repository's configuration narrowed
+
+A repository's own `.zeppelin.toml` may reduce what a scan reports: it can exclude paths, switch plugins and detectors off, raise thresholds, lower size limits and extend suppression lists. The file is committed and reviewed, so that is allowed. What a result must show is that it happened. When the repository's configuration narrowed a scan, the report says so on one line above the TLP line:
+
+```
+Scan narrowed by 5 settings of .zeppelin.toml: 12 files excluded, 1 plugin off, 2 detectors off, 1 finding suppressed (--verbose lists them)
+TLP: AMBER │ 2 active, 0 accepted, 1 suppressed
+```
+
+With `--verbose` the settings follow that line, by their path in the file:
+
+```
+Scan narrowed by 5 settings of .zeppelin.toml: 12 files excluded, 1 plugin off, 2 detectors off, 1 finding suppressed
+  exclude_paths: 12 files excluded
+  plugins.enabled: gitleaks off
+  thresholds.medium: raised
+  plugins.regex_pii.enabled_detectors: personnummer, foedselsnummer off
+  plugins.structured_pii.false_positive_hints: entries added
+TLP: AMBER │ 2 active, 0 accepted, 1 suppressed
+```
+
+What counts is measured against what the repository inherits: the built-in defaults, and the org configuration when `--org-config` is given. So a value the org layer sets is not the repository's doing, a repository value equal to the inherited one is not reported, and neither is one that widens the scan (a lowered threshold, a raised size limit).
+
+| Part | What it counts |
+|---|---|
+| files excluded | Regular files that only the repository's own `exclude_paths` patterns keep out of this scan. A file that a default exclude, an org pattern or `--exclude` leaves out anyway is not counted. The files are counted, not read |
+| plugins off | Plugins that the repository's `[plugins] enabled` leaves out and that did not run |
+| detectors off | Detectors that an `enabled_detectors` list of the repository leaves out |
+| findings suppressed | Findings suppressed by a suppression list the repository extended (gitleaks `suppress_placeholder_values`, `structured_pii` `false_positive_hints`); see [Finding counts](#finding-counts). The count covers every finding that list suppressed |
+
+Every other setting on the narrowing side is one of the settings in the number at the front and is listed with `--verbose`: a threshold `raised`, a size limit or a confidence value `lowered`, a hint or term list with `entries added`, a list with `entries removed`, a switch `switched off` or `switched on`, and `changed` for a setting that works both ways. `exclude_paths` is also listed, with `patterns added`, when its patterns match no file but the scan covers git history, where they filter findings too. The top-level `false_positive_hints` shorthand shows up under the two plugin options it fills.
+
+The line is information, not a warning: it is not printed when nothing was narrowed, it does not go to stderr, and it changes neither the TLP level nor the exit code. A plugin that did not run keeps its own warning on stderr. The report covers the repository's file only: what the org configuration or a command-line option (`--exclude`, `--disable-plugin`) narrowed is the choice of whoever runs the scan and is not in it. The JSON, SARIF and result-json outputs carry the same record (see [§6](#6-output-formats)), and the TUI shows the line above the findings. It holds counts and names only, never a pattern, a hint or another value from the file.
 
 ---
 
@@ -646,12 +680,28 @@ Secrets of the same length therefore have the same redacted value; tell them apa
       "files": [
         { "path": "assets/logo.png", "reason": "binary", "plugins": ["regex_pii", "secrets_regex"] }
       ]
+    },
+    "narrowed_by_repo_config": {
+      "narrowed": true,
+      "files_excluded": 12,
+      "plugins_disabled": ["gitleaks"],
+      "detectors_disabled": { "regex_pii": ["personnummer", "foedselsnummer"] },
+      "findings_suppressed": 1,
+      "options": [
+        { "option": "exclude_paths", "change": "added" },
+        { "option": "plugins.enabled", "change": "removed" },
+        { "option": "thresholds.medium", "change": "raised" },
+        { "option": "plugins.regex_pii.enabled_detectors", "change": "removed" },
+        { "option": "plugins.structured_pii.false_positive_hints", "change": "added" }
+      ]
     }
   }
 }
 ```
 
 `scan_coverage.files_not_read` lists the [files that were not read](#files-that-were-not-read): `total`, the number per reason in `by_reason` (all three keys are always present), and in `files` one object per file, ordered by path, with the reason and the plugins that did not read it. The object is always present; when every file was read, the counts are zero and `files` is empty.
+
+`scan_coverage.narrowed_by_repo_config` says [what the repository's configuration narrowed](#what-the-repositorys-configuration-narrowed). `narrowed` is `true` exactly when `options` is not empty. `options` lists the settings by their path in `.zeppelin.toml`, each with a `change`: `raised`, `lowered`, `added`, `removed`, `enabled`, `disabled` or `changed`. The object is always present; when nothing was narrowed, the counts are zero and the collections are empty. It never holds a value from the file.
 
 `match_length` is an integer equal to the character count of the raw match, alongside the redacted `match_redacted` value — the same length shown as `(len=N)` in plain and rich output. It is reported even when the match is short enough that `match_redacted` is fully asterisks with no visible prefix.
 
@@ -867,7 +917,7 @@ Severity mapping:
 
 Allow-listed findings appear in SARIF with `level: "none"` and a `suppressions` array containing the justification — so reviewers can see what was acknowledged and why.
 
-The TLP level is stored in `runs[0].properties.tlpLevel`. The [files that were not read](#files-that-were-not-read) are in `runs[0].properties.scanCoverage.filesNotRead`, with `total`, `byReason` and `files` (`uri`, `reason`, `plugins`).
+The TLP level is stored in `runs[0].properties.tlpLevel`. The [files that were not read](#files-that-were-not-read) are in `runs[0].properties.scanCoverage.filesNotRead`, with `total`, `byReason` and `files` (`uri`, `reason`, `plugins`). [What the repository's configuration narrowed](#what-the-repositorys-configuration-narrowed) is in `runs[0].properties.scanCoverage.narrowedByRepoConfig`, with `narrowed`, `filesExcluded`, `pluginsDisabled`, `detectorsDisabled`, `findingsSuppressed` and `options`.
 
 SARIF carries no match and no metadata. The finding description in `message.text` and `shortDescription.text` is scrubbed the same way as in JSON output.
 
@@ -2313,7 +2363,18 @@ On push to main, the reusable workflow produces a `zeppelin-result` artifact con
   },
   "by_category": {"SECRET": 0, "PII": 3, "INFRASTRUCTURE": 14, "CUSTOM": 0},
   "scan_coverage": {
-    "files_not_read": {"total": 3, "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0}}
+    "files_not_read": {"total": 3, "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0}},
+    "narrowed_by_repo_config": {
+      "narrowed": true,
+      "files_excluded": 12,
+      "plugins_disabled": ["gitleaks"],
+      "detectors_disabled": {},
+      "findings_suppressed": 0,
+      "options": [
+        {"option": "exclude_paths", "change": "added"},
+        {"option": "plugins.enabled", "change": "removed"}
+      ]
+    }
   }
 }
 ```
@@ -2337,6 +2398,8 @@ The dashboard only ever receives `scan_mode: "full"` results — PR diff scans d
 `plugin_errors` is also always present (empty array when no plugin raised). Each entry is `{"name": <str>}` — name only, never the exception message, since that text is free-form and can embed a file path or other repository detail. A plugin here still appears in `plugins_enabled`/`plugin_versions` (it was invoked, per `plugins_ran`) but contributed no findings for this run. This field is additive: `schema_version` remains 1.
 
 `scan_coverage.files_not_read` is always present too: the number of [files that were not read](#files-that-were-not-read), in total and per reason. It holds no file names; `--format json` has the list. This field is additive: `schema_version` stays `1`.
+
+`scan_coverage.narrowed_by_repo_config` is always present as well, the same object as in `--format json`: [what the repository's own configuration narrowed](#what-the-repositorys-configuration-narrowed). A dashboard can tell a GREEN repository that scanned everything from one that excluded most of its tree by `narrowed` and `files_excluded`, and show what was switched off from the names. It holds plugin names, detector names and setting paths, never a pattern, a hint or another value from the repository's file. This member is additive too: `schema_version` stays `1`.
 
 ##### Two ways to produce the summary
 
