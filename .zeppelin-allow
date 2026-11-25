@@ -1402,6 +1402,66 @@ path = 'tests/'
 reason = 'Example name or product/tool name misdetected as a person name'
 
 [[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Hj4wT@db-01.corp.exampleco.internal:5432/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8rT@corp.midsynth.internal>Kx7Lm2@mq-01.corp.exampleco.internal:5672/vhost'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8rT@'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8rT@{piece}'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'generic-api-key'
+match = 'Xk9q7Zq8SyntheticPw3x'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret": ("matrix-secret",'
+path = 'tests/'
+reason = 'Test code: a dict literal keyed by finding kind, no literal value'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'Vfragment.midsynth.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'Vneighbour.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Xaddress@midsynth.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Xunplaced@exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
 rule_id = 'iban'
 match = 'NL91 ABNA 0417 1643 00'
 reason = 'Synthetic IBAN in spec example or test fixture'
