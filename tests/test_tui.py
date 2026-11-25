@@ -10431,24 +10431,34 @@ class TestSaveDetectorsAndWritePath:
         reloaded = load_config(repo, org_config_dir=org)
         assert reloaded.plugin_config("secrets_regex")["enabled_detectors"] == choices
 
-    def test_symlinked_settings_file_is_updated_through_the_link(self, tmp_path):
+    def test_settings_file_that_became_a_symlink_is_not_written_through(self, tmp_path):
+        """A session cannot start on a symlinked file, so the link appears while it is open."""
+        original = 'exclude_paths = ["build/**"]\n'
         shared = tmp_path / "shared"
         shared.mkdir()
-        (shared / "zeppelin.toml").write_text('exclude_paths = ["build/**"]\n', encoding="utf-8")
+        (shared / "zeppelin.toml").write_text(original, encoding="utf-8")
         repo = tmp_path / "repo"
         repo.mkdir()
-        (repo / ".zeppelin.toml").symlink_to("../shared/zeppelin.toml")
+        (repo / ".zeppelin.toml").write_text(original, encoding="utf-8")
 
         def _edit(screen):
             screen.config.cache = "off"
             screen._mark_dirty()
 
-        _save_via_screen(repo, None, edit=_edit)
+        def _replace_by_link():
+            (repo / ".zeppelin.toml").unlink()
+            (repo / ".zeppelin.toml").symlink_to("../shared/zeppelin.toml")
+
+        notifications, screen = _save_via_screen(
+            repo, None, edit=_edit, before_save=_replace_by_link
+        )
         assert (repo / ".zeppelin.toml").is_symlink()
-        assert _read_repo_toml(repo) == {
-            "exclude_paths": ["build/**"],
-            "cache": "off",
-        }
+        assert (shared / "zeppelin.toml").read_text(encoding="utf-8") == original
+        assert screen._dirty
+        errors = [msg for msg, sev in notifications if sev == "error"]
+        assert len(errors) == 1, notifications
+        assert "it is a symbolic link" in errors[0]
+        assert "replace the link with a regular file" in errors[0]
         assert sorted(p.name for p in shared.iterdir()) == ["zeppelin.toml"]
         assert sorted(p.name for p in repo.iterdir()) == [".zeppelin.toml"]
 

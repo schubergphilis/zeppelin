@@ -170,7 +170,7 @@ class TestSaveFailsWithoutTouchingTheFile:
             save_repo_config(repo, config, _schemas())
         self._assert_untouched(repo)
 
-    @pytest.mark.parametrize("step", ["os.fsync", "shutil.copymode", "os.replace"])
+    @pytest.mark.parametrize("step", ["os.fsync", "os.chmod", "os.replace"])
     def test_failure_after_the_temporary_file_was_written(self, tmp_path, step):
         repo, config = self._repo(tmp_path)
         module, name = step.split(".")

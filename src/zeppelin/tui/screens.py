@@ -25,6 +25,7 @@ from textual.widgets import (
 from zeppelin.allow_entries import AllowEntry
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.config import ZeppelinConfig
+from zeppelin.fileutil import SymlinkedFileError
 from zeppelin.models import Finding, ScanResult, TLPLevel, TrustLevel, format_skipped_plugins
 from zeppelin.pathutil import escape_undecodable, printable_path
 from zeppelin.plugins.base import discover_plugins
@@ -1284,6 +1285,7 @@ class ResultsScreen(ZeppelinScreen):
             AllowListDialog,
             _compute_scope_options,
             append_allow_entry,
+            symlinked_allow_file_message,
         )
 
         file_paths = [f.file_path for f in findings_to_allow]
@@ -1305,14 +1307,23 @@ class ResultsScreen(ZeppelinScreen):
                 return
             reason, target_dir, scope_path = result
             allow_file = target_dir / ".zeppelin-allow"
-            for finding in findings_to_allow:
-                append_allow_entry(
-                    allow_file,
-                    finding.rule_id,
-                    finding.match,
-                    reason,
-                    scope_path,
+            try:
+                for finding in findings_to_allow:
+                    append_allow_entry(
+                        allow_file,
+                        finding.rule_id,
+                        finding.match,
+                        reason,
+                        scope_path,
+                    )
+            except SymlinkedFileError as exc:
+                self.notify(
+                    symlinked_allow_file_message(allow_file, exc),
+                    severity="error",
+                    timeout=10,
+                    markup=False,
                 )
+                return
             # Re-resolve the allow-list against the in-memory finding set —
             # picks up exact matches, rule-scoped wildcards, org entries,
             # and inline comments without re-executing plugins or touching

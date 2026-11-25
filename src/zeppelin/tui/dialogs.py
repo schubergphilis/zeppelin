@@ -13,9 +13,9 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
-from zeppelin.fileutil import open_regular
+from zeppelin.fileutil import SymlinkedFileError, open_regular
 from zeppelin.models import AllowSource, Category, Finding
-from zeppelin.pathutil import escape_undecodable
+from zeppelin.pathutil import escape_undecodable, printable_path
 from zeppelin.redaction import public_description, public_metadata
 
 # -- Helpers -------------------------------------------------------------------
@@ -216,6 +216,11 @@ def append_allow_entry(
     append_allow_entries(allow_file, [NewAllowEntry(rule_id, match, reason, path)])
 
 
+def symlinked_allow_file_message(allow_file: Path, exc: SymlinkedFileError) -> str:
+    """What the TUI shows when an allow entry was not written because the file is a symlink."""
+    return f"Not allow-listed: {printable_path(allow_file)}: {exc}"
+
+
 # -- Finding Inspector ---------------------------------------------------------
 
 
@@ -372,13 +377,22 @@ class FindingInspectorScreen(Screen):
                 return
             reason, target_dir, scope_path = result
             allow_file = target_dir / ".zeppelin-allow"
-            append_allow_entry(
-                allow_file,
-                self.finding.rule_id,
-                self.finding.match,
-                reason,
-                scope_path,
-            )
+            try:
+                append_allow_entry(
+                    allow_file,
+                    self.finding.rule_id,
+                    self.finding.match,
+                    reason,
+                    scope_path,
+                )
+            except SymlinkedFileError as exc:
+                self.notify(
+                    symlinked_allow_file_message(allow_file, exc),
+                    severity="error",
+                    timeout=10,
+                    markup=False,
+                )
+                return
             # Re-resolve the allow-list across the parent ResultsScreen's
             # in-memory findings so the inspected finding (and any others
             # caught by a directory-scoped or org-level entry) update

@@ -45,6 +45,7 @@ from zeppelin.config import (
     resolve_scan_root,
     symlink_on_named_path,
 )
+from zeppelin.fileutil import SYMLINK_REFUSED, SymlinkedFileError
 from zeppelin.models import (
     Category,
     Finding,
@@ -209,6 +210,19 @@ def _exit_symlink_refused(e: SymlinkRefusedError) -> NoReturn:
     Reached when a path became a symlink after the CLI's own check.
     """
     click.echo(f"Error: {e}", err=True)
+    raise SystemExit(255)
+
+
+def _exit_allow_file_is_symlink(allow_file: Path) -> NoReturn:
+    """Exit 255 when ``baseline`` would have to write its entries through a symlink.
+
+    The link is repository content and its target may lie outside the
+    repository, where the entries would put unmasked match values.
+    """
+    click.echo(
+        f"Error: not writing {printable_path(allow_file)}: {SYMLINK_REFUSED}. No entry was added.",
+        err=True,
+    )
     raise SystemExit(255)
 
 
@@ -1252,6 +1266,10 @@ def baseline(
         raise click.UsageError("--reason must not be blank: every allow entry needs a reason.")
     if _refused_path(path):
         _exit_nothing_to_scan()
+    allow_file = path.resolve() / ".zeppelin-allow"
+    # Before the scan: its result could not be written anyway.
+    if allow_file.is_symlink():
+        _exit_allow_file_is_symlink(allow_file)
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(name)s: %(message)s",
@@ -1273,7 +1291,6 @@ def baseline(
     min_conf = min_confidence if min_confidence is not None else config.thresholds.low
     candidates = [f for f in result.findings if not f.allowed and f.confidence >= min_conf]
 
-    allow_file = path.resolve() / ".zeppelin-allow"
     existing = read_existing_keys(allow_file)
     # Entries hold the printable spelling (the allow file is UTF-8 TOML), so
     # compare with that: a match carrying a file name that is not valid UTF-8
@@ -1299,12 +1316,15 @@ def baseline(
             print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
         sys.exit(0)
 
-    append_allow_entries(
-        allow_file,
-        # The printable spelling: the writer refuses text that is not valid
-        # UTF-8, and it is the spelling allow-list matching compares with.
-        [NewAllowEntry(f.rule_id, escape_undecodable(f.match), reason) for f in new_entries],
-    )
+    try:
+        append_allow_entries(
+            allow_file,
+            # The printable spelling: the writer refuses text that is not valid
+            # UTF-8, and it is the spelling allow-list matching compares with.
+            [NewAllowEntry(f.rule_id, escape_undecodable(f.match), reason) for f in new_entries],
+        )
+    except SymlinkedFileError:
+        _exit_allow_file_is_symlink(allow_file)
 
     print(f"Added {len(new_entries)} entries to .zeppelin-allow")
     if already_covered:

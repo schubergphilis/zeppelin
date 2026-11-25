@@ -1,0 +1,902 @@
+"""``.zeppelin.toml`` and ``.zeppelin-allow`` in a scanned repository are never
+read or written through a symbolic link.
+
+Specs: shared-fileutil/own-file-no-follow, shared-config/toml-parsing,
+pipeline-allow-list/allow-file-recognition and file-writing,
+pipeline-allow-cleanup/cleanup-unparseable-and-invalid-entries.
+
+Every credential here is synthetic.
+"""
+
+import asyncio
+import os
+import stat
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from click.testing import CliRunner
+
+from zeppelin import fileutil
+from zeppelin.allow_entries import (
+    ApplyOutcome,
+    NewAllowEntry,
+    append_allow_entries,
+    apply_removals,
+    edit_entry_reason,
+    iter_allow_files,
+    load_allow_entries_with_errors,
+    read_existing_keys,
+    remove_entry,
+)
+from zeppelin.allowlist import apply_allow_list, load_org_allow_file, read_allow_file
+from zeppelin.cli import main
+from zeppelin.config import (
+    ZeppelinConfig,
+    ZeppelinConfigError,
+    load_config,
+    org_scan_scope_risk,
+    save_repo_config,
+)
+from zeppelin.models import Category, Finding, Severity, TLPLevel, TrustLevel
+from zeppelin.scanner import Scanner
+
+ALLOW = ".zeppelin-allow"
+TOML = ".zeppelin.toml"
+
+# Assembled at run time so this file itself holds no scannable key.
+_KEY = "AKIA" + "Z7Q3XNPLM4KTRW2B"
+_SECRET_LINE = f'aws_access_key_id = "{_KEY}"\n'
+_RULE = "aws-access-key-id"
+_ENTRY = f'[[allow]]\nrule_id = "{_RULE}"\nmatch = "{_KEY}"\nreason = "Test fixture"\n'
+_STALE = '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "Test fixture"\n'
+_ONE_PLUGIN = '[plugins]\nenabled = ["secrets_regex"]\n'
+_EXCLUDE_REAL = 'exclude_paths = ["real/**"]\n' + _ONE_PLUGIN
+
+_EXCLUDE_SHARED = 'exclude_paths = ["shared/**"]\n' + _ONE_PLUGIN
+
+_REFUSED = "it is a symbolic link, which is not followed; replace the link with a regular file"
+
+LINK_KINDS = ["outside", "inside", "dangling", "directory", "chain"]
+any_link = pytest.mark.parametrize("kind", LINK_KINDS)
+file_link = pytest.mark.parametrize("kind", ["outside", "inside", "chain"])
+
+
+def _repo(tmp_path: Path) -> Path:
+    """A repository with one credential in ``real/creds.txt`` and nothing else."""
+    repo = tmp_path / "repo"
+    (repo / "real").mkdir(parents=True)
+    (repo / "real" / "creds.txt").write_text(_SECRET_LINE)
+    return repo
+
+
+def _link(kind: str, link: Path, tmp_path: Path, content: str) -> Path | None:
+    """Make *link* a symlink of the given kind; return the file holding *content*, if any.
+
+    ``outside`` and ``chain`` end at a file next to the repository, ``inside``
+    at a file in the repository under a name Zeppelin gives no meaning.
+    """
+    outside = tmp_path / "outside"
+    outside.mkdir(exist_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "dangling":
+        link.symlink_to(outside / "missing")
+        return None
+    if kind == "directory":
+        (outside / "dir").mkdir()
+        link.symlink_to(outside / "dir")
+        return None
+    if kind == "inside":
+        target = tmp_path / "repo" / "shared" / "target.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        target = outside / "target.txt"
+    target.write_text(content)
+    if kind == "chain":
+        hop = outside / "hop"
+        hop.symlink_to(target)
+        link.symlink_to(hop)
+    else:
+        link.symlink_to(target)
+    return target
+
+
+def _names(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir())
+
+
+def _finding(file_path: str = "real/creds.txt") -> Finding:
+    return Finding(
+        rule_id=_RULE,
+        category=Category.SECRET,
+        severity=Severity.CRITICAL,
+        confidence=0.92,
+        file_path=file_path,
+        line_number=1,
+        match=_KEY,
+        trust_level=TrustLevel.CONFIRMED,
+    )
+
+
+def _cli(*args: str):
+    return CliRunner().invoke(main, list(args))
+
+
+def _scan_cli(root: Path, *extra: str):
+    return _cli("scan", str(root), "--non-interactive", "--no-cache", *extra)
+
+
+# ---------------------------------------------------------------------------
+# fileutil: the no-follow reader and writer
+# ---------------------------------------------------------------------------
+
+
+class TestReadRegular:
+    def test_regular_file_is_read(self, tmp_path):
+        path = tmp_path / "f"
+        path.write_bytes(b"caf\xe9\x00")
+        assert fileutil.read_regular(path) == b"caf\xe9\x00"
+
+    @any_link
+    def test_symlink_is_refused_whatever_it_points_to(self, tmp_path, kind):
+        (tmp_path / "repo").mkdir()
+        link = tmp_path / "repo" / "f"
+        _link(kind, link, tmp_path, "content")
+        with pytest.raises(fileutil.SymlinkedFileError) as exc_info:
+            fileutil.read_regular(link)
+        assert str(exc_info.value) == _REFUSED
+
+    def test_missing_file_directory_and_fifo(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            fileutil.read_regular(tmp_path / "missing")
+        with pytest.raises(IsADirectoryError):
+            fileutil.read_regular(tmp_path)
+        fifo = tmp_path / "fifo"
+        os.mkfifo(fifo)
+        with pytest.raises(OSError, match="Not a regular file"):
+            fileutil.read_regular(fifo)
+
+    def test_link_put_in_place_after_the_type_check_is_refused_by_the_open(self, tmp_path):
+        """No check-then-open race: the open itself does not follow a link."""
+        target = tmp_path / "target"
+        target.write_text("content")
+        link = tmp_path / "link"
+        link.symlink_to(target)
+        real = Path.is_symlink
+        calls = []
+
+        def _first_says_no(self):
+            calls.append(self)
+            return False if len(calls) == 1 else real(self)
+
+        with (
+            patch.object(Path, "is_symlink", _first_says_no),
+            pytest.raises(fileutil.SymlinkedFileError),
+        ):
+            fileutil.read_regular(link)
+
+    def test_hard_link_is_read_like_the_regular_file_it_is(self, tmp_path):
+        """A hard link cannot be told from the file; git never creates one in a checkout."""
+        other = tmp_path / "other-name"
+        other.write_bytes(b"content")
+        os.link(other, tmp_path / "f")
+        assert fileutil.read_regular(tmp_path / "f") == b"content"
+
+
+class TestWriteRegular:
+    def test_new_file_is_created(self, tmp_path):
+        fileutil.write_regular(tmp_path / "f", b"new")
+        assert (tmp_path / "f").read_bytes() == b"new"
+        assert _names(tmp_path) == ["f"]
+
+    @pytest.mark.parametrize("mode", [0o600, 0o640, 0o644])
+    def test_existing_file_is_replaced_atomically_and_keeps_its_mode(self, tmp_path, mode):
+        path = tmp_path / "f"
+        path.write_bytes(b"old")
+        path.chmod(mode)
+        before = path.stat().st_ino
+        fileutil.write_regular(path, b"new")
+        assert path.read_bytes() == b"new"
+        assert stat.S_IMODE(path.stat().st_mode) == mode
+        assert path.stat().st_ino != before, "replaced by a new file, not written in place"
+        assert _names(tmp_path) == ["f"]
+
+    @any_link
+    def test_symlink_is_refused_and_nothing_is_written(self, tmp_path, kind):
+        (tmp_path / "repo").mkdir()
+        link = tmp_path / "repo" / "f"
+        target = _link(kind, link, tmp_path, "old")
+        outside_before = _names(tmp_path / "outside")
+        repo_before = _names(tmp_path / "repo")
+
+        with pytest.raises(fileutil.SymlinkedFileError):
+            fileutil.write_regular(link, b"new")
+
+        assert link.is_symlink()
+        if target is not None:
+            assert target.read_text() == "old"
+        assert _names(tmp_path / "outside") == outside_before, "nothing created at the target"
+        assert _names(tmp_path / "repo") == repo_before, "no temporary file left"
+
+    def test_link_put_in_place_after_the_check_is_replaced_not_written_through(self, tmp_path):
+        outside = tmp_path / "outside.txt"
+        outside.write_text("outside")
+        path = tmp_path / "f"
+        path.write_text("old")
+        real_fsync = os.fsync
+
+        def _swap(fd):
+            real_fsync(fd)
+            path.unlink()
+            path.symlink_to(outside)
+
+        with patch.object(fileutil.os, "fsync", _swap):
+            fileutil.write_regular(path, b"new")
+
+        assert outside.read_text() == "outside"
+        assert not path.is_symlink()
+        assert path.read_bytes() == b"new"
+
+    @pytest.mark.parametrize("step", ["fsync", "chmod", "replace"])
+    def test_failed_write_leaves_the_old_file_and_no_temporary_file(self, tmp_path, step):
+        path = tmp_path / "f"
+        path.write_bytes(b"old")
+        with (
+            patch.object(fileutil.os, step, side_effect=OSError("disk full")),
+            pytest.raises(OSError, match="disk full"),
+        ):
+            fileutil.write_regular(path, b"new")
+        assert path.read_bytes() == b"old"
+        assert _names(tmp_path) == ["f"]
+
+    def test_temporary_file_has_the_git_ignored_name(self, tmp_path):
+        import fnmatch
+
+        path = tmp_path / ALLOW
+        seen = []
+        real_replace = os.replace
+
+        def _record(src, dst):
+            seen.append(Path(src))
+            real_replace(src, dst)
+
+        with patch.object(fileutil.os, "replace", _record):
+            fileutil.write_regular(path, b"new")
+
+        assert seen[0].parent == tmp_path
+        assert fnmatch.fnmatch(seen[0].name, f"{ALLOW}.*.tmp")
+        ignored = (Path(__file__).resolve().parent.parent / ".gitignore").read_text().split()
+        assert f"{ALLOW}.*.tmp" in ignored
+        assert f"{TOML}.*.tmp" in ignored
+
+    def test_hard_linked_file_is_written_in_place(self, tmp_path):
+        """Chosen behaviour: every name of a hard-linked file sees the write."""
+        other = tmp_path / "other-name"
+        other.write_bytes(b"old")
+        path = tmp_path / "f"
+        os.link(other, path)
+        fileutil.write_regular(path, b"new")
+        assert other.read_bytes() == b"new"
+        assert os.path.samefile(path, other)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can write read-only files")
+    def test_read_only_file_is_refused(self, tmp_path):
+        path = tmp_path / "f"
+        path.write_bytes(b"old")
+        path.chmod(0o444)
+        with pytest.raises(PermissionError):
+            fileutil.write_regular(path, b"new")
+        assert path.read_bytes() == b"old"
+        assert _names(tmp_path) == ["f"]
+
+
+# ---------------------------------------------------------------------------
+# .zeppelin.toml
+# ---------------------------------------------------------------------------
+
+
+class TestConfigIsNotReadThroughALink:
+    @any_link
+    def test_load_config_raises_naming_the_link(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        _link(kind, repo / TOML, tmp_path, _EXCLUDE_REAL)
+        with pytest.raises(ZeppelinConfigError) as exc_info:
+            load_config(repo)
+        assert str(exc_info.value) == f"Failed to read {repo / TOML}: {_REFUSED}"
+
+    def test_error_does_not_quote_the_file_the_link_points_to(self, tmp_path):
+        """A parse error names a line and column of its input; that input is not ours."""
+        repo = _repo(tmp_path)
+        _link("outside", repo / TOML, tmp_path, "root:x:0:0:root:/root:/bin/sh\n")
+        with pytest.raises(ZeppelinConfigError) as exc_info:
+            load_config(repo)
+        assert "line" not in str(exc_info.value)
+        assert "column" not in str(exc_info.value)
+
+    @file_link
+    def test_org_config_is_the_operators_own_and_is_followed(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        org = tmp_path / "org"
+        _link(kind, org / TOML, tmp_path, 'exclude_paths = ["vendor/**"]\n')
+        assert load_config(repo, org_config_dir=org).exclude_paths == ["vendor/**"]
+
+    def test_link_in_a_parent_directory_of_the_root_is_the_operators_own(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text('exclude_paths = ["vendor/**"]\n')
+        (repo / ALLOW).write_text(_ENTRY)
+        (tmp_path / "checkout").symlink_to(repo)
+        via_link = tmp_path / "checkout"
+
+        assert load_config(via_link).exclude_paths == ["vendor/**"]
+        entries, problem = read_allow_file(via_link / ALLOW)
+        assert problem is None
+        assert len(entries) == 1
+
+    def test_scope_risk_reparse_does_not_follow_a_link_either(self, tmp_path):
+        repo = _repo(tmp_path)
+        org = tmp_path / "org"
+        org.mkdir()
+        (org / TOML).write_text('exclude_paths = ["vendor/**"]\n')
+        config = load_config(repo, org_config_dir=org)
+        _link("outside", repo / TOML, tmp_path, _EXCLUDE_REAL)
+        with pytest.raises(ZeppelinConfigError, match="symbolic link"):
+            org_scan_scope_risk(repo, org, config, ["secrets_regex"])
+
+
+class TestConfigCommands:
+    """Every command that loads the repository configuration."""
+
+    @any_link
+    def test_scan_is_a_configuration_error_not_a_green_result(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        _link(kind, repo / TOML, tmp_path, _EXCLUDE_REAL)
+
+        result = _scan_cli(repo)
+
+        assert result.exit_code == 255
+        assert result.stderr == f"Configuration error: Failed to read {repo / TOML}: {_REFUSED}\n"
+        assert "TLP" not in result.output
+
+    def test_same_content_in_a_regular_file_still_applies(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_EXCLUDE_REAL)
+        result = _scan_cli(repo)
+        assert result.exit_code == 0
+        assert "Configuration error" not in result.stderr
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["baseline", "--reason", "Test fixture"],
+            ["baseline", "--reason", "Test fixture", "--dry-run"],
+            ["clean", "--no-cache"],
+            ["clean", "--dry-run"],
+        ],
+        ids=["baseline", "baseline-dry-run", "clean", "clean-dry-run"],
+    )
+    def test_baseline_and_clean_refuse_too(self, tmp_path, args):
+        repo = _repo(tmp_path)
+        target = _link("outside", repo / TOML, tmp_path, _EXCLUDE_REAL)
+
+        result = _cli(args[0], str(repo), *args[1:])
+
+        assert result.exit_code == 255
+        assert f"Configuration error: Failed to read {repo / TOML}: {_REFUSED}" in result.stderr
+        assert target.read_text() == _EXCLUDE_REAL
+        assert not (repo / ALLOW).exists()
+
+    @pytest.mark.parametrize("command", ["interactive", "ui"])
+    def test_tui_does_not_start(self, tmp_path, command):
+        from zeppelin.tui.app import ZeppelinApp
+
+        repo = _repo(tmp_path)
+        _link("outside", repo / TOML, tmp_path, _EXCLUDE_REAL)
+        with patch.object(ZeppelinApp, "run", side_effect=AssertionError("app started")):
+            result = _cli(command, str(repo))
+        assert result.exit_code == 255
+        assert f"Configuration error: Failed to read {repo / TOML}: {_REFUSED}" in result.stderr
+
+
+class TestConfigIsNotWrittenThroughALink:
+    @staticmethod
+    def _schemas() -> dict:
+        from zeppelin.plugins.base import registry
+
+        return {name: registry.get_schema(name) for name in sorted(registry.available)}
+
+    @any_link
+    def test_save_refuses_a_file_that_became_a_link(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        config = load_config(repo)
+        config.scan_history = True
+        (repo / TOML).unlink()
+        target = _link(kind, repo / TOML, tmp_path, _EXCLUDE_REAL)
+        outside_before = _names(tmp_path / "outside")
+        repo_before = _names(repo)
+
+        with pytest.raises(ZeppelinConfigError, match="symbolic link"):
+            save_repo_config(repo, config, self._schemas())
+
+        assert (repo / TOML).is_symlink()
+        if target is not None:
+            assert target.read_text() == _EXCLUDE_REAL
+        assert _names(tmp_path / "outside") == outside_before
+        assert _names(repo) == repo_before
+
+    def test_link_that_appears_while_saving_is_not_written_through(self, tmp_path):
+        """The writer refuses on its own, whatever the read before it saw."""
+        import zeppelin.config as config_module
+
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        config = load_config(repo)
+        config.scan_history = True
+        outside = tmp_path / "outside.toml"
+        outside.write_text(_EXCLUDE_REAL)
+        real = config_module.load_inherited_config
+
+        def _swap(org_config_dir=None):
+            (repo / TOML).unlink()
+            (repo / TOML).symlink_to(outside)
+            return real(org_config_dir)
+
+        with (
+            patch.object(config_module, "load_inherited_config", _swap),
+            pytest.raises(fileutil.SymlinkedFileError),
+        ):
+            save_repo_config(repo, config, self._schemas())
+
+        assert outside.read_text() == _EXCLUDE_REAL
+        assert _names(repo) == [TOML, "real"]
+
+    def test_save_replaces_a_regular_file_and_keeps_its_mode(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        (repo / TOML).chmod(0o600)
+        before = (repo / TOML).stat().st_ino
+        config = load_config(repo)
+        config.scan_history = True
+
+        save_repo_config(repo, config, self._schemas())
+
+        assert load_config(repo).scan_history is True
+        assert stat.S_IMODE((repo / TOML).stat().st_mode) == 0o600
+        assert (repo / TOML).stat().st_ino != before
+        assert _names(repo) == [TOML, "real"]
+
+
+# ---------------------------------------------------------------------------
+# .zeppelin-allow: reading
+# ---------------------------------------------------------------------------
+
+
+class TestAllowFileIsNotReadThroughALink:
+    @any_link
+    def test_read_allow_file_refuses(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        _link(kind, repo / ALLOW, tmp_path, _ENTRY)
+        assert read_allow_file(repo / ALLOW) == (None, _REFUSED)
+
+    @any_link
+    @pytest.mark.parametrize("where", [ALLOW, f"real/{ALLOW}"], ids=["root", "nested"])
+    def test_entries_do_not_apply_and_the_file_is_named(self, tmp_path, kind, where):
+        repo = _repo(tmp_path)
+        _link(kind, repo / where, tmp_path, _ENTRY)
+        finding = _finding()
+
+        _, errors = apply_allow_list([finding], repo)
+
+        assert finding.allowed is False
+        assert errors == [(repo / where, _REFUSED)]
+
+    def test_same_entries_in_a_regular_file_apply(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / ALLOW).write_text(_ENTRY)
+        finding = _finding()
+        _, errors = apply_allow_list([finding], repo)
+        assert finding.allowed is True
+        assert errors == []
+
+    @file_link
+    def test_org_allow_file_is_the_operators_own_and_is_followed(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        org = tmp_path / "org"
+        _link(kind, org / ALLOW, tmp_path, _ENTRY)
+        finding = _finding()
+
+        entries, errors = load_org_allow_file(org)
+        apply_allow_list([finding], repo, org_config_dir=org)
+
+        assert len(entries) == 1
+        assert errors == []
+        assert finding.allowed is True
+
+    @any_link
+    def test_loader_for_editing_names_the_file_wherever_it_points(self, tmp_path, kind):
+        """A link into the repository and one out of it are the same thing: not an allow file."""
+        repo = _repo(tmp_path)
+        link = repo / "sub" / ALLOW
+        _link(kind, link, tmp_path, _ENTRY)
+
+        entries, errors = load_allow_entries_with_errors(repo)
+
+        assert entries == []
+        assert errors == [(link, _REFUSED)]
+        assert list(iter_allow_files(repo)) == [link]
+
+    @any_link
+    def test_no_entry_of_a_linked_file_counts_as_already_covered(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        _link(kind, repo / ALLOW, tmp_path, _ENTRY)
+        assert read_existing_keys(repo / ALLOW) == set()
+
+
+class TestScanWithALinkedAllowFile:
+    @any_link
+    @pytest.mark.parametrize("where", [ALLOW, f"real/{ALLOW}"], ids=["root", "nested"])
+    def test_scan_stays_red_and_warns_once(self, tmp_path, kind, where):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_EXCLUDE_SHARED)
+        _link(kind, repo / where, tmp_path, _ENTRY)
+
+        result = _scan_cli(repo)
+
+        assert result.exit_code == 2
+        assert [line for line in result.stderr.splitlines() if "allow file" in line] == [
+            f"Warning: {repo / where} is not a Zeppelin allow file, "
+            f"so its entries are not used: {_REFUSED}"
+        ]
+
+    def test_the_link_is_not_scanned_as_content_either(self, tmp_path):
+        repo = _repo(tmp_path)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "creds.txt").write_text(_SECRET_LINE)
+        (repo / "sub").mkdir()
+        (repo / "sub" / ALLOW).symlink_to(outside / "creds.txt")
+        (repo / TOML).symlink_to(outside / "creds.txt")
+
+        result = Scanner(ZeppelinConfig(plugins_enabled=["secrets_regex"]), cache_mode="off").scan(
+            repo
+        )
+
+        assert {f.file_path for f in result.findings} == {"real/creds.txt"}
+        assert result.tlp_level == TLPLevel.RED
+
+    def test_regular_allow_file_scans_without_a_warning(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        (repo / ALLOW).write_text(_ENTRY)
+        result = _scan_cli(repo)
+        assert result.exit_code == 0
+        assert "allow file" not in result.stderr
+        assert "symbolic link" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# .zeppelin-allow: writing
+# ---------------------------------------------------------------------------
+
+
+class TestAllowFileIsNotWrittenThroughALink:
+    @any_link
+    def test_append_refuses_and_writes_nothing(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        target = _link(kind, repo / ALLOW, tmp_path, "# notes\n")
+        outside_before = _names(tmp_path / "outside")
+        repo_before = _names(repo)
+
+        with pytest.raises(OSError, match="symbolic link") as exc_info:
+            append_allow_entries(repo / ALLOW, [NewAllowEntry(_RULE, _KEY, "Test fixture")])
+
+        assert isinstance(exc_info.value, fileutil.SymlinkedFileError)
+        assert (repo / ALLOW).is_symlink()
+        if target is not None:
+            assert target.read_text() == "# notes\n"
+        assert _names(tmp_path / "outside") == outside_before, "nothing created at the target"
+        assert _names(repo) == repo_before, "no temporary file left"
+
+    def test_append_keeps_existing_bytes_and_mode_and_replaces_atomically(self, tmp_path):
+        path = tmp_path / ALLOW
+        existing = b"# header\r\n" + _STALE.replace("\n", "\r\n").encode()
+        path.write_bytes(existing)
+        path.chmod(0o640)
+        before = path.stat().st_ino
+
+        append_allow_entries(path, [NewAllowEntry(_RULE, _KEY, "Test fixture")])
+
+        data = path.read_bytes()
+        assert data.startswith(existing)
+        assert read_existing_keys(path) == {("bsn", "123456782"), (_RULE, _KEY)}
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+        assert path.stat().st_ino != before
+        assert _names(tmp_path) == [ALLOW]
+
+    def test_failed_append_leaves_the_file_as_it_was(self, tmp_path):
+        path = tmp_path / ALLOW
+        path.write_text(_STALE)
+        with (
+            patch.object(fileutil.os, "replace", side_effect=OSError("disk full")),
+            pytest.raises(OSError, match="disk full"),
+        ):
+            append_allow_entries(path, [NewAllowEntry(_RULE, _KEY, "Test fixture")])
+        assert path.read_text() == _STALE
+        assert _names(tmp_path) == [ALLOW]
+
+    def test_hard_linked_allow_file_is_written_in_place(self, tmp_path):
+        other = tmp_path / "other-name"
+        other.write_text(_STALE)
+        os.link(other, tmp_path / ALLOW)
+        append_allow_entries(tmp_path / ALLOW, [NewAllowEntry(_RULE, _KEY, "Test fixture")])
+        assert os.path.samefile(other, tmp_path / ALLOW)
+        assert _KEY in other.read_text()
+
+    @staticmethod
+    def _loaded_then_linked(tmp_path: Path, kind: str):
+        """Entries loaded from a regular file that is a link by the time they are edited."""
+        repo = _repo(tmp_path)
+        content = _ENTRY + "\n" + _STALE
+        (repo / ALLOW).write_text(content)
+        entries, _ = load_allow_entries_with_errors(repo)
+        (repo / ALLOW).unlink()
+        target = _link(kind, repo / ALLOW, tmp_path, content)
+        return repo, entries, target, content
+
+    @any_link
+    def test_edit_refuses_a_file_that_became_a_link(self, tmp_path, kind):
+        repo, entries, target, content = self._loaded_then_linked(tmp_path, kind)
+        with pytest.raises(ValueError, match="could not be read: it is a symbolic link"):
+            edit_entry_reason(entries[0], "Changed")
+        assert (repo / ALLOW).is_symlink()
+        assert target is None or target.read_text() == content
+
+    @any_link
+    def test_remove_refuses_a_file_that_became_a_link(self, tmp_path, kind):
+        repo, entries, target, content = self._loaded_then_linked(tmp_path, kind)
+        with pytest.raises(ValueError, match="could not be read: it is a symbolic link"):
+            remove_entry(entries[1])
+        assert (repo / ALLOW).is_symlink()
+        assert target is None or target.read_text() == content
+
+    @any_link
+    def test_removing_every_entry_does_not_delete_the_link_or_its_target(self, tmp_path, kind):
+        repo, entries, target, content = self._loaded_then_linked(tmp_path, kind)
+
+        applied = apply_removals(entries)
+
+        assert [f.outcome for f in applied.files] == [ApplyOutcome.FAILED]
+        assert applied.removed_entries == ()
+        assert (repo / ALLOW).is_symlink()
+        assert target is None or target.read_text() == content
+
+    def test_link_that_appears_between_read_and_write_is_replaced(self, tmp_path):
+        """The verified rewrite lands in the repository; the link's target is untouched."""
+        import zeppelin.allow_entries as allow_entries
+
+        repo = _repo(tmp_path)
+        (repo / ALLOW).write_text(_ENTRY + "\n" + _STALE)
+        entries, _ = load_allow_entries_with_errors(repo)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("outside")
+        real = allow_entries._rewrite_damage
+
+        def _swap(rewritten, expected):
+            (repo / ALLOW).unlink()
+            (repo / ALLOW).symlink_to(outside)
+            return real(rewritten, expected)
+
+        with patch.object(allow_entries, "_rewrite_damage", _swap):
+            applied = apply_removals([entries[1]])
+
+        assert outside.read_text() == "outside"
+        assert [f.outcome for f in applied.files] == [ApplyOutcome.FAILED]
+        assert (repo / ALLOW).is_symlink()
+
+    def test_remove_from_a_regular_file_is_atomic_and_keeps_the_mode(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / ALLOW).write_text(_ENTRY + "\n" + _STALE)
+        (repo / ALLOW).chmod(0o600)
+        before = (repo / ALLOW).stat().st_ino
+        entries, _ = load_allow_entries_with_errors(repo)
+
+        remove_entry(entries[1])
+
+        assert (repo / ALLOW).read_text() == _ENTRY
+        assert stat.S_IMODE((repo / ALLOW).stat().st_mode) == 0o600
+        assert (repo / ALLOW).stat().st_ino != before
+        assert _names(repo) == [ALLOW, "real"]
+
+
+class TestBaselineCommand:
+    @pytest.fixture
+    def repo(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        return repo
+
+    @any_link
+    @pytest.mark.parametrize("dry_run", [(), ("--dry-run",)], ids=["write", "dry-run"])
+    def test_refuses_to_append_through_a_link(self, tmp_path, repo, kind, dry_run):
+        target = _link(kind, repo / ALLOW, tmp_path, "# notes\n")
+        outside_before = _names(tmp_path / "outside")
+        repo_before = _names(repo)
+
+        result = _cli("baseline", str(repo), "--reason", "Test fixture", *dry_run)
+
+        assert result.exit_code == 255
+        assert result.stderr == (
+            f"Error: not writing {repo / ALLOW}: {_REFUSED}. No entry was added.\n"
+        )
+        assert result.stdout == ""
+        assert _KEY not in result.output
+        if target is not None:
+            assert target.read_text() == "# notes\n"
+        assert _names(tmp_path / "outside") == outside_before
+        assert _names(repo) == repo_before
+
+    def test_link_that_appears_during_the_scan_is_refused_at_the_write(self, tmp_path, repo):
+        outside = tmp_path / "outside.txt"
+        outside.write_text("# notes\n")
+        real_scan = Scanner.scan
+
+        def _scan_then_link(self, *args, **kwargs):
+            result = real_scan(self, *args, **kwargs)
+            (repo / ALLOW).symlink_to(outside)
+            return result
+
+        with patch.object(Scanner, "scan", _scan_then_link):
+            result = _cli("baseline", str(repo), "--reason", "Test fixture")
+
+        assert result.exit_code == 255
+        assert "No entry was added." in result.stderr
+        assert outside.read_text() == "# notes\n"
+
+    def test_regular_file_is_appended_to_as_before(self, repo):
+        (repo / ALLOW).write_text(_STALE)
+
+        result = _cli("baseline", str(repo), "--reason", "Test fixture")
+
+        assert result.exit_code == 0
+        assert result.stderr == ""
+        assert "Added 1 entries to .zeppelin-allow" in result.stdout
+        assert (repo / ALLOW).read_text().startswith(_STALE)
+        assert read_existing_keys(repo / ALLOW) == {("bsn", "123456782"), (_RULE, _KEY)}
+        assert _names(repo) == [ALLOW, TOML, "real"]
+
+
+class TestCleanCommand:
+    @any_link
+    @pytest.mark.parametrize("dry_run", [(), ("--dry-run",)], ids=["write", "dry-run"])
+    def test_linked_allow_file_is_reported_and_left_alone(self, tmp_path, kind, dry_run):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_EXCLUDE_SHARED)
+        content = _ENTRY + "\n" + _STALE
+        link = repo / "sub" / ALLOW
+        target = _link(kind, link, tmp_path, content)
+
+        result = _cli("clean", str(repo), "--no-cache", *dry_run)
+
+        assert result.exit_code == 0
+        assert "1 file is not a Zeppelin allow file — left unchanged:" in result.stdout
+        assert f"  - {link} — {_REFUSED}" in result.stdout
+        assert "Removed" not in result.stdout
+        assert link.is_symlink()
+        assert target is None or target.read_text() == content
+
+    def test_regular_allow_file_is_cleaned_atomically(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        (repo / ALLOW).write_text(_ENTRY + "\n" + _STALE)
+        before = (repo / ALLOW).stat().st_ino
+
+        result = _cli("clean", str(repo), "--no-cache")
+
+        assert result.exit_code == 0
+        assert (repo / ALLOW).read_text() == _ENTRY
+        assert (repo / ALLOW).stat().st_ino != before
+        assert _names(repo) == [ALLOW, TOML, "real"]
+
+
+# ---------------------------------------------------------------------------
+# TUI: adding an allow entry
+# ---------------------------------------------------------------------------
+
+
+class TestTuiAllowListWrite:
+    @staticmethod
+    def _allow_from_results(repo: Path, finding: Finding, *, bulk: bool):
+        """Allow-list *finding* from the results screen; return the app's notifications."""
+        from textual.app import App
+
+        from zeppelin.models import ScanResult
+        from zeppelin.tui.dialogs import AllowListDialog
+        from zeppelin.tui.screens import ResultsScreen
+
+        result = ScanResult(tlp_level=TLPLevel.RED, findings=[finding], suppressed=[])
+        notes: list[tuple[str, str]] = []
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(repo, ZeppelinConfig(), result))
+
+        async def _test():
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                if bulk:
+                    app.screen._selected_rows.add(0)
+                    app.screen.action_allow_list_bulk()
+                else:
+                    app.screen.action_allow_list()
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("Test fixture", repo, None))
+                await pilot.pause()
+                notes.extend((n.severity, n.message) for n in app._notifications)
+
+        asyncio.run(_test())
+        return notes
+
+    @any_link
+    @pytest.mark.parametrize("bulk", [False, True], ids=["one", "selection"])
+    def test_results_screen_refuses_and_says_why(self, tmp_path, kind, bulk):
+        repo = _repo(tmp_path)
+        target = _link(kind, repo / ALLOW, tmp_path, "# notes\n")
+        outside_before = _names(tmp_path / "outside")
+        finding = _finding()
+
+        notes = self._allow_from_results(repo, finding, bulk=bulk)
+
+        assert notes == [("error", f"Not allow-listed: {repo / ALLOW}: {_REFUSED}")]
+        assert finding.allowed is False
+        assert target is None or target.read_text() == "# notes\n"
+        assert _names(tmp_path / "outside") == outside_before
+
+    def test_inspector_refuses_and_says_why(self, tmp_path):
+        from textual.app import App
+
+        from zeppelin.models import ScanResult
+        from zeppelin.tui.dialogs import AllowListDialog, FindingInspectorScreen
+        from zeppelin.tui.screens import ResultsScreen
+
+        repo = _repo(tmp_path)
+        target = _link("outside", repo / ALLOW, tmp_path, "# notes\n")
+        finding = _finding()
+        result = ScanResult(tlp_level=TLPLevel.RED, findings=[finding], suppressed=[])
+        notes: list[tuple[str, str]] = []
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(repo, ZeppelinConfig(), result))
+
+        async def _test():
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+                assert isinstance(app.screen, FindingInspectorScreen)
+                app.screen.action_allow_list()
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("Test fixture", repo, None))
+                await pilot.pause()
+                notes.extend((n.severity, n.message) for n in app._notifications)
+
+        asyncio.run(_test())
+
+        assert notes == [("error", f"Not allow-listed: {repo / ALLOW}: {_REFUSED}")]
+        assert finding.allowed is False
+        assert target.read_text() == "# notes\n"
+
+    def test_regular_file_is_written_as_before(self, tmp_path):
+        repo = _repo(tmp_path)
+        finding = _finding()
+
+        notes = self._allow_from_results(repo, finding, bulk=False)
+
+        assert [severity for severity, _ in notes] == ["information"]
+        assert finding.allowed is True
+        assert read_existing_keys(repo / ALLOW) == {(_RULE, _KEY)}
+        assert _names(repo) == [ALLOW, "real"]

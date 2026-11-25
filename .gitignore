@@ -13,5 +13,9 @@ build/
 .zeppelin-cache.json
 .zeppelin-cache.json.*.tmp
 
+# Left by a killed write of a Zeppelin configuration or allow file
+.zeppelin.toml.*.tmp
+.zeppelin-allow.*.tmp
+
 # Local Claude Code settings (machine-specific paths)
 .claude/settings.local.json
