@@ -544,7 +544,6 @@ class TestGeneralSchemes:
             ("rtsp", "rtsp"),
             ("s3a", "s3a"),
             ("clickhouse", "clickhouse"),
-            ("postgresql+psycopg2", "postgresql"),
             ("exampleproto", "other"),
         ],
     )
@@ -573,6 +572,31 @@ class TestGeneralSchemes:
         (secret,) = _secrets(findings)
         assert secret.match == f"mysql://app:Zq8DriverSynth7x@{HOST}/app"
         assert (secret.confidence, secret.metadata) == (0.90, {"scheme": "mysql"})
+
+    @pytest.mark.parametrize(
+        ("scheme", "label"),
+        [
+            ("postgresql+asyncpg", "postgresql"),
+            ("postgresql+psycopg2", "postgresql"),
+            ("mssql+pyodbc", "mssql"),
+            ("redis+sentinel", "redis"),
+            ("jdbc:postgresql+exampledriver", "postgresql"),
+        ],
+    )
+    def test_service_dialect_with_any_driver_follows_the_service_rule(self, scheme, label):
+        """Was not reported: the driver, not the dialect, precedes ``://``."""
+        url = f"{scheme}://app:postgres@db.prod.internal/app"
+        findings = _scan(f"DATABASE_DSN={url}\n")
+        (secret,) = _secrets(findings)
+        assert (secret.match, secret.confidence) == (url, 0.90)
+        assert secret.metadata == {"scheme": label}
+        assert _hosts(findings) == ["db.prod.internal"]
+        assert _hosts(_scan(f"DSN={scheme}://db.prod.internal/app\n")) == ["db.prod.internal"]
+
+    @pytest.mark.parametrize("scheme", ["sqlite+aiosqlite", "exampledb+postgresql2", "git+ssh"])
+    def test_other_compound_schemes_do_not(self, scheme):
+        assert _scan(f"DSN={scheme}://db.prod.internal/app\n") == []
+        assert _secrets(_scan(f"DSN={scheme}://app:postgres@db.prod.internal/app\n")) == []
 
     def test_localhost_with_a_real_password(self):
         findings = _scan("URL=http://admin:Zr7LocalSynth7x@localhost:8080/api\n")

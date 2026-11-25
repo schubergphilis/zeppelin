@@ -447,12 +447,16 @@ _CREDENTIAL_LABEL = re.compile(
 
 
 def _service_scheme(scheme: str) -> str | None:
-    """The database/service scheme that directly precedes ``://``, if any.
+    """The database/service scheme of ``scheme``, if it has one.
 
-    A suffix test, so that ``mysql+pymysql://`` and ``jdbc:postgresql://``
-    count as their service scheme.
+    Either the name that directly precedes ``://`` (a suffix test, as it has
+    always been: ``jdbc:postgresql://``, and ``mysql://`` in
+    ``mysql+pymysql://``), or the dialect of a ``dialect+driver`` scheme
+    (``postgresql+asyncpg://``).
     """
-    return next((name for name in _URI_SCHEMES_LONGEST_FIRST if scheme.endswith(name)), None)
+    suffix = next((name for name in _URI_SCHEMES_LONGEST_FIRST if scheme.endswith(name)), None)
+    dialect, plus, _driver = scheme.partition("+")
+    return suffix or (dialect if plus and dialect in _URI_SCHEMES else None)
 
 
 def _scheme_label(scheme: str) -> str:
@@ -580,7 +584,7 @@ def _emit_connection_string(
         return []
     service = _service_scheme(url.scheme)
     start = url.start
-    if service is not None:
+    if service is not None and url.scheme.endswith(service):
         start = match.start() - len(service)
         if full_text[max(0, start - 5) : start].lower() == "jdbc:":
             start -= 5

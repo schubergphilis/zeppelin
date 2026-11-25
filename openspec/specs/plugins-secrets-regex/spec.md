@@ -34,8 +34,8 @@ The system SHALL handle URL-encoded passwords (e.g., %40 for @).
 
 Detects credentials in URIs. Two classes of scheme are told apart by what the scheme says about a login:
 
-- **Database/service schemes**: postgres, postgresql, mongodb, mongodb+srv, mysql, redis, rediss, amqp, amqps, mssql, ldap, ldaps, smtp, ftp, sftp, recognized wherever the name directly precedes `://` (so also behind a `jdbc:` prefix and in `mysql+pymysql://`). Such a URI exists to carry a login.
-- **Every other scheme**: the userinfo syntax is the same for all schemes, and real repositories hold passwords in git remotes, package registries, webhook and proxy URLs (`http`, `https`), `ssh`, `svn`, `ftps`, `smb`, `imap(s)`, `socks5`, `s3a` (access key and secret), `rtsp` (cameras), `mqtt`, `nats`, and in database URLs outside the service list (`mariadb`, `clickhouse`, `oracle`, `postgresql+psycopg2`, ...). A list would always be one scheme short, so there is none: any run of two or more scheme characters that starts with a letter counts.
+- **Database/service schemes**: postgres, postgresql, mongodb, mongodb+srv, mysql, redis, rediss, amqp, amqps, mssql, ldap, ldaps, smtp, ftp, sftp, recognized wherever the name directly precedes `://` (so also behind a `jdbc:` prefix and in `mysql+pymysql://`), and as the dialect of a `dialect+driver` scheme (`postgresql+asyncpg://`, `mssql+pyodbc://`). Such a URI exists to carry a login.
+- **Every other scheme**: the userinfo syntax is the same for all schemes, and real repositories hold passwords in git remotes, package registries, webhook and proxy URLs (`http`, `https`), `ssh`, `svn`, `ftps`, `smb`, `imap(s)`, `socks5`, `s3a` (access key and secret), `rtsp` (cameras), `mqtt`, `nats`, and in database URLs outside the service list (`mariadb`, `clickhouse`, `oracle`, ...). A list would always be one scheme short, so there is none: any run of two or more scheme characters that starts with a letter counts.
 
 Produces up to two independent findings per match: a SECRET finding for the embedded password and an INFRASTRUCTURE finding for the host.
 
@@ -47,7 +47,7 @@ Produces up to two independent findings per match: a SECRET finding for the embe
 
 #### Rule: the scheme in metadata is a vocabulary
 
-`scheme` is printed in reports, so it SHALL NOT be text from the scanned line. It is the database/service scheme, or one of: http, https, ws, wss, socks, socks4, socks4a, socks5, socks5h, git, ssh, svn, ftps, scp, rsync, smb, cifs, dav, davs, s3, s3a, s3n, smtps, imap, imaps, pop3, pop3s, mqtt, mqtts, nats, stomp, kafka, rtsp, rtsps, rtmp, mariadb, oracle, sqlserver, cockroachdb, clickhouse, cassandra, couchbase, neo4j, bolt, snowflake, redshift, db2, influxdb, memcached. A compound scheme is named by its last or first component (`git+https` is `https`, `postgresql+psycopg2` is `postgresql`). Anything else is stored as `other`.
+`scheme` is printed in reports, so it SHALL NOT be text from the scanned line. It is the database/service scheme, or one of: http, https, ws, wss, socks, socks4, socks4a, socks5, socks5h, git, ssh, svn, ftps, scp, rsync, smb, cifs, dav, davs, s3, s3a, s3n, smtps, imap, imaps, pop3, pop3s, mqtt, mqtts, nats, stomp, kafka, rtsp, rtsps, rtmp, mariadb, oracle, sqlserver, cockroachdb, clickhouse, cassandra, couchbase, neo4j, bolt, snowflake, redshift, db2, influxdb, memcached. A compound scheme outside the service class is named by its last or first component (`git+https` is `https`). Anything else is stored as `other`.
 
 #### Scenario: standard postgres URI with password detected
 
@@ -128,6 +128,13 @@ Produces up to two independent findings per match: a SECRET finding for the embe
 - WHEN the connection-string detector runs
 - THEN no finding is produced
 
+#### Scenario: service dialect with a driver
+
+- GIVEN text containing "postgresql+asyncpg://app:postgres@db.prod.internal/app" or "mssql+pyodbc://app:admin@db.prod.internal/app"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding with confidence 0.90 is produced whose match is the whole URI and whose metadata is {"scheme": "postgresql"} (respectively "mssql")
+- AND an INFRASTRUCTURE finding whose match is "db.prod.internal" is produced
+
 #### Scenario: scheme outside the vocabulary
 
 - GIVEN text containing "exampleproto://deploy:Zr7SchemeSynth7x@git.exampleco.nl/path"
@@ -137,7 +144,9 @@ Produces up to two independent findings per match: a SECRET finding for the embe
 #### Boundary: scheme coverage
 
 - True positive: each of postgres, postgresql, mongodb, mongodb+srv, mysql, redis, rediss, amqp, amqps, mssql, ldap, ldaps, smtp, ftp, sftp with embedded password, at 0.90
-- True positive: http, https, ssh, git+https, ftps, smb, imaps, socks5, rtsp, s3a, clickhouse, postgresql+psycopg2 and an unknown scheme with embedded password, at 0.85
+- True positive: postgresql+asyncpg, postgresql+psycopg2, mssql+pyodbc, redis+sentinel with embedded password, at 0.90, with the service placeholder rule
+- True positive: http, https, ssh, git+https, ftps, smb, imaps, socks5, rtsp, s3a, clickhouse and an unknown scheme with embedded password, at 0.85
+- True negative: sqlite+aiosqlite://db.prod.internal/app -- the dialect is not a service scheme, and there is no password
 - True negative: any URI without a password (http://example.com/page, file:///srv/data)
 
 #### Known tradeoff: no password validation beyond placeholder suppression
