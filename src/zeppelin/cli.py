@@ -59,8 +59,11 @@ from zeppelin.models import (
     TrustLevel,
     files_not_read_summary,
     format_files_not_read,
+    format_narrowing,
     format_plugin_errors,
     format_skipped_plugins,
+    narrowing_details,
+    narrowing_summary,
     not_read_label,
 )
 from zeppelin.pathutil import STREAM_ERRORS, escape_undecodable, printable_path, terminal_safe
@@ -805,6 +808,19 @@ def _suppressed_by(finding: Finding) -> str:
     return f" suppressed by {option}" if option else ""
 
 
+def _narrowing_lines(result: ScanResult, verbose: bool) -> list[str]:
+    """The report lines about what the repository's configuration narrowed; none if nothing.
+
+    Used by both the rich and plain renderers so the wording stays identical.
+    """
+    if not result.narrowing:
+        return []
+    line = format_narrowing(result.narrowing)
+    if not verbose:
+        return [f"{line} (--verbose lists them)"]
+    return [line, *(f"  {detail}" for detail in narrowing_details(result.narrowing))]
+
+
 def _files_not_read_lines(result: ScanResult, verbose: bool) -> list[str]:
     """The report lines about files that were not read; none when every file was read.
 
@@ -963,7 +979,7 @@ def _output_rich(
     # Summary at the bottom — last thing the user sees
     counts = result.counts
     console.print()
-    for line in _files_not_read_lines(result, verbose):
+    for line in (*_narrowing_lines(result, verbose), *_files_not_read_lines(result, verbose)):
         console.print(Text(terminal_safe(f"  {line}"), style="dim"))
     console.print(
         f"  TLP: [{color} bold]{result.tlp_level.value.upper()}[/]"
@@ -1043,7 +1059,7 @@ def _output_plain(
 
     # Summary at the bottom
     counts = result.counts
-    for line in _files_not_read_lines(result, verbose):
+    for line in (*_narrowing_lines(result, verbose), *_files_not_read_lines(result, verbose)):
         _print_line(line)
     print(
         f"TLP: {result.tlp_level.value.upper()}"
@@ -1235,7 +1251,8 @@ def _output_json(
                     }
                     for f in result.files_not_read
                 ],
-            }
+            },
+            "narrowed_by_repo_config": narrowing_summary(result.narrowing),
         },
     }
     if show_suppressed and not group_by:
@@ -1268,6 +1285,18 @@ def _sarif_files_not_read(result: ScanResult) -> dict:
             {"uri": _sarif_uri(f.path), "reason": f.reason, "plugins": list(f.plugins)}
             for f in result.files_not_read
         ],
+    }
+
+
+def _sarif_narrowing(result: ScanResult) -> dict:
+    summary = narrowing_summary(result.narrowing)
+    return {
+        "narrowed": summary["narrowed"],
+        "filesExcluded": summary["files_excluded"],
+        "pluginsDisabled": summary["plugins_disabled"],
+        "detectorsDisabled": summary["detectors_disabled"],
+        "findingsSuppressed": summary["findings_suppressed"],
+        "options": summary["options"],
     }
 
 
@@ -1345,7 +1374,10 @@ def _output_sarif(result: ScanResult) -> None:
                 "results": sarif_results,
                 "properties": {
                     "tlpLevel": result.tlp_level.value,
-                    "scanCoverage": {"filesNotRead": _sarif_files_not_read(result)},
+                    "scanCoverage": {
+                        "filesNotRead": _sarif_files_not_read(result),
+                        "narrowedByRepoConfig": _sarif_narrowing(result),
+                    },
                 },
             }
         ],

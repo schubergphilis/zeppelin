@@ -30,6 +30,7 @@ from zeppelin.models import (
     TLPLevel,
     TrustLevel,
     format_files_not_read,
+    format_narrowing,
     format_skipped_plugins,
 )
 from zeppelin.pathutil import escape_undecodable, printable_path, terminal_safe
@@ -495,6 +496,14 @@ class ResultsScreen(ZeppelinScreen):
         display: none;
     }
 
+    #scan-narrowing-note {
+        dock: top;
+        height: auto;
+        padding: 0 1;
+        color: $text-muted;
+        display: none;
+    }
+
     #files-not-read-note {
         dock: top;
         height: auto;
@@ -660,6 +669,7 @@ class ResultsScreen(ZeppelinScreen):
         yield Static(literal(*status_text.split("\n")), id="status-bar", classes=tlp_class)
         yield Static("", id="allow-error-warning")
         yield Static("", id="skipped-plugins-warning")
+        yield Static("", id="scan-narrowing-note")
         yield Static("", id="files-not-read-note")
 
         if self._sorted_findings:
@@ -682,6 +692,11 @@ class ResultsScreen(ZeppelinScreen):
             banner = self.query_one("#skipped-plugins-warning", Static)
             banner.update(literal(f"⚠ {format_skipped_plugins(self.result.plugins_skipped)}"))
             banner.display = True
+
+        if self.result.narrowing:
+            note = self.query_one("#scan-narrowing-note", Static)
+            note.update(literal(format_narrowing(self.result.narrowing)))
+            note.display = True
 
         if self.result.files_not_read:
             note = self.query_one("#files-not-read-note", Static)

@@ -480,7 +480,7 @@ class TestCacheHash:
         (repo / "notes.txt").symlink_to(outside / "creds.txt")
         outside_hash = hashlib.sha256((outside / "creds.txt").read_bytes()).hexdigest()
 
-        def discover(self, root, start=None):
+        def discover(self, root, start=None, own_excluded=None):
             return [Path("notes.txt"), Path("src/app.py")]
 
         with patch.object(Scanner, "_discover_files", discover):

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from zeppelin import gitutil
 from zeppelin.cache import CACHE_FILENAME
+from zeppelin.models import NarrowedOption
 
 if TYPE_CHECKING:
     from zeppelin.models import Finding
@@ -228,6 +229,14 @@ class ZeppelinConfig:
     # including ones an inherited layer also lists. Filled by load_config and
     # kept current by the TUI settings screen; never written to disk directly.
     repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+
+    # How the repository layer narrows a scan, compared with what it inherits
+    # (see repo_scan_narrowing). Filled by load_config and kept current by the
+    # TUI settings screen; never read from TOML, empty for a config built in code.
+    # Derived from the layers, so two configurations with the same values are equal.
+    repo_narrowing: "RepoNarrowing" = field(
+        default_factory=lambda: NO_REPO_NARROWING, compare=False
+    )
 
     def plugin_config(self, plugin_name: str) -> dict[str, Any]:
         """Get the config dict for a specific plugin (empty dict if none)."""
@@ -634,6 +643,7 @@ def load_config(
 
     config_path = project_root / ".zeppelin.toml"
     raw = _load_toml_file(config_path, "")
+    inherited = copy.deepcopy(config) if raw is not None else None
     if raw is not None:
         _reject_trusted_layer_only_options(raw, config_path)
         _apply_toml_file(config, raw, layer="repo", source_path=config_path)
@@ -644,6 +654,8 @@ def load_config(
         config.repo_list_entries[(plugin_name, key)] = list(dict.fromkeys(entries))
 
     config.thresholds.validate()
+    if inherited is not None:
+        config.repo_narrowing = repo_scan_narrowing(config, inherited)
     return config
 
 
@@ -895,6 +907,237 @@ def org_scan_scope_risk(
         added_excludes=tuple(org_raw["exclude_paths"]) if toml_adds_exclude_paths(org_raw) else (),
         structured_hint_terms=org_contributed_structured_hints(config),
         narrowed_plugin_configs=org_narrowed_plugin_configs(org_raw, repo_raw, plugins_ran),
+    )
+
+
+# ---------------------------------------------------------------------------
+# What the repository layer narrowed
+# ---------------------------------------------------------------------------
+
+_NEVER = "never"
+
+# The change of a plugin option, away from the inherited value, that can reduce
+# what a scan reports: a change code of models.NARROWING_CHANGES, or _NEVER.
+# An option without an entry is reported as "changed" on any difference.
+_PLUGIN_OPTION_NARROWS: dict[tuple[str, str], str] = {
+    ("credential_files", "max_file_size"): "lowered",
+    ("gitleaks", "min_confidence"): "lowered",
+    ("gitleaks", "timeout"): _NEVER,
+    ("gitleaks", "suppress_placeholder_values"): "added",
+    ("infrastructure", "enabled_detectors"): "removed",
+    ("infrastructure", "max_file_size"): "lowered",
+    ("infrastructure", "internal_domains"): "removed",
+    ("infrastructure", "flag_common_defaults"): "disabled",
+    ("infrastructure", "flag_well_known_dns"): "disabled",
+    ("presidio_pii", "enabled_entities"): "removed",
+    ("presidio_pii", "ner_confidence_factor"): "lowered",
+    ("presidio_pii", "single_name_penalty"): "lowered",
+    ("presidio_pii", "min_score"): "raised",
+    ("presidio_pii", "max_file_size"): "lowered",
+    ("presidio_pii", "languages"): "removed",
+    ("presidio_pii", "technical_terms"): "added",
+    ("presidio_pii", "technical_terms_exclude"): _NEVER,
+    ("presidio_pii", "false_positive_hints"): "added",
+    ("presidio_pii", "false_positive_hints_exclude"): _NEVER,
+    ("presidio_pii", "hint_penalty_single"): "raised",
+    ("presidio_pii", "hint_penalty_multiple"): "raised",
+    ("regex_pii", "enabled_detectors"): "removed",
+    ("regex_pii", "max_file_size"): "lowered",
+    ("secrets_regex", "enabled_detectors"): "removed",
+    ("secrets_regex", "max_file_size"): "lowered",
+    ("structured_pii", "pii_dataset_threshold"): _NEVER,
+    ("structured_pii", "name_confidence"): "lowered",
+    ("structured_pii", "name_ambiguous_confidence"): "lowered",
+    ("structured_pii", "address_confidence"): "lowered",
+    ("structured_pii", "address_ambiguous_confidence"): "lowered",
+    ("structured_pii", "dob_confidence"): "lowered",
+    ("structured_pii", "max_file_size"): "lowered",
+    ("structured_pii", "sibling_boost_per_key"): "lowered",
+    ("structured_pii", "sibling_boost_cap"): "lowered",
+    ("structured_pii", "false_positive_hints"): "added",
+    ("test_plugin", "count"): "lowered",
+}
+
+# The same for [context_adjustment]: every boost adds confidence and every
+# factor multiplies it, so a lower number narrows.
+_CONTEXT_ADJUSTMENT_NARROWS: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "boost_same_line",
+            "boost_adjacent",
+            "boost_nearby",
+            "boost_cap",
+            "structured_lowering_factor",
+            "env_boost_secret",
+            "env_boost_other",
+            "csv_boost_pii",
+            "csv_lowering_factor",
+            "json_yaml_boost_secret",
+            "json_yaml_boost_other",
+            "ini_boost_secret",
+            "ini_boost_other",
+            "credential_file_boost_secret",
+            "credential_file_boost_other",
+        ),
+        "lowered",
+    ),
+    "structured_lowering_enabled": "enabled",
+    # Switches the file-type boosts and the CSV lowering together.
+    "file_type_adjustment_enabled": "changed",
+    "test_context_enabled": _NEVER,
+}
+
+# And for the top-level scalars. The cache is special: only switching it on
+# against an inherited "off" narrows (a committed cache can leave findings out).
+_TOP_LEVEL_NARROWS: dict[str, str] = {
+    "scan_history": "disabled",
+    "use_default_excludes": "enabled",
+    "cache": "enabled",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RepoNarrowing:
+    """How the repository's own ``.zeppelin.toml`` narrows a scan.
+
+    Everything is relative to the configuration the repository inherits (the
+    built-in defaults plus the org layer), and holds names only, never a
+    configured value other than the repository's own exclude patterns, which
+    the scanner needs to count the files they leave out.
+
+    ``options`` does not hold ``exclude_paths``: whether the patterns narrowed
+    a scan depends on the files of that scan.
+    """
+
+    exclude_paths: tuple[str, ...] = ()
+    plugins_disabled: tuple[str, ...] = ()
+    detectors_disabled: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    options: tuple[NarrowedOption, ...] = ()
+
+
+NO_REPO_NARROWING = RepoNarrowing()
+"""No repository file, or one that narrows nothing."""
+
+
+def _narrowing_change(direction: str | None, current: Any, inherited: Any) -> str | None:
+    """The change code for *current* against *inherited*, or None when it does not narrow."""
+    if current == inherited or direction == _NEVER:
+        return None
+    match direction:
+        case "raised" | "lowered":
+            if not _is_number(current):
+                return None
+            if not _is_number(inherited):
+                return direction
+            return direction if (current > inherited) == (direction == "raised") else None
+        case "added":
+            narrows = set(_string_list(current)) - set(_string_list(inherited))
+        case "removed":
+            narrows = set(_string_list(inherited)) - set(_string_list(current))
+        case "enabled":
+            narrows = current is True
+        case "disabled":
+            narrows = current is False
+        case _:
+            return "changed"
+    return direction if narrows else None
+
+
+def _effective_option(config: ZeppelinConfig, plugin: str, key: str, default: Any) -> Any:
+    """The value of a plugin option as the plugin reads it: the key, else a legacy alias."""
+    conf = config.plugin_config(plugin)
+    if key in conf:
+        return conf[key]
+    for (alias_plugin, alias), target in _PLUGIN_OPTION_ALIASES.items():
+        if alias_plugin == plugin and target == key and alias in conf:
+            return conf[alias]
+    return default
+
+
+def repo_scan_narrowing(config: ZeppelinConfig, inherited: ZeppelinConfig) -> RepoNarrowing:
+    """What the repository layer of *config* narrows, compared with *inherited*.
+
+    *config* is a file-derived configuration (no command-line overrides) and
+    *inherited* what ``load_inherited_config`` returns for the same org layer.
+    The repository's own values come from the comparison the settings save
+    uses (``_config_to_toml_dict``), so both agree on what belongs to the
+    repository; each is then judged by its direction table. An option without
+    a direction is recorded as "changed": over-reporting is the safe side.
+    """
+    from zeppelin.plugins.base import registry
+
+    schemas = {name: registry.get_schema(name) for name in registry.available}
+    own = _config_to_toml_dict(config, schemas, inherited=inherited)
+    own_plugins = _table(own.get("plugins"))
+    options: list[NarrowedOption] = []
+
+    def note(option: str, direction: str | None, current: Any, base: Any, plugin=None) -> None:
+        change = _narrowing_change(direction, current, base)
+        if change is not None:
+            options.append(NarrowedOption(option, change, plugin))
+
+    plugins_disabled: tuple[str, ...] = ()
+    if "enabled" in own_plugins:
+        base_enabled = (
+            registry.default_names
+            if inherited.plugins_enabled is None
+            else inherited.plugins_enabled
+        )
+        still_on = set(own_plugins["enabled"])
+        plugins_disabled = tuple(
+            sorted(n for n in set(base_enabled) - still_on if n in registry.available)
+        )
+        if plugins_disabled:
+            options.append(NarrowedOption("plugins.enabled", "removed"))
+
+    for name in ("scan_history", "use_default_excludes"):
+        if name in own:
+            note(name, _TOP_LEVEL_NARROWS.get(name), own[name], getattr(inherited, name))
+    if inherited.cache == "off" and own.get("cache", "off") != "off":
+        options.append(NarrowedOption("cache", "enabled"))
+    for name, value in _table(own.get("thresholds")).items():
+        note(f"thresholds.{name}", "raised", value, getattr(inherited.thresholds, name))
+    for name, value in _table(own.get("context_adjustment")).items():
+        note(
+            f"context_adjustment.{name}",
+            _CONTEXT_ADJUSTMENT_NARROWS.get(name),
+            value,
+            getattr(inherited.context_adjustment, name),
+        )
+
+    detectors_disabled: list[tuple[str, tuple[str, ...]]] = []
+    for plugin_name in sorted(own_plugins):
+        if plugin_name == "enabled":
+            continue
+        by_key = {opt.key: opt for opt in schemas.get(plugin_name, [])}
+        judged: set[str] = set()
+        for key in own_plugins[plugin_name]:
+            canonical = _PLUGIN_OPTION_ALIASES.get((plugin_name, key), key)
+            if canonical in judged:
+                continue
+            judged.add(canonical)
+            opt = by_key.get(canonical)
+            default = opt.default if opt is not None else None
+            value = _effective_option(config, plugin_name, canonical, default)
+            base = _effective_option(inherited, plugin_name, canonical, default)
+            option = f"plugins.{plugin_name}.{key}"
+            if opt is not None and opt.type == "detectors":
+                choices = list(opt.choices or [])
+                kept = set(choices if value is None else value)
+                was_on = set(choices if base is None else base)
+                off = tuple(d for d in choices if d in was_on and d not in kept)
+                if off:
+                    detectors_disabled.append((plugin_name, off))
+                    options.append(NarrowedOption(option, "removed", plugin_name))
+                continue
+            direction = _PLUGIN_OPTION_NARROWS.get((plugin_name, canonical))
+            note(option, direction, value, base, plugin_name)
+
+    return RepoNarrowing(
+        exclude_paths=tuple(_string_list(own.get("exclude_paths"))),
+        plugins_disabled=plugins_disabled,
+        detectors_disabled=tuple(detectors_disabled),
+        options=tuple(options),
     )
 
 
@@ -1856,6 +2099,8 @@ class RepoConfigSave:
     # The repository entries written for each field in ``repo_list_entries``,
     # what a reload records; a caller keeping the config should adopt them.
     repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    # What the saved repository layer narrows (``repo_scan_narrowing``); likewise.
+    repo_narrowing: "RepoNarrowing" = field(default_factory=lambda: NO_REPO_NARROWING)
 
 
 def save_repo_config(
@@ -1919,4 +2164,5 @@ def save_repo_config(
             (name, key): list(_string_list(_table(written_plugins.get(name)).get(key)))
             for name, key in _REPO_TRACKED_LIST_FIELDS
         },
+        repo_narrowing=repo_scan_narrowing(config, inherited),
     )

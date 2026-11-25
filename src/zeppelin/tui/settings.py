@@ -1884,6 +1884,7 @@ class SettingsScreen(ZeppelinScreen):
             self.config.repo_list_entries.get(k) != v for k, v in saved.repo_list_entries.items()
         )
         self.config.repo_list_entries.update(saved.repo_list_entries)
+        self.config.repo_narrowing = saved.repo_narrowing
         self._dirty = False
         self._original_config = copy.deepcopy(self.config)
         # Flip the Footer back from "Save*" to "Save".

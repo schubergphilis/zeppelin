@@ -416,8 +416,11 @@ class TestCommandLine:
         assert proc.returncode == 2, proc.stderr.decode("utf-8", "replace")
 
         out = _assert_safe_lines(proc.stdout.decode("utf-8"))
-        # One line per finding and the summary: no file name started a line.
-        assert len(out) == len(names) + 1
+        # One line per finding, the two lines about what the configuration
+        # narrowed, and the summary: no file name started a line.
+        assert len(out) == len(names) + 3
+        assert out[-3] == "Scan narrowed by 1 setting of .zeppelin.toml: 6 plugins off"
+        assert out[-2].startswith("  plugins.enabled: credential_files, gitleaks, ")
         assert [line for line in out if line.startswith("TLP:")] == [out[-1]]
         assert out[-1].startswith(f"TLP: RED \N{BOX DRAWINGS LIGHT VERTICAL} {len(names)} active")
         for shown in names.values():

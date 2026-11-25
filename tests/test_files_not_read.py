@@ -457,24 +457,22 @@ class TestMachineOutputs:
         """Scenario: JSON output"""
         run = _invoke(_repo(tmp_path / "repo"), "--format", "json")
         payload = json.loads(run.stdout)
-        assert payload["scan_coverage"] == {
-            "files_not_read": {
-                "total": 3,
-                "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0},
-                "files": [
-                    {
-                        "path": "assets/icon.png",
-                        "reason": "binary",
-                        "plugins": ["regex_pii", "infrastructure"],
-                    },
-                    {
-                        "path": "assets/logo.png",
-                        "reason": "binary",
-                        "plugins": ["regex_pii", "infrastructure"],
-                    },
-                    {"path": "large.txt", "reason": "too_large", "plugins": ["regex_pii"]},
-                ],
-            }
+        assert payload["scan_coverage"]["files_not_read"] == {
+            "total": 3,
+            "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0},
+            "files": [
+                {
+                    "path": "assets/icon.png",
+                    "reason": "binary",
+                    "plugins": ["regex_pii", "infrastructure"],
+                },
+                {
+                    "path": "assets/logo.png",
+                    "reason": "binary",
+                    "plugins": ["regex_pii", "infrastructure"],
+                },
+                {"path": "large.txt", "reason": "too_large", "plugins": ["regex_pii"]},
+            ],
         }
         assert "not read" not in run.stderr
         finding = next(f for f in payload["findings"] if f["rule_id"] == "email")
@@ -487,12 +485,10 @@ class TestMachineOutputs:
         (tmp_path / "notes.txt").write_text("nothing to see\n")
         (tmp_path / ".zeppelin.toml").write_text(ONLY_REGEX_PII)
         payload = json.loads(_invoke(tmp_path, "--format", "json").stdout)
-        assert payload["scan_coverage"] == {
-            "files_not_read": {
-                "total": 0,
-                "by_reason": {"binary": 0, "too_large": 0, "unreadable": 0},
-                "files": [],
-            }
+        assert payload["scan_coverage"]["files_not_read"] == {
+            "total": 0,
+            "by_reason": {"binary": 0, "too_large": 0, "unreadable": 0},
+            "files": [],
         }
 
     def test_json_group_by_keeps_the_object(self, tmp_path):
@@ -519,11 +515,9 @@ class TestMachineOutputs:
         )
         for text in (run.stdout, out.read_text()):
             payload = json.loads(text)
-            assert payload["scan_coverage"] == {
-                "files_not_read": {
-                    "total": 3,
-                    "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0},
-                }
+            assert payload["scan_coverage"]["files_not_read"] == {
+                "total": 3,
+                "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0},
             }
             assert payload["schema_version"] == 1
             assert "logo.png" not in text and "large.txt" not in text
@@ -539,11 +533,9 @@ class TestMachineOutputs:
         (tmp_path / "notes.txt").write_text("nothing to see\n")
         (tmp_path / ".zeppelin.toml").write_text(ONLY_REGEX_PII)
         payload = json.loads(_invoke(tmp_path, "--format", "result-json").stdout)
-        assert payload["scan_coverage"] == {
-            "files_not_read": {
-                "total": 0,
-                "by_reason": {"binary": 0, "too_large": 0, "unreadable": 0},
-            }
+        assert payload["scan_coverage"]["files_not_read"] == {
+            "total": 0,
+            "by_reason": {"binary": 0, "too_large": 0, "unreadable": 0},
         }
 
     def test_sarif_output(self, tmp_path):
