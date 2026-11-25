@@ -105,6 +105,22 @@ class TestParseUrl:
         assert len(url.readings) == 8
         assert url.readings[0] == ("Zq8Pw7x", url.end)
 
+    @pytest.mark.parametrize(
+        ("text", "end"),
+        [
+            ("https://ci:Zr7Pw7x@git.exampleco.nl/x.git jan@exampleco.nl", "/x.git"),
+            ("https://ci:Zr7Pw7x@git.exampleco.nl/x.git <jan@exampleco.nl>", "/x.git"),
+            ("postgres://svc:Zq8Pw7x@db-01:port/app jan@exampleco.nl", "/app"),
+            ("amqp://svc:Zq8@frag.corp jan@exampleco.nl", "jan@exampleco.nl"),
+            ("amqp://svc:Zq8 Pw7x@mq.corp:5672/v", "/v"),
+            ('amqp://svc:Zq8"Pw7x@mq.corp:5672/v', "/v"),
+        ],
+    )
+    def test_where_the_url_ends(self, text, end):
+        url = _parse(text)
+        assert text[: url.end].endswith(end)
+        assert url.password.startswith(("Zr7", "Zq8"))
+
     def test_nested_url_ends_the_first(self):
         text = "amqp://u:Zq8One7x@h1.corp:5672,amqp://u:Zq8Two7x@h2.corp:5672"
         first = _parse(text)

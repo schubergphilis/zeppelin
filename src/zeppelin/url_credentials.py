@@ -25,7 +25,9 @@ whatever precedes the ``@`` that is followed by the real host:
   URL opens a quoted string), as long as the next word holds a candidate and no
   second URL. A blank is crossed only when that word is the last thing on the
   line or in the string and the token does not end in ``,`` or ``;``:
-  ``URL ops@host`` in running text is two things.
+  ``URL ops@host`` in running text is two things. None of this happens once a
+  host in the token has been followed by a path: ``https://u:pw@host/x.git``
+  ends at the blank, whatever follows.
 - The chosen ``@`` decides the host, not whether there is a password. It may
   lie in the path (``.../users/$USER@exampleco.nl``), so the earlier candidates
   are kept as ``readings`` and the caller judges each of them.
@@ -51,8 +53,11 @@ What is deliberately not read as credentials:
 Known limits: a password containing ``://`` (the URL is cut before the nested
 scheme, so that two URLs in one comma-separated list are two URLs); a password
 with two or more blanks, or with ``</``; a URL literal split across lines; a
-templated host behind a host-shaped fragment (``...@frag.corp/x@${DB_HOST}``:
-a template is not a candidate, so the fragment is the host).
+password with ``@host/x`` and then a stop character (cut there, the fragment
+is the host); a templated host behind a host-shaped fragment
+(``...@frag.corp/x@${DB_HOST}``: a template is not a candidate, so the
+fragment is the host); a URL without a path followed by one blank and an
+address at the end of the line (read as one URL).
 
 Everything here runs in time linear in the text: URLs are located by their
 ``://``, each one is cut at the next ``://``, and the search past the end of a
@@ -388,10 +393,17 @@ def _parse_url(text: str, sep: int) -> UrlCredentials | None:
     if base_end > rest and _no_userinfo(authority):
         return no_userinfo(credential_free_host(authority) is not None)
 
+    # A URL token is followed past its end only while it is still inside the
+    # userinfo: once a host has been followed by a path, the URL ends there.
+    candidates = _candidates(_AUTHORITY_END, text, rest, base_end)
+    if candidates:
+        in_userinfo = text[candidates[-1][0].end() : base_end] in ("", "\\")
+    else:
+        in_userinfo = not at or authority_end == base_end
     search_end = base_end
-    if base_end < limit:
+    if base_end < limit and in_userinfo:
         search_end = _extended_end(text, base_end, _region_end(text, start, base_end))
-    candidates = _candidates(_AUTHORITY_END, text, rest, search_end)
+        candidates = _candidates(_AUTHORITY_END, text, rest, search_end)
 
     if not candidates or (at and _is_templated(hostport)):
         # No host-shaped text after any "@" (a non-numeric port, say), or the

@@ -139,6 +139,16 @@ _TAILS = {
 }
 
 
+# An address after a URL that already has a path.
+_AFTER_A_PATH = {
+    "blank": " jan@exampleco.nl",
+    "tab": "\tjan@exampleco.nl",
+    "angle-brackets": " <jan@exampleco.nl>",
+    "bracket": "<jan@exampleco.nl>",
+    "quote": '"jan@exampleco.nl',
+}
+
+
 def _fragment_url(stop: str) -> str:
     return f"amqp://svc_app:Zq8Head@{FRAGMENT}{stop}Tail7x@{HOST}:5672/vhost"
 
@@ -209,6 +219,28 @@ class TestPasswordFragmentIsNotTheHost:
         """Two blanks, a blank before more words, or "</" in a password."""
         findings = _scan(f"BROKER_URL=amqp://svc_app:Zq8Head@{FRAGMENT}{tail}\n")
         assert _hosts(findings) == [FRAGMENT]
+
+    @pytest.mark.parametrize("tail", _AFTER_A_PATH.values(), ids=_AFTER_A_PATH)
+    def test_url_ends_at_a_blank_or_bracket_once_its_host_has_a_path(self, tail):
+        """Was reported with ``exampleco.nl`` as host and the address in the match."""
+        url = f"https://deploy:Zq8SynthPw3x@{GIT}/x.git"
+        findings = _scan(f"git clone {url}{tail}\n", filename="deploy.sh")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [GIT]
+
+    @pytest.mark.parametrize("stop", ['"', "`", "<", ">", " "])
+    def test_known_limit_stop_character_after_a_fragment_with_a_path(self, stop):
+        """``@host/path`` and then a stop character: the URL has ended, so a
+        password of that shape is cut. The secret is reported all the same."""
+        url = f"amqp://svc_app:Zq8Head@{FRAGMENT}/Mid{stop}Tail7x@{HOST}:5672/vhost"
+        findings = _scan(f"BROKER_URL={url}\n")
+        assert len(_secrets(findings)) == 1
+        assert _hosts(findings) == [FRAGMENT]
+
+    def test_known_limit_address_one_blank_after_a_url_without_a_path(self):
+        """Nothing tells this from a password with a blank in it."""
+        text = f"git clone https://deploy:Zq8SynthPw3x@{GIT} jan@exampleco.nl\n"
+        assert _hosts(_scan(text)) == ["exampleco.nl"]
 
 
 # ---------------------------------------------------------------------------
@@ -1010,6 +1042,12 @@ class TestEmailDetectorAndUrlPasswords:
     def test_address_after_a_url_is_reported(self, tail):
         url = "postgres://svc:Zq8Tail7x@db-01.exampleco.nl:5432/app"
         assert _emails(f"<url>{url}{tail}\n") == ["ops@exampleco.nl"]
+
+    @pytest.mark.parametrize("tail", _AFTER_A_PATH.values(), ids=_AFTER_A_PATH)
+    def test_address_right_after_a_url_with_a_path_is_reported(self, tail):
+        """Was swallowed by the URL in front of it."""
+        url = f"https://deploy:Zq8SynthPw3x@{GIT}/x.git"
+        assert _emails(f"git clone {url}{tail}\n") == ["jan@exampleco.nl"]
 
     @pytest.mark.parametrize(
         ("text", "expected"),

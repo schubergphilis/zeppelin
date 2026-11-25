@@ -167,7 +167,7 @@ The same split is used by `plugins-regex-pii` / `email-detection`, so that `pass
 - A candidate is an `@` followed by `host[:port]` (a host name, an IPv4 literal, a bracketed IPv6 literal, a port of 1-5 digits) and then by `/`, `?`, `#`, the end of the URI, a blank, a quote, a backtick, `<`, `>` or one of `, ; ) ] } | \ & *`. An `@` followed by `host:word`, `host@` or `host!` is not one.
 - The userinfo ends at the last candidate whose host is an IP literal, `localhost` or ends in a top-level name of two or more letters; only when there is none, at the last candidate of any kind.
 - The password is what follows the first `:` of the userinfo. A userinfo without `:` has no password.
-- When the URI token ends at a quote, a backtick, `<` or `>`, the text after it is searched as well, up to the end of the line -- or up to the closing quote when a quote directly precedes the scheme -- while the next word holds a candidate and no `://`. A single blank is crossed only when that word is the last on the line (or in the string) and the token does not end in `,` or `;`. `</` is never crossed. The search goes at most 512 characters past the token.
+- When the URI token ends at a quote, a backtick, `<` or `>`, the text after it is searched as well, up to the end of the line -- or up to the closing quote when a quote directly precedes the scheme -- while the next word holds a candidate and no `://`. This happens only while the token is still inside the userinfo: it ends at its last candidate (`...@frag.internal`), or holds no candidate and no `@host` followed by a path. Once a host has been followed by `/`, `?` or `#`, the URI ends at the end of its token, whatever follows. A single blank is crossed only when that word is the last on the line (or in the string) and the token does not end in `,` or `;`. `</` is never crossed. The search goes at most 512 characters past the token.
 - When no `@` is followed by a host (a templated host, a non-numeric port, a bare IPv6 address), the authority is split at its last `@`, as a URL parser does. A password with `/`, `?` or `#` in front of a templated host (`@${MQ_HOST}`) is found the same way.
 - A URI ends where the next scheme in the same token begins: two URIs in a comma-separated list are two URIs.
 
@@ -216,6 +216,13 @@ The `@` chosen above decides the host. Whether the URI holds a real password is 
 - WHEN the connection-string detector runs
 - THEN the SECRET finding's match ends with "/app" (or "/app,")
 - AND the INFRASTRUCTURE finding's match is "db-01.corp.exampleco.internal"
+
+#### Scenario: address one blank after a credentialed URI
+
+- GIVEN a line "git clone https://deploy:Zq8SynthPw3x@git.exampleco.nl/x.git jan@exampleco.nl", or the same with a tab or with "<jan@exampleco.nl>"
+- WHEN the connection-string detector runs
+- THEN the SECRET finding's match is "https://deploy:Zq8SynthPw3x@git.exampleco.nl/x.git"
+- AND the INFRASTRUCTURE finding's match is "git.exampleco.nl"
 
 #### Scenario: variable or placeholder-shaped word in the path
 
@@ -272,7 +279,7 @@ In `postgres://svc:Zq8Head@frag.corp.exampleco.internal/Pw3xTail@${DB_HOST}:5432
 
 #### Known limits
 
-A password containing `://`; a password with two or more blanks, with a blank followed by further words, or with `</`; a URI literal split across lines inside its password.
+A password containing `://`; a password with two or more blanks, with a blank followed by further words, or with `</`; a URI literal split across lines inside its password. A password with `@`, a host-shaped piece, a `/`, `?` or `#` and then a stop character (`...@frag.internal/x>y@host`) is cut at the stop character: the SECRET finding is produced and the host reported is the fragment. A URI without a path that is followed by one blank and an address at the end of the line (`https://u:<pw>@git.exampleco.nl jan@exampleco.nl`) is read as one URI: nothing tells it from a password with a blank in it.
 
 ### Requirement: oracle-jdbc-detection
 
