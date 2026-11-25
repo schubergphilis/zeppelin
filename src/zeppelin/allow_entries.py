@@ -467,50 +467,88 @@ def _is_comment(line: str) -> bool:
     return bool(_COMMENT_LINE.match(line))
 
 
-def _entry_layout(lines: list[str]) -> tuple[list[int], list[int]]:
-    """Header line and end-of-own-lines of every ``[[allow]]`` block.
+def _parsed(text: str) -> dict[str, object] | None:
+    """The TOML document *text* holds, ``None`` when it does not parse."""
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
 
-    An entry's own lines run from its ``[[allow]]`` header to its last key
-    line. Trailing blank and comment lines are excluded: a comment run
-    documents the block that follows it, so it belongs to the next entry, not
-    to the one above it.
+
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    """Where the ``[[allow]]`` blocks of a file sit, by line index.
+
+    An entry's own lines run from its header to ``own_ends``. The blank and
+    comment lines after them belong to no entry: a comment run documents the
+    block that follows it, not the one above it.
     """
+
+    headers: list[int]
+    own_ends: list[int]
+    preamble_end: int
+    """End of the own lines of whatever precedes the first header."""
+
+    def floor(self, index: int) -> int:
+        """First line that can be a comment or blank line above entry *index*."""
+        return self.own_ends[index - 1] if index else self.preamble_end
+
+
+def _entry_layout(lines: list[str]) -> _Layout:
+    """Locate the header and the own lines of every ``[[allow]]`` block."""
     headers = [index for index, line in enumerate(lines) if _ALLOW_HEADER.match(line)]
-    own_ends: list[int] = []
-    for position, header in enumerate(headers):
-        end = headers[position + 1] if position + 1 < len(headers) else len(lines)
-        while end > header + 1 and (_is_blank(lines[end - 1]) or _is_comment(lines[end - 1])):
-            end -= 1
-        own_ends.append(end)
-    return headers, own_ends
+    ends = [*headers[1:], len(lines)]
+    return _Layout(
+        headers=headers,
+        own_ends=[_own_end(lines, start, end) for start, end in zip(headers, ends, strict=True)],
+        preamble_end=_own_end(lines, 0, headers[0] if headers else len(lines)),
+    )
 
 
-def _comment_run_start(lines: list[str], header: int) -> int:
+def _own_end(lines: list[str], start: int, end: int) -> int:
+    """End of ``lines[start:end]`` without its trailing blank and comment lines.
+
+    A line that reads as blank or as a comment can be the content of a
+    multi-line string, its last line included (``# tail'''``). The tail is
+    therefore only given up where what is left still parses to the same
+    document: the lines after that point are then read from outside any
+    string, and are what they look like.
+    """
+    own = end
+    while own > start and (_is_blank(lines[own - 1]) or _is_comment(lines[own - 1])):
+        own -= 1
+    if own == end:
+        return end
+    whole = _parsed("\n".join(lines[start:end]))
+    if whole is None:
+        return end
+    while own < end and _parsed("\n".join(lines[start:own])) != whole:
+        own += 1
+    return own
+
+
+def _comment_run_start(lines: list[str], header: int, floor: int) -> int:
     """First line of the comment run immediately above *header*.
 
     A blank line between the run and the header detaches it: such a run is a
-    file header that documents no entry, and is always retained.
+    file header that documents no entry, and is always retained. The run
+    never reaches above *floor*, where the text of the previous entry ends.
     """
     start = header
-    while start > 0 and _is_comment(lines[start - 1]):
+    while start > floor and _is_comment(lines[start - 1]):
         start -= 1
     return start
 
 
-def _documented_block(
-    lines: list[str],
-    headers: list[int],
-    own_ends: list[int],
-    index: int,
-) -> range:
+def _documented_block(lines: list[str], layout: _Layout, index: int) -> range:
     """Entry indices documented by the comment run above entry *index*.
 
     A run documents the whole block of entries that follows it, up to the next
     comment run or the end of the file — not only the first of them.
     """
     last = index
-    for position in range(index + 1, len(headers)):
-        gap = range(own_ends[position - 1], headers[position])
+    for position in range(index + 1, len(layout.headers)):
+        gap = range(layout.own_ends[position - 1], layout.headers[position])
         if any(_is_comment(lines[line_index]) for line_index in gap):
             break
         last = position
@@ -519,8 +557,7 @@ def _documented_block(
 
 def _removal_range(
     lines: list[str],
-    headers: list[int],
-    own_ends: list[int],
+    layout: _Layout,
     index: int,
     removing: set[int],
 ) -> tuple[int, int]:
@@ -533,41 +570,43 @@ def _removal_range(
     which keeps a detached file-header comment from re-attaching itself to
     whatever now follows.
     """
-    start = headers[index]
-    end = own_ends[index]
+    start = layout.headers[index]
+    end = layout.own_ends[index]
+    floor = layout.floor(index)
 
-    run_start = _comment_run_start(lines, start)
+    run_start = _comment_run_start(lines, start, floor)
     if run_start < start and all(
-        member in removing for member in _documented_block(lines, headers, own_ends, index)
+        member in removing for member in _documented_block(lines, layout, index)
     ):
         start = run_start
 
     if end < len(lines) and _is_blank(lines[end]):
         end += 1
-    elif _takes_blank_above(lines, start):
+    elif _takes_blank_above(lines, start, floor):
         start -= 1
     return (start, end)
 
 
-def _takes_blank_above(lines: list[str], start: int) -> bool:
+def _takes_blank_above(lines: list[str], start: int, floor: int) -> bool:
     """Whether the blank line above *start* can go with the entry below it.
 
     Only when there is one, and taking it would not glue a detached comment
     run onto whatever ends up following it.
     """
-    if start == 0 or not _is_blank(lines[start - 1]):
+    if start <= floor or not _is_blank(lines[start - 1]):
         return False
-    return not (start > 1 and _is_comment(lines[start - 2]))
+    return not (start - 1 > floor and _is_comment(lines[start - 2]))
 
 
-def _removal_ranges(lines: list[str], indices: Iterable[int]) -> list[tuple[int, int]]:
+def _removal_ranges(
+    lines: list[str], layout: _Layout, indices: Iterable[int]
+) -> list[tuple[int, int]]:
     """Merged line ranges to delete for the given entry indices, in order."""
-    headers, own_ends = _entry_layout(lines)
-    removing = {index for index in indices if 0 <= index < len(headers)}
+    removing = {index for index in indices if 0 <= index < len(layout.headers)}
 
     merged: list[tuple[int, int]] = []
     for index in sorted(removing):
-        start, end = _removal_range(lines, headers, own_ends, index, removing)
+        start, end = _removal_range(lines, layout, index, removing)
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
@@ -636,27 +675,29 @@ def _with_reason(entry: AllowEntry, new_reason: str) -> tuple[str, dict[str, obj
     expected = [*raw_entries]
     expected[entry.index_in_file] = edited
 
-    for candidate in _reason_rewrites(text, entry.index_in_file, "reason" in raw, new_reason):
+    for candidate in _reason_rewrites(text, entry.index_in_file, raw.get("reason"), new_reason):
         if _rewrite_damage(candidate, expected) is None:
             return candidate, edited
     raise ValueError(f"its reason could not be set in place; correct {where} by hand")
 
 
-def _reason_rewrites(text: str, index: int, has_reason: bool, new_reason: str) -> Iterator[str]:
+def _reason_rewrites(
+    text: str, index: int, old_reason: str | None, new_reason: str
+) -> Iterator[str]:
     """Candidate texts with the reason of the *index*-th block replaced or inserted.
 
     A ``reason =`` line can also be the content of another key's multi-line
-    string, so every string that follows one is offered and the caller keeps
-    the rewrite that parses to what it expects. Any of the four TOML string
-    styles is replaced by a single-line basic string.
+    string, so every string after one that parses to *old_reason* is offered
+    and the caller keeps the rewrite that parses to what it expects. Any of
+    the four TOML string styles is replaced by a single-line basic string.
+    *old_reason* is ``None`` for an entry that has no reason yet.
     """
     lines = _toml_lines(text, keepends=True)
-    plain_lines = [line.rstrip("\n\r") for line in lines]
-    headers, own_ends = _entry_layout(plain_lines)
+    layout = _entry_layout([line.rstrip("\n\r") for line in lines])
     escaped = escape_toml_string(new_reason)
 
-    if not has_reason:
-        own_end = own_ends[index]
+    if old_reason is None:
+        own_end = layout.own_ends[index]
         newline = "\r\n" if "\r\n" in text else "\n"
         if lines[own_end - 1].endswith("\n"):
             added = f"reason = {escaped}{newline}"
@@ -665,12 +706,11 @@ def _reason_rewrites(text: str, index: int, has_reason: bool, new_reason: str) -
         yield "".join([*lines[:own_end], added, *lines[own_end:]])
         return
 
-    next_header = headers[index + 1] if index + 1 < len(headers) else len(lines)
-    block_start = sum(len(line) for line in lines[: headers[index]])
-    block_end = sum(len(line) for line in lines[:next_header])
+    block_start = sum(len(line) for line in lines[: layout.headers[index]])
+    block_end = sum(len(line) for line in lines[: layout.own_ends[index]])
     for key in _REASON_KEY.finditer(text, block_start, block_end):
         value = _TOML_STRING.match(text, key.end(), block_end)
-        if value is not None:
+        if value is not None and _parsed(f"v = {value.group()}") == {"v": old_reason}:
             yield text[: value.start()] + escaped + text[value.end() :]
 
 
@@ -880,13 +920,18 @@ def _apply_to_file(path: Path, entries: tuple[AllowEntry, ...]) -> FileOutcome:
     if mismatch is not None:
         return FileOutcome(path, ApplyOutcome.SKIPPED, entries, mismatch)
 
-    retained = _retained_raw_entries(text, entries)
+    raw_entries = tomllib.loads(text)["allow"]
+    removing = {entry.index_in_file for entry in entries}
+    retained = [raw for index, raw in enumerate(raw_entries) if index not in removing]
     lines = _toml_lines(text, keepends=True)
     plain_lines = [line.rstrip("\n\r") for line in lines]
-    ranges = _removal_ranges(plain_lines, [entry.index_in_file for entry in entries])
+    layout = _entry_layout(plain_lines)
+    ranges = _removal_ranges(plain_lines, layout, removing)
     remaining = _delete_ranges(lines, ranges)
 
-    damage = _rewrite_damage(remaining, retained)
+    damage = _rewrite_damage(remaining, retained) or _leftover_damage(
+        plain_lines, layout.headers, ranges, {index: raw_entries[index] for index in removing}
+    )
     if damage is not None:
         return FileOutcome(path, ApplyOutcome.FAILED, entries, damage)
 
@@ -904,15 +949,27 @@ def _apply_to_file(path: Path, entries: tuple[AllowEntry, ...]) -> FileOutcome:
     return FileOutcome(path, ApplyOutcome.REWRITTEN, entries)
 
 
-def _retained_raw_entries(text: str, entries: tuple[AllowEntry, ...]) -> list[object]:
-    """The raw TOML entries of *text* that are not being removed, in file order.
+def _leftover_damage(
+    lines: list[str],
+    headers: list[int],
+    ranges: list[tuple[int, int]],
+    removed: dict[int, object],
+) -> str | None:
+    """Why a cut would leave text of a removed entry behind, or ``None``.
 
-    Safe to parse unguarded: ``_position_mismatch`` has already established
-    that *text* parses and that ``allow`` is a list.
+    The parser does not see comments, so the tail of a removed value can
+    survive as a line that reads as one while the entries still compare
+    equal. What is cut from a removed block, from its header on, therefore
+    has to parse on its own to that entry: nothing of it is then left.
     """
-    raw_entries = tomllib.loads(text).get("allow", [])
-    removing = {entry.index_in_file for entry in entries}
-    return [raw for index, raw in enumerate(raw_entries) if index not in removing]
+    block_ends = [*headers[1:], len(lines)]
+    for index, raw in removed.items():
+        header = headers[index]
+        cut_end = next((end for start, end in ranges if start <= header < end), header)
+        cut = "\n".join(lines[header : min(cut_end, block_ends[index])])
+        if _parsed(cut) != {"allow": [raw]}:
+            return "would keep part of a removed entry after the rewrite"
+    return None
 
 
 def _rewrite_damage(rewritten: str, expected: list[object]) -> str | None:
@@ -943,8 +1000,9 @@ def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None
     if not isinstance(raw_entries, list):
         return "no longer holds an allow list"
 
-    if not _blocks_are_entries(text, raw_entries):
-        return "does not write every entry as an [[allow]] block of its own; change it by hand"
+    problem = _layout_problem(text, raw_entries)
+    if problem is not None:
+        return problem
 
     for entry in entries:
         position = entry.index_in_file
@@ -959,29 +1017,37 @@ def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None
     return None
 
 
-def _blocks_are_entries(text: str, raw_entries: list[object]) -> bool:
-    """Whether the ``[[allow]]`` header lines of *text* delimit exactly *raw_entries*.
+_NOT_BLOCKS = "does not write every entry as an [[allow]] block of its own; change it by hand"
+
+
+def _layout_problem(text: str, raw_entries: list[object]) -> str | None:
+    """Why the ``[[allow]]`` header lines of *text* do not delimit *raw_entries*.
 
     Surgery works on header-delimited blocks while identities come from the
     parse, so each block has to parse on its own to the entry at its position.
     That rules out any other spelling of the array (``allow = [{...}]``), a
     header the pattern does not recognise, and a header-shaped line inside a
-    multi-line string, whatever the two counts happen to be.
+    multi-line string, whatever the two counts happen to be. It also rules out
+    a table that is not an entry after the entries: it would be cut along
+    with the entry above it.
     """
     lines = _toml_lines(text, keepends=True)
     headers = [
         index for index, line in enumerate(lines) if _ALLOW_HEADER.match(line.rstrip("\n\r"))
     ]
     if len(headers) != len(raw_entries):
-        return False
-    ends = [*headers[1:], len(lines)]
-    try:
-        return all(
-            tomllib.loads("".join(lines[start:end])) == {"allow": [raw]}
-            for start, end, raw in zip(headers, ends, raw_entries, strict=True)
-        )
-    except tomllib.TOMLDecodeError:
-        return False
+        return _NOT_BLOCKS
+    for start, end, raw in zip(headers, [*headers[1:], len(lines)], raw_entries, strict=True):
+        block = _parsed("".join(lines[start:end]))
+        if block is None or block.get("allow") != [raw]:
+            return _NOT_BLOCKS
+        others = sorted(key for key in block if key != "allow")
+        if others:
+            return (
+                f"holds a table that is not an allow entry ({', '.join(others)}) "
+                "after its entries; change it by hand"
+            )
+    return None
 
 
 def _same_entry(entry: AllowEntry, raw: dict[str, object]) -> bool:
@@ -991,10 +1057,13 @@ def _same_entry(entry: AllowEntry, raw: dict[str, object]) -> bool:
     invalid entry holding a non-string field is still recognised in place.
     Validity is compared too: the rendering makes ``match = 123`` and
     ``match = "123"`` read alike, and only the first may be removed as invalid.
+    The reason is compared so that, of two entries alike in everything else,
+    the one that moved into a vacated position is not taken for the other.
     """
     return (
         field_text(raw.get("rule_id", "")) == entry.rule_id
         and field_text(raw.get("match", "")) == entry.match
+        and field_text(raw.get("reason", "")) == entry.reason
         and _path_text(raw.get("path")) == entry.path
         and (entry_validity_error(raw) is None) == (entry_problem(entry) is None)
     )

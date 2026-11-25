@@ -279,9 +279,10 @@ class TestScanUnknownKey:
         with caplog.at_level(logging.WARNING):
             _scan(root)
 
+        # ``match`` is already there, so ``mach`` gets no suggestion.
         assert (
-            "has unknown keys 'mach' (did you mean 'match'?), 'ticket', "
-            "'Path' (did you mean 'path'?) (an entry takes rule_id, match, path, reason), skipping"
+            "has unknown keys 'mach', 'ticket', 'Path' (did you mean 'path'?) "
+            "(an entry takes rule_id, match, path, reason), skipping"
         ) in _warnings(caplog)
 
     def test_valid_entries_around_the_invalid_one_still_apply(self, tmp_path, caplog):
@@ -840,6 +841,67 @@ class TestEntryValidityError:
         from zeppelin.allowlist import entry_validity_error
 
         assert entry_validity_error(entry) is None
+
+    @pytest.mark.parametrize(
+        ("entry", "problem"),
+        [
+            (
+                {"rule_id": "bsn", "mach": _TARGET, "path": "data/", "reason": "r"},
+                "an unknown key 'mach' (did you mean 'match'?)",
+            ),
+            (
+                {"rule": "bsn", "match": _TARGET, "reason": "r"},
+                "an unknown key 'rule' (did you mean 'rule_id'?)",
+            ),
+            (
+                {"rule-id": "bsn", "match": _TARGET, "reason": "r"},
+                "an unknown key 'rule-id' (did you mean 'rule_id'?)",
+            ),
+            (
+                {"ruleid": "bsn", "match": _TARGET, "reason": "r"},
+                "an unknown key 'ruleid' (did you mean 'rule_id'?)",
+            ),
+            (
+                {"rule_id": "bsn", "match": _TARGET, "paths": "data/", "reason": "r"},
+                "an unknown key 'paths' (did you mean 'path'?)",
+            ),
+            (
+                {"rule_id": "bsn", "match": _TARGET, "reasons": "r"},
+                "an unknown key 'reasons' (did you mean 'reason'?)",
+            ),
+        ],
+        ids=["mach", "rule", "rule-id", "ruleid", "paths", "reasons"],
+    )
+    def test_near_miss_of_a_missing_field_is_answered_with_that_field(self, entry, problem):
+        from zeppelin.allowlist import entry_validity_error
+
+        assert entry_validity_error(entry) == problem
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            # Resemble a field too little: ``author`` would be sent to ``path``.
+            "author",
+            "match_type",
+            "rule_name",
+            # Resemble a field the entry already has; following a hint would
+            # write that key twice and no entry of the file would load.
+            "reason_code",
+            "reasons",
+            "mach",
+            "Match",
+            "paths",
+            "rule-id",
+        ],
+    )
+    def test_no_field_is_suggested_that_would_mislead(self, key):
+        from zeppelin.allowlist import entry_validity_error
+
+        entry = {"rule_id": "bsn", "match": _TARGET, "path": "data/", "reason": "r", key: "x"}
+
+        assert entry_validity_error(entry) == (
+            f"an unknown key '{key}' (an entry takes rule_id, match, path, reason)"
+        )
 
     def test_written_entries_are_valid(self, tmp_path):
         """What ``baseline`` and the TUI write is what the reader accepts."""

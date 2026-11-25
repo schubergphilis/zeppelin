@@ -307,19 +307,22 @@ def _toml_type_name(value: object) -> str:
     return type(value).__name__
 
 
-def _unknown_keys_problem(keys: list[str]) -> str:
-    """Name the keys of an entry that are not allow-entry fields.
+def _unknown_keys_problem(entry: dict) -> str:
+    """Name the keys of *entry* that are not allow-entry fields.
 
     Keys are shown with ``ascii()``, so a look-alike letter or a control
     character is visible as an escape instead of reading like the field it
-    imitates. A near miss of a field is answered with that field; when a key
-    resembles none, the fields are listed.
+    imitates. A near miss of a field the entry lacks is answered with that
+    field. A field the entry already has is never suggested: renaming the key
+    to it would give a duplicate key, which makes the whole file unparseable.
+    When a key gets no suggestion, the fields are listed.
     """
+    keys = [key for key in entry if key not in ENTRY_FIELDS]
     named = []
     list_fields = False
     for key in keys:
-        close = difflib.get_close_matches(key.casefold(), ENTRY_FIELDS, n=1)
-        if close:
+        close = difflib.get_close_matches(key.casefold(), ENTRY_FIELDS, n=1, cutoff=0.7)
+        if close and close[0] not in entry:
             named.append(f"{key!a} (did you mean {close[0]!r}?)")
         else:
             named.append(ascii(key))
@@ -355,9 +358,8 @@ def entry_validity_error(entry: object) -> str | None:
     """
     if not isinstance(entry, dict):
         return "a value that is not a table"
-    unknown = [key for key in entry if key not in ENTRY_FIELDS]
-    if unknown:
-        return _unknown_keys_problem(unknown)
+    if any(key not in ENTRY_FIELDS for key in entry):
+        return _unknown_keys_problem(entry)
     for field in ENTRY_FIELDS:
         value = entry.get(field, "")
         if not isinstance(value, str):
