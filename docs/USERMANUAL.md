@@ -203,7 +203,7 @@ A link's target path is not scanned in its place either: the file it points to i
 | `--cache-readonly` | Read from the cache but do not update it |
 | `--refresh-cache` | Force a full rescan and rewrite the cache — use this to repair poisoned or stale entries |
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
-| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value in its masked form, never in full |
+| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value by asterisks only (its length), never by any of its characters |
 
 > **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
 
@@ -526,9 +526,9 @@ A finding reported under such a shared name is never dropped while a scanned fil
 
 Every finding line ends with `(len=N)` — the exact character count of the raw match, alongside the redacted value. Since the redacted value shows at most the first 4 characters, the length is a far more reliable fingerprint for matching a log line to a specific finding than counting trailing asterisks when allow-listing from CI output alone. The same suffix appears in the rich terminal table's Match column.
 
-**How much of a match is shown.** The redacted value is one asterisk per hidden character, in every output format and in `--verbose` logs:
+**How much of a match is shown.** The redacted value is one asterisk per hidden character, in every output format:
 
-- A SECRET finding, and a card number, shows no character at all, whatever its length. So does every other finding on the same line as one (and every finding in a file that holds a secret without a line number, such as a Docker `config.json`): a detector can report a piece of a password as a host name or an e-mail address, and its first characters would be the password's. Such a finding is still reported under its own category; only its match is masked completely.
+- A SECRET finding, and a card number, shows no character at all, whatever its length. So does every other finding on the same line as one (and every finding in a file that holds a secret without a line number, such as a Docker `config.json`), and every finding in the same file whose match is part of a secret's match or contains it: a detector can report a piece of a password as a host name or an e-mail address, and its first characters would be the password's. Such a finding is still reported under its own category; only its match is masked completely.
 - Any other finding shows a quarter of its match, at most four characters, and nothing when that would be a single character:
 
   | Match length | 1-7 | 8-11 | 12-15 | 16 and longer |
@@ -536,6 +536,7 @@ Every finding line ends with `(len=N)` — the exact character count of the raw 
   | Characters shown | 0 | 2 | 3 | 4 |
 
 - The match of an allow entry (`zeppelin clean`, the allow-list screen of the TUI) shows no character: an entry names a rule, not a category.
+- A `--verbose` log line names a value a plugin considered (a person-name candidate, a placeholder it dropped) by asterisks only, so by its length: the line is written before the scan knows whether the value is a piece of a secret.
 
 Secrets of the same length therefore have the same redacted value; tell them apart by rule, file, line and, in JSON, `id`. To see a match in full, unmask it in the TUI.
 
