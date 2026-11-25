@@ -238,8 +238,8 @@ class TestMissingModel:
     def test_default_model_missing(self, repo, installed, download_calls, side_effects):
         """SPEC installed-models-only: default model missing.
 
-        Real Presidio and spaCy. Before the check existed, Presidio called
-        spaCy's downloader here.
+        Real Presidio and spaCy: Presidio calls spaCy's downloader for a model
+        that is not a package, so the plugin must not hand it one.
         """
         installed["en_core_web_lg"] = False
 
@@ -589,8 +589,8 @@ class TestCliScanCache:
         )
         cache.save(repo / CACHE_FILENAME)
 
-    def test_results_cached_by_the_previous_version_do_not_answer(self, repo, installed):
-        """A cache written while the model was being downloaded cannot hide the failure."""
+    def test_results_cached_by_another_version_do_not_answer(self, repo, installed):
+        """An entry stored under another plugin version is rescanned, so the check runs."""
         self._write_cache(repo, "0.3.2")
         installed["en_core_web_lg"] = False
 
@@ -636,7 +636,7 @@ class TestCliPlantedModelDirectory:
     def test_directory_named_like_a_model_is_not_loaded(
         self, repo, monkeypatch, loads, download_calls
     ):
-        """Before the check existed this scan loaded the directory and exited 0."""
+        """spaCy loads a directory of that name from the working directory if asked."""
         self._plant(repo, "acm")
         monkeypatch.chdir(repo)
 
