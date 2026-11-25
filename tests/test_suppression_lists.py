@@ -61,8 +61,12 @@ class _Stub:
         return list(self._findings)
 
 
+# The line every stub finding points at; joined so this file holds no assignment itself.
+ENV_LINE = "=".join(["API_KEY", "CHANGEME"]) + "\n"
+
+
 def _scan(monkeypatch, root: Path, *plugins: _Stub, **scanner_kwargs) -> ScanResult:
-    (root / "app.env").write_text("# settings\n")
+    (root / "app.env").write_text(ENV_LINE)
     monkeypatch.setattr(Scanner, "_load_plugins", lambda self: (list(plugins), []))
     return Scanner(ZeppelinConfig(), cache_mode="off", **scanner_kwargs).scan(root)
 
@@ -170,10 +174,18 @@ class TestPipeline:
 
     def test_skips_the_later_stages(self, monkeypatch, tmp_path):
         """Scenario: a marked finding skips the later stages"""
-        result = _scan(monkeypatch, tmp_path, _Stub("gitleaks", [_marked(confidence=0.5)]))
+        (tmp_path / ".env").write_text(ENV_LINE)
+        unmarked = _finding("gitleaks", "generic-api-key", "CHANGEME", 0.5)
+        marked = _marked(confidence=0.5)
+        unmarked.file_path = marked.file_path = ".env"
+        adjusted = _scan(monkeypatch, tmp_path, _Stub("gitleaks", [unmarked]))
+        result = _scan(monkeypatch, tmp_path, _Stub("gitleaks", [marked]))
 
+        # The control: an unmarked SECRET on this .env line is boosted by context adjustment.
+        (control,) = adjusted.findings
+        assert control.original_confidence == 0.5
+        assert control.confidence > 0.5
         (finding,) = result.suppressed
-        # A SECRET in a .env file gets a file-type boost when it is adjusted.
         assert finding.confidence == 0.5
         assert finding.original_confidence is None
         assert finding.metadata == {"suppress_placeholder_values": True}
