@@ -519,6 +519,12 @@ Every write of a `.zeppelin-allow` file (appending, editing a reason, removing e
 - A `.zeppelin-allow` that is a symbolic link is not an allow file (`allow-file-recognition`), so adding an entry is refused by the rule "no entry is added to a file that is not an allow file", in the same line and with the same exit code: `zeppelin baseline` exits 1 before it scans, also with `--dry-run`, with `Error: <path> is not a Zeppelin allow file, so no entry can be added to it: it is a symbolic link, which is not followed; replace the link with a regular file. Fix or remove the file, then run baseline again.`, and the TUI shows its error notification and leaves the findings not allow-listed.
 - Whether the path exists SHALL be judged without following a link, so the refusal covers a dangling link and a link to a directory, and likewise a FIFO, a socket or a directory at the path (reason `cannot be read: ...`); none of them is opened in a way that can block.
 - Editing or removing an entry of a file that became a link after it was loaded SHALL be refused as for any file that can no longer be read, with the file named and the reason given.
+- A file that stops being an allow file, or becomes a link, while `zeppelin baseline` scans SHALL give the same line and exit code as the check before the scan, not an unhandled error.
+- When the write itself fails (the file or its directory is not writable, the disk is full), nothing is written and no temporary file is left. `zeppelin baseline` SHALL print one line on stderr, `Error: no entry can be added to <path>: <system error text>. The file and its directory must be writable; fix that, then run baseline again.`, and exit 1. The TUI SHALL show the error notification `No entry can be added to <path>: <system error text>. The file and its directory must be writable.` and keep running, with the findings not allow-listed. This includes a writable `.zeppelin-allow` in a directory that is not writable (`own-file-no-follow` in `shared-fileutil`).
+
+#### Rule: a location typed in the allow dialog stays inside the scanned directory
+
+The allow dialog lets the user type the directory of the `.zeppelin-allow` to write. The TUI SHALL refuse a typed location when a directory on the way from the scan root to it is a symbolic link, wherever the link points, or when it resolves outside the scan root (`..`, an absolute path elsewhere). Such a link is repository content, and an entry written behind it would put an unmasked `match` where the link points. The dialog SHALL stay open, an error notification SHALL say which link or that the location lies outside the scanned directory, and nothing SHALL be written or created. A directory inside the scan root that does not exist yet is created as before.
 
 The system SHALL write `.zeppelin-allow` files with explicit UTF-8 encoding.
 
@@ -557,6 +563,32 @@ The system SHALL raise an error if `append_allow_entry` is called with a non-ASC
 - **WHEN** the user allow-lists a finding, or a selection of findings, into that file
 - **THEN** the error notification of the rule above names the file and says it is a symbolic link
 - **AND** the link's target is unchanged and the findings stay not allow-listed
+
+#### Scenario: baseline in a directory that is not writable
+
+- **GIVEN** a repository with a finding, a writable root `.zeppelin-allow`, and a repository directory without write permission
+- **WHEN** the user runs `zeppelin baseline --reason "Initial baseline"`
+- **THEN** the command exits 1 with the one-line error giving `Permission denied` and the writable hint
+- **AND** the file is byte-for-byte unchanged, no temporary file is left and no crash report is written
+
+#### Scenario: the TUI in a directory that is not writable
+
+- **GIVEN** a results screen for such a repository
+- **WHEN** the user allow-lists a finding, or a selection of findings
+- **THEN** an error notification gives `Permission denied` and the writable hint, the application keeps running and the findings stay not allow-listed
+
+#### Scenario: a typed location behind a directory link
+
+- **GIVEN** a repository holding `linked`, a symlink to a directory outside the repository
+- **WHEN** the user opens the allow dialog, presses `l`, enters `linked/.zeppelin-allow` and confirms
+- **THEN** an error notification says that `linked` is a symbolic link, and the dialog stays open
+- **AND** no file is created in the outside directory and the finding stays not allow-listed
+
+#### Scenario: a typed location above the scan root
+
+- **GIVEN** the allow dialog with the location `../elsewhere`
+- **WHEN** the user confirms
+- **THEN** an error notification says the location lies outside the scanned directory, and nothing is written
 
 #### Scenario: an append replaces the file atomically
 

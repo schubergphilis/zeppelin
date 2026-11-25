@@ -91,11 +91,20 @@ def open_regular(path: Path) -> BinaryIO | None:
 
 
 def _require_regular(mode: int, path: Path) -> None:
-    """Raise the ``OSError`` for a *path* whose *mode* is not that of a regular file."""
+    """Raise an ``OSError`` that says what *path* is when *mode* is not a regular file's."""
+    if stat.S_ISREG(mode):
+        return
     if stat.S_ISDIR(mode):
         raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
-    if not stat.S_ISREG(mode):
-        raise OSError(errno.EINVAL, "Not a regular file", str(path))
+    if stat.S_ISFIFO(mode):
+        what = "Is a FIFO"
+    elif stat.S_ISSOCK(mode):
+        what = "Is a socket"
+    elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode):
+        what = "Is a device"
+    else:
+        what = "Not a regular file"
+    raise OSError(errno.EINVAL, what, str(path))
 
 
 def read_regular(path: Path, *, follow_symlinks: bool = False) -> bytes:
@@ -105,8 +114,9 @@ def read_regular(path: Path, *, follow_symlinks: bool = False) -> bytes:
     ``.zeppelin-allow``: the caller has to say why a file was not used. Raises
     ``SymlinkedFileError`` when *path* is a symlink, whatever it points to,
     and another ``OSError`` when it is missing, unreadable or not a regular
-    file. The type is decided on the opened descriptor and the open never
-    blocks, so a FIFO with one of those names cannot hang a command.
+    file; its ``strerror`` then says what the path is (a directory, a FIFO, a
+    socket, a device). The type is decided on the opened descriptor and the
+    open never blocks, so a FIFO with one of those names cannot hang a command.
 
     *follow_symlinks* is for the two files of the org directory, a path the
     operator names: a link there is followed, and its target has to be a
@@ -119,10 +129,16 @@ def read_regular(path: Path, *, follow_symlinks: bool = False) -> bytes:
         raise SymlinkedFileError
     try:
         fd = os.open(path, flags)
-    except OSError:
+    except OSError as exc:
         # Replaced by a link after the check above: the open itself refused it.
         if not follow_symlinks and path.is_symlink():
             raise SymlinkedFileError from None
+        try:
+            mode = os.stat(path, follow_symlinks=follow_symlinks).st_mode
+        except OSError:
+            raise exc from None
+        # A socket cannot be opened at all: say that, not the errno text.
+        _require_regular(mode, path)
         raise
     try:
         _require_regular(os.fstat(fd).st_mode, path)

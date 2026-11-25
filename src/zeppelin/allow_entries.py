@@ -346,7 +346,14 @@ def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
 
 
 class NotAnAllowFileError(ValueError):
-    """Raised instead of appending to an existing file that is not an allow file."""
+    """Raised instead of appending to an existing file that is not an allow file.
+
+    ``problem`` is the reason alone, for a caller that words the refusal itself.
+    """
+
+    def __init__(self, allow_file: Path, problem: str) -> None:
+        super().__init__(f"{allow_file} is not a Zeppelin allow file: {problem}")
+        self.problem = problem
 
 
 def append_refusal(allow_file: Path) -> str | None:
@@ -380,14 +387,16 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     cannot be encoded or a failed write leaves no partial entry behind.
 
     Raises :class:`NotAnAllowFileError`, writing nothing, when *allow_file*
-    exists and is not an allow file (see :func:`append_refusal`).
+    exists and is not an allow file (see :func:`append_refusal`), and
+    ``OSError`` when the file or its directory cannot be written; the file
+    is then as it was and no temporary file is left.
     """
     entries = list(entries)
     if not entries:
         return
     problem = append_refusal(allow_file)
     if problem is not None:
-        raise NotAnAllowFileError(f"{allow_file} is not a Zeppelin allow file: {problem}")
+        raise NotAnAllowFileError(allow_file, problem)
 
     try:
         existing = read_regular(allow_file)

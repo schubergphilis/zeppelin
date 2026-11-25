@@ -1359,6 +1359,12 @@ Error: .zeppelin-allow is not a Zeppelin allow file, so no entry can be added to
 
 Entries added to such a file would not be used, and since the file is scanned they would themselves be reported.
 
+`.zeppelin-allow` is replaced through a new file next to it, so the repository directory has to be writable, not only the file. When the write fails the command adds nothing and exits 1:
+
+```
+Error: no entry can be added to .zeppelin-allow: Permission denied. The file and its directory must be writable; fix that, then run baseline again.
+```
+
 ### Example output
 
 ```
@@ -2980,7 +2986,7 @@ The scope controls which findings the allow entry covers by setting the `path` f
 
 #### Storage location
 
-The allow entry is written to `.zeppelin-allow` in the project root by default. Press `l` in the dialog to specify a different location (for example, `src/tests/.zeppelin-allow` to keep entries close to the code they cover).
+The allow entry is written to `.zeppelin-allow` in the project root by default. Press `l` in the dialog to specify a different location (for example, `src/tests/.zeppelin-allow` to keep entries close to the code they cover). The location has to stay inside the scanned directory and must not pass through a symbolic link: otherwise the dialog stays open and an error says why. If the entry cannot be written (the file is [not an allow file](#mechanism-2-zeppelin-allow-files), or the file or its directory is not writable), an error says so and the finding stays active.
 
 #### After accepting
 

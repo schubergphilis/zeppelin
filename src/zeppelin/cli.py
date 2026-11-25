@@ -26,6 +26,7 @@ from zeppelin.allow_entries import (
     AllowEntry,
     ApplyResult,
     NewAllowEntry,
+    NotAnAllowFileError,
     append_allow_entries,
     append_refusal,
     apply_removals,
@@ -217,6 +218,30 @@ def _exit_symlink_refused(e: SymlinkRefusedError) -> NoReturn:
     """
     click.echo(f"Error: {e}", err=True)
     raise SystemExit(255)
+
+
+def _exit_no_entry_added(allow_file: Path, error: NotAnAllowFileError | OSError) -> NoReturn:
+    """Say in one line why ``baseline`` added no entry to *allow_file*, and exit 1.
+
+    The code ``clean`` uses for an allow file it could not rewrite. Nothing
+    was written: the writer refuses before it writes, or replaces the file
+    in one step.
+    """
+    shown = printable_path(allow_file)
+    if isinstance(error, NotAnAllowFileError):
+        # An entry added to it would not be used, and the file is scanned, so
+        # the entry's own match would come back as a new finding.
+        line = (
+            f"Error: {shown} is not a Zeppelin allow file, so no entry can be added to it: "
+            f"{error.problem}. Fix or remove the file, then run baseline again."
+        )
+    else:
+        line = (
+            f"Error: no entry can be added to {shown}: {error.strerror or error}. "
+            "The file and its directory must be writable; fix that, then run baseline again."
+        )
+    click.echo(line, err=True)
+    raise SystemExit(1)
 
 
 def _exit_nothing_to_scan() -> NoReturn:
@@ -1262,14 +1287,7 @@ def baseline(
     allow_file = path.resolve() / ".zeppelin-allow"
     problem = append_refusal(allow_file)
     if problem is not None:
-        # An entry added to it would not be used, and the file is scanned, so
-        # the entry's own match would come back as a new finding.
-        click.echo(
-            f"Error: {printable_path(allow_file)} is not a Zeppelin allow file, so no entry "
-            f"can be added to it: {problem}. Fix or remove the file, then run baseline again.",
-            err=True,
-        )
-        sys.exit(1)
+        _exit_no_entry_added(allow_file, NotAnAllowFileError(allow_file, problem))
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(name)s: %(message)s",
@@ -1316,12 +1334,16 @@ def baseline(
             print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
         sys.exit(0)
 
-    append_allow_entries(
-        allow_file,
-        # The printable spelling: the writer refuses text that is not valid
-        # UTF-8, and it is the spelling allow-list matching compares with.
-        [NewAllowEntry(f.rule_id, escape_undecodable(f.match), reason) for f in new_entries],
-    )
+    try:
+        append_allow_entries(
+            allow_file,
+            # The printable spelling: the writer refuses text that is not valid
+            # UTF-8, and it is the spelling allow-list matching compares with.
+            [NewAllowEntry(f.rule_id, escape_undecodable(f.match), reason) for f in new_entries],
+        )
+    except (NotAnAllowFileError, OSError) as e:
+        # Not writable, or no longer an allow file since the check before the scan.
+        _exit_no_entry_added(allow_file, e)
 
     print(f"Added {len(new_entries)} entries to .zeppelin-allow")
     if already_covered:

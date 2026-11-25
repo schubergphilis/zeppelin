@@ -107,11 +107,9 @@ def _link(kind: str, link: Path, tmp_path: Path, content: str) -> Path | None:
 
 SPECIAL_KINDS = ["fifo", "socket", "directory"]
 any_special = pytest.mark.parametrize("kind", SPECIAL_KINDS)
-_NOT_A_FILE = {
-    "fifo": "Not a regular file",
-    "socket": os.strerror(6),
-    "directory": "Is a directory",
-}
+_NOT_A_FILE = {"fifo": "Is a FIFO", "socket": "Is a socket", "directory": "Is a directory"}
+_NOT_WRITABLE = "The file and its directory must be writable"
+read_only_dirs = pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
 
 
 def _special(kind: str, path: Path) -> None:
@@ -216,8 +214,13 @@ class TestReadRegular:
         (tmp_path / "to-fifo").symlink_to(tmp_path / "fifo")
 
         assert fileutil.read_regular(tmp_path / "link", follow_symlinks=True) == b"content"
-        with pytest.raises(OSError, match="Not a regular file"):
+        with pytest.raises(OSError, match="Is a FIFO"):
             fileutil.read_regular(tmp_path / "to-fifo", follow_symlinks=True)
+
+    def test_device_is_named_as_one(self, tmp_path, no_hang):
+        (tmp_path / "null").symlink_to(os.devnull)
+        with pytest.raises(OSError, match="Is a device"):
+            fileutil.read_regular(tmp_path / "null", follow_symlinks=True)
 
     def test_link_put_in_place_after_the_type_check_is_refused_by_the_open(self, tmp_path):
         """No check-then-open race: the open itself does not follow a link."""
@@ -290,7 +293,7 @@ class TestWriteRegular:
         before = path.lstat().st_mode
         with pytest.raises(OSError) as exc_info:
             fileutil.write_regular(path, b"new")
-        assert exc_info.value.strerror in ("Not a regular file", "Is a directory")
+        assert exc_info.value.strerror == _NOT_A_FILE[kind]
         assert path.lstat().st_mode == before
         assert _names(tmp_path) == ["f"]
 
@@ -915,10 +918,32 @@ class TestBaselineCommand:
         with patch.object(Scanner, "scan", _scan_then_link):
             result = _cli("baseline", str(repo), "--reason", "Test fixture")
 
-        assert result.exit_code != 0
-        assert isinstance(result.exception, NotAnAllowFileError)
+        assert result.exit_code == 1
+        assert result.stderr == (
+            f"Error: {repo / ALLOW} {_NO_ENTRY}: {_REFUSED}. "
+            "Fix or remove the file, then run baseline again.\n"
+        )
         assert "Added" not in result.output
         assert outside.read_text() == "# notes\n"
+
+    @read_only_dirs
+    def test_directory_that_is_not_writable_is_one_line_not_a_crash(self, repo):
+        """The file is replaced through a new file next to it, which needs the directory."""
+        (repo / ALLOW).write_text("# notes\n")
+        repo.chmod(0o555)
+        try:
+            result = _cli("baseline", str(repo), "--reason", "Test fixture")
+        finally:
+            repo.chmod(0o755)
+
+        assert result.exit_code == 1
+        assert result.stderr == (
+            f"Error: no entry can be added to {repo / ALLOW}: Permission denied. "
+            f"{_NOT_WRITABLE}; fix that, then run baseline again.\n"
+        )
+        assert "Added" not in result.output
+        assert (repo / ALLOW).read_text() == "# notes\n"
+        assert _names(repo) == [ALLOW, TOML, "real"]
 
     @any_special
     def test_fifo_socket_or_directory_is_refused_at_once(self, repo, no_hang, kind):
@@ -1076,6 +1101,28 @@ class TestTuiAllowListWrite:
         assert finding.allowed is False
         assert target.read_text() == "# notes\n"
 
+    @read_only_dirs
+    @pytest.mark.parametrize("bulk", [False, True], ids=["one", "selection"])
+    def test_directory_that_is_not_writable_is_an_error_not_a_crash(self, tmp_path, bulk):
+        repo = _repo(tmp_path)
+        (repo / ALLOW).write_text("# notes\n")
+        finding = _finding()
+        repo.chmod(0o555)
+        try:
+            notes = self._allow_from_results(repo, finding, bulk=bulk)
+        finally:
+            repo.chmod(0o755)
+
+        assert notes == [
+            (
+                "error",
+                f"No entry can be added to {repo / ALLOW}: Permission denied. {_NOT_WRITABLE}.",
+            )
+        ]
+        assert finding.allowed is False
+        assert (repo / ALLOW).read_text() == "# notes\n"
+        assert _names(repo) == [ALLOW, "real"]
+
     def test_regular_file_is_written_as_before(self, tmp_path):
         repo = _repo(tmp_path)
         finding = _finding()
@@ -1086,3 +1133,121 @@ class TestTuiAllowListWrite:
         assert finding.allowed is True
         assert read_existing_keys(repo / ALLOW) == {(_RULE, _KEY)}
         assert _names(repo) == [ALLOW, "real"]
+
+
+class TestTuiCustomLocation:
+    """The location typed in the allow dialog stays inside the scanned directory."""
+
+    @staticmethod
+    def _allow_at(repo: Path, finding: Finding, location: str):
+        """Allow-list *finding* at *location* typed in the dialog: (notes, dialog still open)."""
+        from textual.app import App
+        from textual.widgets import Input
+
+        from zeppelin.models import ScanResult
+        from zeppelin.tui.dialogs import AllowListDialog
+        from zeppelin.tui.screens import ResultsScreen
+
+        result = ScanResult(tlp_level=TLPLevel.RED, findings=[finding], suppressed=[])
+        notes: list[tuple[str, str]] = []
+        still_open: list[bool] = []
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(repo, ZeppelinConfig(), result))
+
+        async def _test():
+            app = _DriverApp()
+            async with app.run_test(headless=True, size=(140, 50)) as pilot:
+                await pilot.pause()
+                app.screen.action_allow_list()
+                await pilot.pause()
+                await pilot.press("l")
+                await pilot.pause()
+                location_input = app.screen.query_one("#allowlist-location-input", Input)
+                assert location_input.display
+                location_input.value = location
+                await pilot.press("enter")
+                await pilot.pause()
+                still_open.append(isinstance(app.screen, AllowListDialog))
+                notes.extend((n.severity, n.message) for n in app._notifications)
+
+        asyncio.run(_test())
+        return notes, still_open[0]
+
+    @pytest.mark.parametrize("location", [f"linked/{ALLOW}", "linked", "linked/deeper"])
+    def test_directory_link_out_of_the_repository_is_refused(self, tmp_path, location):
+        repo = _repo(tmp_path)
+        outside = tmp_path / "outside-dir"
+        outside.mkdir()
+        (repo / "linked").symlink_to("../outside-dir")
+        finding = _finding()
+
+        notes, still_open = self._allow_at(repo, finding, location)
+
+        assert notes == [
+            (
+                "error",
+                "No allow file is written at the location you entered: "
+                f"{repo / 'linked'} is a symbolic link, and an allow file is not written "
+                "through a link. Choose a directory inside the scanned repository.",
+            )
+        ]
+        assert still_open, "the dialog stays open so the location can be corrected"
+        assert finding.allowed is False
+        assert _names(outside) == []
+        assert not (repo / ALLOW).exists()
+
+    def test_directory_link_to_a_directory_inside_the_repository_is_refused(self, tmp_path):
+        repo = _repo(tmp_path)
+        (repo / "alias").symlink_to("real")
+        finding = _finding()
+
+        notes, _ = self._allow_at(repo, finding, "alias")
+
+        assert [severity for severity, _ in notes] == ["error"]
+        assert "alias is a symbolic link" in notes[0][1]
+        assert not (repo / "real" / ALLOW).exists()
+
+    @pytest.mark.parametrize("location", ["..", "../outside-dir", "real/../../outside-dir"])
+    def test_location_above_the_scanned_directory_is_refused(self, tmp_path, location):
+        repo = _repo(tmp_path)
+        outside = tmp_path / "outside-dir"
+        outside.mkdir()
+        finding = _finding()
+
+        notes, still_open = self._allow_at(repo, finding, location)
+
+        assert notes == [
+            (
+                "error",
+                "No allow file is written at the location you entered: "
+                f"it lies outside the scanned directory {repo}. "
+                "Choose a directory inside the scanned repository.",
+            )
+        ]
+        assert still_open
+        assert _names(outside) == []
+        assert not (tmp_path / ALLOW).exists()
+
+    def test_absolute_location_outside_is_refused(self, tmp_path):
+        repo = _repo(tmp_path)
+        outside = tmp_path / "outside-dir"
+        outside.mkdir()
+
+        notes, _ = self._allow_at(repo, _finding(), str(outside))
+
+        assert [severity for severity, _ in notes] == ["error"]
+        assert _names(outside) == []
+
+    @pytest.mark.parametrize("location", ["real", f"real/{ALLOW}", "new/dir"])
+    def test_directory_inside_the_repository_is_written_as_before(self, tmp_path, location):
+        repo = _repo(tmp_path)
+        finding = _finding()
+
+        notes, still_open = self._allow_at(repo, finding, location)
+
+        target = repo / location.removesuffix(f"/{ALLOW}") / ALLOW
+        assert [severity for severity, _ in notes] == ["information"]
+        assert not still_open
+        assert read_existing_keys(target) == {(_RULE, _KEY)}
