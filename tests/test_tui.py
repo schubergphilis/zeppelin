@@ -11911,3 +11911,63 @@ class TestResetAndInheritedEntriesMatchARestart:
             "Now overrides the org configuration in .zeppelin.toml: "
             "plugins.structured_pii.name_confidence = 0.7 (org: 0.5)"
         ) in saved[0]
+
+
+class TestResultsScreenFilesNotReadLine:
+    """SPEC tui/scan-results-files-not-read-line."""
+
+    def _make_app(self, result: ScanResult):
+        from textual.app import App
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(Path("/tmp"), ZeppelinConfig(), result))
+
+        return _DriverApp()
+
+    def _note(self, result: ScanResult) -> tuple[bool, str, str]:
+        from textual.widgets import Static
+
+        async def _test():
+            app = self._make_app(result)
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                note = app.screen.query_one("#files-not-read-note", Static)
+                status = app.screen.query_one("#status-bar", Static)
+                return bool(note.display), str(note.render()), str(status.render())
+
+        return _run(_test())
+
+    def test_line_shown(self):
+        from zeppelin.models import FileNotRead
+
+        result = ScanResult(
+            tlp_level=TLPLevel.AMBER,
+            findings=[_finding()],
+            files_not_read=[
+                FileNotRead("assets/icon.png", "binary", ("regex_pii",)),
+                FileNotRead("assets/logo.png", "binary", ("regex_pii",)),
+                FileNotRead("dump.csv", "too_large", ("regex_pii",)),
+            ],
+        )
+        shown, text, status = self._note(result)
+        assert shown
+        assert text == "3 files not read: 2 binary, 1 over the size limit"
+        assert "TLP: AMBER" in status and "1 active" in status
+
+    def test_no_line_when_every_file_was_read(self):
+        result = ScanResult(tlp_level=TLPLevel.AMBER, findings=[_finding()])
+        shown, _text, _status = self._note(result)
+        assert not shown
+
+    def test_line_shown_without_findings(self):
+        from zeppelin.models import FileNotRead
+
+        result = ScanResult(
+            tlp_level=TLPLevel.GREEN,
+            files_not_read=[FileNotRead("logo.png", "binary", ("regex_pii",))],
+        )
+        shown, text, status = self._note(result)
+        assert shown
+        assert text == "1 file not read: 1 binary"
+        assert "TLP: GREEN" in status and "0 active" in status
