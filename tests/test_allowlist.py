@@ -1089,7 +1089,7 @@ class TestAllowListReResolve:
     """Re-calling apply_allow_list additively updates the in-memory finding set
     without touching the scan cache (task 2.3) and without re-executing plugins.
 
-    These tests simulate the TUI's _refresh_after_allowlist_write flow:
+    These tests simulate the TUI's refresh_after_allowlist_write flow:
     1. An initial apply_allow_list call reflects the first allow-file state.
     2. The allow file is mutated on disk (as the TUI does after a write).
     3. A second apply_allow_list call picks up the new entry.
