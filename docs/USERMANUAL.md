@@ -1297,10 +1297,10 @@ Place `.zeppelin-allow` files close to the code they apply to. A root-level `.ze
 **An allow file holds `[[allow]]` entries and nothing else.** Comments are fine, and so is an empty file. Any other top-level key or table (`title = "..."`, `[settings]`), an `allow` that is not a list, or content that is not valid UTF-8 TOML makes the file *not an allow file*: none of its entries is used, and the file is scanned like any other file, because a file that merely has this name could hold anything. The scan says so on stderr, once per file:
 
 ```
-Warning: sub/.zeppelin-allow is not a Zeppelin allow file, so its entries are not used: 1 top-level key other than 'allow' (titl*); an allow file holds only [[allow]] entries
+Warning: sub/.zeppelin-allow is not a Zeppelin allow file, so its entries are not used: 1 top-level key other than 'allow'; an allow file holds only [[allow]] entries
 ```
 
-The reason never repeats the file's text: other keys are counted and shown masked, and invalid TOML is reported by line and column. The warning does not change the exit code. `zeppelin baseline` and the TUI refuse to add an entry to such a file, since it would not be used: fix or remove the file first. A real allow file is trusted, reviewed content: its `match` values, reasons and comments are not scanned. One invalid entry (see below) does not change that; it is reported on its own and the rest of the file applies.
+The reason never repeats the file's text: other keys are counted, not shown, and invalid TOML is reported by line and column. The warning does not change the exit code. `zeppelin baseline` and the TUI refuse to add an entry to such a file, since it would not be used: fix or remove the file first. A real allow file is trusted, reviewed content: its `match` values, reasons and comments are not scanned. One invalid entry (see below) does not change that; it is reported on its own and the rest of the file applies.
 
 **Rule fields:**
 
@@ -1445,7 +1445,7 @@ The command is idempotent: running it a second time does not create duplicate en
 If `<root>/.zeppelin-allow` exists and is [not an allow file](#mechanism-2-zeppelin-allow-files), the command stops before it scans, writes nothing and exits 1, also with `--dry-run`:
 
 ```
-Error: .zeppelin-allow is not a Zeppelin allow file, so no entry can be added to it: 1 top-level key other than 'allow' (titl*); an allow file holds only [[allow]] entries. Fix or remove the file, then run baseline again.
+Error: .zeppelin-allow is not a Zeppelin allow file, so no entry can be added to it: 1 top-level key other than 'allow'; an allow file holds only [[allow]] entries. Fix or remove the file, then run baseline again.
 ```
 
 Entries added to such a file would not be used, and since the file is scanned they would themselves be reported.

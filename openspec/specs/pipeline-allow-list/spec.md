@@ -845,7 +845,7 @@ The system SHALL define an **allow file** as UTF-8 TOML whose top level has no k
 
 #### Rule: a file that is not an allow file
 
-No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect and SHALL NOT repeat text of the file as written, since the content of such a file is untrusted and a key can itself be a secret: for invalid TOML it gives the line and column the parser reports, not the parser's message, which can quote a key; for other top-level keys it gives their number and at most three of them masked the way a finding's match is masked in reports, with non-ASCII and control characters written as escapes; it never holds a value.
+No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect and SHALL NOT repeat text of the file as written, since the content of such a file is untrusted and a key can itself be a secret: for invalid TOML it gives the line and column the parser reports, not the parser's message, which can quote a key; for other top-level keys it gives only their number, since masked output shows no character of text that may be a credential; it never holds a key or a value. The path and the reason SHALL be made terminal-safe wherever they are shown to a person (`terminal-safe-output` in `cli-interface`).
 
 #### Rule: no entry is added to a file that is not an allow file
 
@@ -887,13 +887,13 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 
 - GIVEN `sub/.zeppelin-allow` holding `db_password = "<credential>"` and `api_token = "<credential>"`
 - WHEN allow-list resolution runs
-- THEN an error is reported for the file whose reason says it holds 2 top-level keys other than `allow`, shows them masked as `db_p*******` and `api_*****`, and holds neither credential
+- THEN an error is reported for the file whose reason says it holds 2 top-level keys other than `allow` and holds neither key nor credential
 
 #### Scenario: warning for valid TOML that is not an allow file
 
 - GIVEN `sub/.zeppelin-allow` holding `db_password = "<credential>"` and no `allow` key
 - WHEN the user runs `zeppelin scan --format json --non-interactive`
-- THEN stderr holds one line starting `Warning: ` that names `sub/.zeppelin-allow`, says it is not a Zeppelin allow file and that its entries are not used, and shows the key masked as `db_p*******`, not as written and without its value
+- THEN stderr holds one line starting `Warning: ` that names `sub/.zeppelin-allow`, says it is not a Zeppelin allow file and that its entries are not used, and holds neither the key `db_password` nor its value
 - AND standard output is the JSON report, and the exit code is that of the findings
 
 #### Scenario: an invalid entry in an allow file adds no file warning
@@ -909,7 +909,7 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 - AND `sub2/.zeppelin-allow` declaring a table twice whose name is such a token, so that it is invalid TOML
 - WHEN a non-interactive scan runs
 - THEN the first file's findings are reported with the match masked
-- AND neither warning, on stderr or in the log, holds the token: the first shows it masked, the second gives a line and column
+- AND neither warning, on stderr or in the log, holds the token or a part of it: the first counts the key, the second gives a line and column
 
 #### Scenario: org allow file with another top-level key is not used
 

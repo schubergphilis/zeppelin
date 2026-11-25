@@ -2332,8 +2332,40 @@ class TestFindingInspectorAllowListRefresh:
                 [notice] = app._notifications
                 assert notice.severity == "error"
                 assert "is not a Zeppelin allow file, so no entry can be added" in notice.message
-                assert "(titl*)" in notice.message
+                assert "1 top-level key other than 'allow'" in notice.message
+                assert "title" not in notice.message
                 assert allow_file.read_text() == 'title = "accepted"\n'
+                assert f.allowed is False
+
+        _run(_test())
+
+    def test_refusal_notice_for_a_hostile_directory_name_is_shown_as_written(self, tmp_path):
+        """SPEC terminal-safe-output: a path in the refusal cannot act on the screen."""
+
+        async def _test():
+            from zeppelin.tui.dialogs import AllowListDialog
+
+            (tmp_path / "config.py").write_text("# inspector source context placeholder\n")
+            hostile = tmp_path / "evil\x1b[31m\n[bold]dir"
+            hostile.mkdir()
+            (hostile / ".zeppelin-allow").write_text('title = "accepted"\n')
+            f = _finding(file_path="config.py", line_number=1, match="f4k3_s3cr3t_v4lu3")
+            app = self._make_app(tmp_path, [f])
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("test fixture", hostile, None))
+                await pilot.pause()
+
+                [notice] = app._notifications
+                assert notice.markup is False
+                assert (
+                    "evil\\x1b[31m\\n[bold]dir/.zeppelin-allow is not a Zeppelin" in notice.message
+                )
+                assert "\x1b" not in notice.message
+                assert "\n" not in notice.message
                 assert f.allowed is False
 
         _run(_test())

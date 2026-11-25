@@ -5070,7 +5070,7 @@ class TestCleanOrgSubsumption:
         assert allow_file.read_bytes() == before
         assert "Org-subsumed" not in result.output
         assert "The org allow file is not a Zeppelin allow file" in result.output
-        assert f"{org_allow} — 1 top-level key other than 'allow' (vers***)" in result.output
+        assert f"{org_allow} — 1 top-level key other than 'allow';" in result.output
 
     def test_invalid_org_allow_file_reports_parse_error_and_retains_entries(
         self, runner, tmp_path
@@ -6067,7 +6067,7 @@ class TestCleanReportOutput:
 
         assert result.exit_code == 0
         assert "1 file is not a Zeppelin allow file — left unchanged:" in result.output
-        assert "1 top-level key other than 'allow' (sett****)" in result.output
+        assert "1 top-level key other than 'allow';" in result.output
         assert "Skipped" not in result.output
         assert "Removed" not in result.output
         assert allow_file.read_bytes() == before

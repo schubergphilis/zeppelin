@@ -31,7 +31,6 @@ from pathlib import Path
 from zeppelin.fileutil import decode, open_regular
 from zeppelin.models import AllowSource, Finding
 from zeppelin.pathutil import escape_undecodable
-from zeppelin.redaction import mask
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +56,6 @@ ALLOW_FILENAME = ".zeppelin-allow"
 NOT_AN_ALLOW_FILE = "%s is not a Zeppelin allow file, so its entries are not used: %s"
 
 _TOML_ERROR_POSITION = re.compile(r"\(at (line \d+, column \d+)\)\Z")
-_KEYS_SHOWN = 3
 
 
 def parse_allow_file(data: bytes) -> tuple[list, None] | tuple[None, str]:
@@ -98,15 +96,13 @@ def parse_allow_file(data: bytes) -> tuple[list, None] | tuple[None, str]:
 
 
 def _other_keys_problem(keys: list[str]) -> str:
-    """Say how many top-level keys other than ``allow`` a file holds, masked."""
-    shown = [ascii(mask(key))[1:-1] for key in keys[:_KEYS_SHOWN]]
-    if len(keys) > _KEYS_SHOWN:
-        shown.append("...")
+    """Say how many top-level keys other than ``allow`` a file holds.
+
+    Only the number: a key of such a file can be a credential, and masked
+    output shows no character of one.
+    """
     noun = "1 top-level key" if len(keys) == 1 else f"{len(keys)} top-level keys"
-    return (
-        f"{noun} other than 'allow' ({', '.join(shown)}); "
-        "an allow file holds only [[allow]] entries"
-    )
+    return f"{noun} other than 'allow'; an allow file holds only [[allow]] entries"
 
 
 def is_allow_file(data: bytes) -> bool:
