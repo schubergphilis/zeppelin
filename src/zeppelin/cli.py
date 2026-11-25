@@ -1242,6 +1242,9 @@ def baseline(
     the generated .zeppelin-allow entries before committing. For ongoing
     allow-listing prefer per-finding entries, or use 'zeppelin interactive'.
     """
+    if not reason.strip():
+        # The scanner skips an entry with a blank reason, so writing one covers nothing.
+        raise click.UsageError("--reason must not be blank: every allow entry needs a reason.")
     if _refused_path(path):
         _exit_nothing_to_scan()
     logging.basicConfig(

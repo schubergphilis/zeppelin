@@ -1299,7 +1299,7 @@ zeppelin baseline . --reason "Initial baseline — reviewed 2026-03-13 by team"
 
 | Flag | Description |
 |------|-------------|
-| `--reason TEXT` | **Required.** Justification written to every entry. |
+| `--reason TEXT` | **Required.** Justification written to every entry. A blank reason is refused. |
 | `--dry-run` | Preview what would be written without modifying any file. |
 | `--min-confidence FLOAT` | Only baseline findings at or above this confidence (default: scanner low threshold). |
 

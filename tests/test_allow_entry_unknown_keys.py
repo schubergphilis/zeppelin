@@ -508,6 +508,17 @@ class TestBaseline:
         assert result.exit_code == 0, result.output
         assert "Added 4 entries" in result.output
 
+    @pytest.mark.parametrize("reason", ["", "   ", "\t", " \n "], ids=repr)
+    def test_blank_reason_is_refused_and_nothing_is_written(self, tmp_path, reason):
+        """Baseline must not write entries the scanner then skips."""
+        root = _repo(tmp_path / "repo")
+
+        result = _invoke("baseline", str(root), "--reason", reason)
+
+        assert result.exit_code == 2, result.output
+        assert "--reason must not be blank" in result.output
+        assert not (root / ".zeppelin-allow").exists()
+
 
 # ---------------------------------------------------------------------------
 # zeppelin clean
