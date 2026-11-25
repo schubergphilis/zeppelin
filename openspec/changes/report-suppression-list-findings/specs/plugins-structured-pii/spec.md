@@ -6,6 +6,8 @@ The plugin SHALL suppress a finding when any word from `false_positive_hints` ap
 
 A suppressed finding SHALL NOT be discarded. The plugin SHALL return it as it would without the hint — same rule, location, match and confidence — with `false_positive_hints` set to the boolean `true` in its metadata, so that the pipeline reports it as suppressed (`confidence-determines-trust` in `pipeline-classification`) and it is counted and can be listed. A value that produces no finding without the hint (a placeholder, a value that fails the heuristic) still produces none. The key SHALL NOT be set on a finding no hint matched.
 
+Because the value is processed as without the hint, the findings that follow it in a JSON or YAML file get the line numbers they have without the hint. Before, a skipped value left the line search where it was, and a later finding with the same key could be reported on the line of the skipped value.
+
 #### Scenario: single-word hint suppresses matching value
 
 - GIVEN false_positive_hints configured to ["acme"]
@@ -37,3 +39,11 @@ A suppressed finding SHALL NOT be discarded. The plugin SHALL return it as it wo
 - AND a JSON file with key "name" and a value holding "acme" that the plugin's placeholder rules reject without the hint
 - WHEN the plugin scans
 - THEN no finding is produced for that value
+
+#### Scenario: a hint does not move later findings
+
+- GIVEN false_positive_hints configured to ["acme"]
+- AND a JSON file with a list of two objects on separate lines, the first with `"full_name": "Acme Treasury Desk"` on line 2 and the second with `"full_name": "Jan de Vries"` on line 3
+- WHEN the plugin scans
+- THEN the finding for "Jan de Vries" is on line 3, as it is without the hint
+- AND the finding for "Acme Treasury Desk" is on line 2 with metadata `false_positive_hints` = `true`

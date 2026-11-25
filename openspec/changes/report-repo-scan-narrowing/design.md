@@ -11,10 +11,9 @@ What exists today:
 - A plugin that is switched off is reported: `ScanResult.plugins_skipped`, a warning on stderr, `plugins_skipped` in result-json, a banner in the TUI. The reason code `config` does not say which layer.
 - The files-not-read report added `scan_coverage` to the machine outputs as the parent for statements about what a scan covered, a terminal line above the TLP line, and a TUI note.
 - File discovery prunes a directory that an exclude pattern wholly covers and never looks inside it.
-- gitleaks drops a finding whose value is in `suppress_placeholder_values` inside `_parse_report`; `structured_pii` drops a value that a `false_positive_hints` entry matches before it builds the finding. Neither leaves a trace outside a debug log line.
-- The scan cache stores a finding's metadata as its report projection: only keys the plugin declares public survive, and a string value has the finding's own match masked in it.
+- The change `report-suppression-list-findings`, which this one builds on, makes a finding that a suppression list matches (gitleaks `suppress_placeholder_values`, `structured_pii` `false_positive_hints`) a suppressed finding, and `config.suppressing_option(finding)` names its option.
 
-Constraints: no new required step and no output for a repository that narrows nothing; the result-json payload carries no repository content; the cache is untrusted input; `match_redacted` and `match_length` do not change; at most ten spec deltas per change, which is why the rules for the configuration's record sit in the `scan-result-narrowing` requirement of `shared-data-models` and not in a requirement of their own in `shared-config`.
+Constraints: no new required step and no output for a repository that narrows nothing; the result-json payload carries no repository content; the cache is untrusted input; `match_redacted` and `match_length` do not change.
 
 ## Goals / Non-Goals
 
@@ -29,7 +28,7 @@ Constraints: no new required step and no output for a repository that narrows no
 - Forbidding, refusing or warning about any setting; changing an exit code or the TLP level.
 - Reporting what the org layer or the command line narrowed (decision 1).
 - Listing excluded files, exclude patterns, hints or any other configured value (decision 9).
-- The dashboard page. `zeppelin clean` and `zeppelin baseline` do not print the report, and what `clean` and the allow-list screen call stale does not change (decision 7).
+- The dashboard page. `zeppelin clean` and `zeppelin baseline` do not print the report.
 - Attributing a suppressed finding to the single list entry that matched it (decision 7).
 
 ## Decisions
@@ -92,7 +91,7 @@ The settings screen edits the merged configuration in memory and hands it to the
 | `gitleaks` `binary`, `extra_args` | not settable by a repository | not reported |
 | `gitleaks` `timeout` | no: too short a time fails the scan | not reported |
 | `gitleaks` `min_confidence` | yes, when lowered (it is a floor) | option, `lowered` |
-| `gitleaks` `suppress_placeholder_values` | yes, when an entry is added | option, `added`; findings as suppressed (decision 7) |
+| `gitleaks` `suppress_placeholder_values` | yes, when an entry is added | option, `added`; its findings in `findings_suppressed` (decision 7) |
 | `infrastructure` `internal_domains` | yes, when an inherited domain is removed (the list replaces) | option, `removed` |
 | `infrastructure` `flag_common_defaults`, `flag_well_known_dns` | yes, when switched off against the inherited value | option, `disabled` |
 | `presidio_pii` `enabled_entities`, `languages` | yes, when an inherited entry is removed | option, `removed` |
@@ -102,10 +101,12 @@ The settings screen edits the merged configuration in memory and hands it to the
 | `presidio_pii` `technical_terms_exclude`, `false_positive_hints_exclude` | no: they remove penalties | not reported |
 | `structured_pii` five `*_confidence` values, `sibling_boost_per_key`, `sibling_boost_cap` | yes, when lowered | option, `lowered` |
 | `structured_pii` `pii_dataset_threshold` | no: it sets a display flag | not reported |
-| `structured_pii` `false_positive_hints` | yes, when an entry is added | option, `added`; findings as suppressed (decision 7) |
+| `structured_pii` `false_positive_hints` | yes, when an entry is added | option, `added`; its findings in `findings_suppressed` (decision 7) |
 | `test_plugin` `count` | yes, when a limit is set or lowered | option, `lowered` |
 
-An option without an entry is reported as `changed` whenever the repository's value differs from the inherited one: over-reporting is the safe side. A test walks the `config_schema()` of every built-in plugin and fails when an option has no entry, so adding an option forces the decision.
+An option without an entry is reported as `changed` whenever the repository's value differs from the inherited one: over-reporting is the safe side. That holds for a plugin option, for a `[context_adjustment]` key and for a top-level key alike, so every table is explicit: the context-adjustment table names all of its fields, numbers included. A test walks the `config_schema()` of every built-in plugin, the fields of `ThresholdConfig` and `ContextAdjustmentConfig` and the managed top-level keys, and fails when one has no entry, so adding an option forces the decision.
+
+Order. `plugins_disabled` is sorted by name. The detectors of a plugin keep the order of the `choices` of its schema option, whatever the order of the inherited list. `options` follows the order `plugins.enabled`, top-level keys, thresholds, context adjustment, plugin options by plugin name and schema order; the scan puts `exclude_paths` in front. Nothing is built from a set without sorting, so two runs give the same arrays.
 
 Comparison rules: numbers by `<` and `>`; a limit set where the inherited value is `None` counts as `lowered`; lists as sets of their entries, compared exactly (a differently spelled entry counts as added, the safe side); an `enabled_detectors` of `None` is the plugin's full choice list. The legacy `gitleaks` key `confidence` has the direction of `min_confidence` and is recorded under the key the file uses, `plugins.gitleaks.confidence`, so the path points at a line of the file; it is compared with the inherited `confidence`, else with the default of `min_confidence`.
 
@@ -124,7 +125,7 @@ The scanner splits the exclude patterns in effect into the repository's own (`co
 
 `files_excluded` is the size of that set, after removing the files the user named as targets. A set and not a counter because an explicit-target scan can walk overlapping directories. In a `changed_files` scan the same test is applied to the changed paths that the patterns drop.
 
-Cost. Nothing changes for a repository without own patterns: a scan of this repository and of the private sample corpus walks exactly as before. For an own-excluded subtree the price is one directory enumeration and one name test per file, no `stat`, no open and no read; a plain enumeration of 33,000 files takes 40 ms on the development machine. Matching every counted file against every pattern of the rest instead costs about 40 µs per file with the current matcher (4 s for 100,000 files), which is why the name test exists. Task 2.4 measures the implemented walk on a generated tree of 100,000 excluded files and on the two real trees and records the numbers here:
+Cost. Nothing changes for a repository without own patterns: a scan of this repository and of the private sample corpus walks exactly as before. For an own-excluded subtree the price is one directory enumeration and one name test per file, no `stat`, no open and no read; a plain enumeration of 33,000 files takes 40 ms on the development machine. Matching every counted file against every pattern of the rest instead costs about 40 µs per file with the current matcher (4 s for 100,000 files), which is why the name test exists. Task 3.4 measures the implemented walk on a generated tree of 100,000 excluded files and on the two real trees and records the numbers here:
 
 | Tree | Walk today | Walk with the count |
 |---|---|---|
@@ -140,31 +141,15 @@ Cost. Nothing changes for a repository without own patterns: a scan of this repo
 
 gitleaks filters history findings by the same patterns, and a path in history need not exist any more, so it cannot be counted as a file. When the repository has own patterns and the scan covered history, `exclude_paths` is listed even with `files_excluded` 0. Otherwise a deleted file with a secret under an own pattern would again be hidden without a trace.
 
-### 7. A finding that a suppression list matches becomes a suppressed finding
+### 7. Findings suppressed by a list the repository extended
 
-The maintainer decided that such findings are counted as suppressed and listed with `--show-suppressed`. The plugin has to hand the finding to the pipeline, and the pipeline has to know it.
+`findings_suppressed` counts the suppressed findings for which `suppressing_option()` names an option that is in the record's `options`: the repository added an entry to that list, and the plugin ran. A scan in which only inherited entries exist (the built-in placeholder list, an org hint) counts nothing and stays quiet, although its suppressed findings are listed as such.
 
-**Marker.** The plugin sets `metadata[<option key>] = True` (`suppress_placeholder_values`, `false_positive_hints`) and declares the key in `public_metadata_keys`. A table in `config.py` names the suppression lists per plugin; `suppressing_option(finding)` returns `plugins.<plugin>.<option>` when the finding of that plugin holds the boolean `True` under such a key, else `None`. It is the one function the scanner and the renderers use.
-
-- *Why a boolean and not the option name as text.* The projection masks the finding's own match inside every string value, and the cache stores the projection. A value of `placeholder` under a key whose text is `suppress_placeholder_values` would come back from the cache as a different string. A boolean passes unchanged.
-- *Why not a new field on `Finding`.* The cache would need a new key and a new format version, and every cache would be rebuilt, for one flag that metadata already carries safely.
-- *Untrusted cache.* A forged entry can mark a real finding. That is weaker than what a forged entry can already do (leave the finding out), and the marked finding is still counted.
-
-**Pipeline.** After exact-ID deduplication and CSV column assignment, and before the pre-deduplication snapshot is taken, the scanner takes the marked findings out. They get trust level SUPPRESSED and are appended to `ScanResult.suppressed` at the end. They do not enter cross-plugin deduplication: a marked gitleaks finding with a higher confidence must not win over the unmarked `secrets_regex` finding for the same value and take it into the suppressed list. They do not enter context adjustment, the allow list or confidence filtering either.
-
-Consequences of being in `suppressed`: every suppressed count includes them (`counts.suppressed`, the summary line, `summary.suppressed` in result-json, `counts_by_rule.suppressed`).
-
-What must not change with it: allow-entry staleness. `zeppelin clean` judges it from the pre-deduplication set and the allow-list screen from the findings and the suppressed list, and both are specified on the fact that a value a suppression list matches produces no finding (`cleanup-stale-requires-trustworthy-scan` refuses stale removal for an org-contributed hint for exactly that reason). So the marked findings are taken out before the snapshot, and the two places that pass `result.suppressed` to `mark_stale_entries` pass only the findings that are not marked. An entry that covers only a placeholder value stays stale, as it is today. The `baseline` note about findings below the threshold likewise counts only those: it tells the user to use `--min-confidence`, which cannot reach a marked finding.
-
-**The built-in placeholder list too.** The rule is per option, not per layer: a gitleaks finding with the value `CHANGEME` is a suppressed finding in every repository. It is what the issue asks for ("count findings dropped by `suppress_placeholder_values` as suppressed"), and two code paths for one option would be the kind of special case this change removes. The narrowing report stays quiet about it: it reports the option only when the repository added an entry.
-
-**`structured_pii`.** The hint test moves from "skip the value" to "remember that a hint matched"; the finding is then built exactly as without the hint, and the flag is added. A value that yields no finding for another reason still yields none. `presidio_pii` hints are a confidence penalty, not a drop, and stay an option of the table.
-
-**Attribution.** `findings_suppressed` counts the marked findings whose option is in the record's `options`. It does not single out the entry that matched: when the repository adds one hint next to five of the org, a finding matched by an org hint is counted too. Telling them apart would need the matching entry on the finding, which is repository content that must not travel with it. The count errs on the side of reporting.
+The count does not single out the entry that matched: when the repository adds one hint next to five of the org, a finding matched by an org hint is counted too. Telling them apart would need the matching entry on the finding, which is repository content that must not travel with it. The count errs on the side of reporting.
 
 ### 8. The cache
 
-No format change. Counts of excluded files come from discovery, options from the configuration, and a marked `structured_pii` finding is stored and replayed like any finding, so a warm cache gives the same record. gitleaks is not cached. The version of `structured_pii` goes from 0.2.2 to 0.3.0 and of `gitleaks` from 0.4.0 to 0.5.0: the set of findings they return changes, and the cache key includes the version, so entries written before are not replayed.
+Nothing changes in the cache, and no plugin version: no plugin returns anything different. Counts of excluded files come from discovery, options from the configuration, and a finding suppressed by a list is stored and replayed like any finding (first change), so a warm cache gives the same record.
 
 ### 9. Output shape
 
@@ -196,7 +181,6 @@ No format change. Counts of excluded files come from discovery, options from the
 - **Enough for the dashboard:** a boolean to flag a repository, the excluded-file count to set against the scanned files, the names of what was switched off, and the option paths for a detail view.
 - **SARIF** gets `scanCoverage.narrowedByRepoConfig` with camelCase members. The issue names the terminal, the two JSON outputs and the TUI; SARIF is added because a result format without the record would be the one place where narrowing still leaves no trace, and `scanCoverage` is already there.
 - **`schema_version` stays 1**: the member is additive, as `files_not_read` was.
-- A suppressed finding in `--format json` gets `suppressed_by` with the option path, present only on such a finding, like `allow_source`.
 
 ### 10. Terminal and TUI wording
 
@@ -210,22 +194,18 @@ Quiet means: no repository file, or a file whose values narrow nothing (a patter
 
 The TUI results screen shows the sentence without the hint in a `Static` with id `scan-narrowing-note`, styled like the files-not-read note (muted, not the orange of a warning), between the skipped-plugins banner and that note.
 
-With `--show-suppressed` a marked finding is followed by `suppressed by <option path>`; the rich heading becomes `Suppressed findings:` because "below confidence threshold" is no longer true of every entry.
-
 ### 11. Scan modes
 
 The record describes the scan that ran. Full scan: the tree. `--changed-since`: the changed files the own patterns dropped; the other members do not depend on the mode. Two or more paths: files under the named directories, a named file is scanned as named and never counted. Single file: no file count. The no-plugins early return carries the record as well, since "every plugin switched off" is the strongest narrowing there is.
 
 ## Risks / Trade-offs
 
-- [The suppressed count goes up for repositories with placeholder values, without any configuration change] → It is the decided behaviour and adds no line; documented in the user manual and called out for the release notes.
-- [A large subtree under an own pattern is walked] → Enumeration and `lstat` only; measured in task 2.4; unchanged for everyone without own patterns.
+- [A large subtree under an own pattern is walked] → Enumeration only, no `stat` and no read; measured in task 3.4; unchanged for everyone without own patterns.
 - [A future option is added without a direction] → It is reported as `changed`, and the schema test fails until it is classified.
 - [`findings_suppressed` can include findings an inherited entry matched] → Stated in the spec and the manual; the alternative puts repository content on the finding.
 - [The hint shorthand appears under two plugin option paths, not under the key the user wrote] → Documented next to the shorthand.
 - [A configuration built in code reports nothing] → Intended: there is no repository layer; library users who load with `load_config` get the record.
-- [A later caller reads `result.suppressed` as "below the threshold"] → `suppressing_option()` is the one test; the three existing callers that mean "below the threshold" (the two stale markings, the `baseline` note) use it, each with a test.
 
 ## Migration Plan
 
-No migration. The first scan after the upgrade re-runs `structured_pii` for every file (version bump). Rolling back restores the old behaviour; a cache written by this version is ignored by the older plugin version in the same way.
+No migration: the change adds output and reads nothing new. Rolling back removes the added member and the line.

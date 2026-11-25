@@ -27,7 +27,7 @@ A marked finding is taken out after exact-ID deduplication and CSV column assign
 #### Rule: what counts a marked finding and what does not
 
 - Every count of suppressed findings includes it: `counts`, the summary line and the machine outputs.
-- It is not part of the retained pre-deduplication set (`pre-dedup-finding-retention` in `pipeline-scanning`) and is not looked at when an allow entry is judged stale, by `zeppelin clean` or by the allow-list management screen. For those, a value a suppression list matches produces no finding, exactly as when the plugin discarded it; `cleanup-stale-requires-trustworthy-scan` in `pipeline-allow-cleanup` keeps its refusal for a hint the org layer contributes.
+- It is not part of the retained pre-deduplication set (`pre-dedup-finding-retention` in `pipeline-scanning`) and is not looked at when an allow entry is judged stale, by `zeppelin clean` or by the allow-list management screen (`allow-list-mgmt-stale-definition` in `tui`). For those, a value a suppression list matches produces no finding, exactly as when the plugin discarded it; `cleanup-stale-requires-trustworthy-scan` in `pipeline-allow-cleanup` keeps its refusal for a hint the org layer contributes.
 - The note of `zeppelin baseline` about findings below the confidence threshold counts only those, not marked findings: `--min-confidence` cannot include a marked finding.
 
 #### Scenario: confidence at high threshold is CONFIRMED
@@ -97,12 +97,6 @@ A marked finding is taken out after exact-ID deduplication and CSV column assign
 - GIVEN a marked finding and a `.zeppelin-allow` entry that matches it
 - WHEN the scan completes
 - THEN the finding is in the suppressed list and the allowed count is 0
-
-#### Scenario: marked finding is not retained for cleanup
-
-- GIVEN a scanner asked to retain the pre-deduplication set, and a plugin that returns a marked finding and an unmarked one
-- WHEN the scan completes
-- THEN the retained set holds the unmarked finding only
 
 #### Scenario: an allow entry that covers only a marked finding is stale
 

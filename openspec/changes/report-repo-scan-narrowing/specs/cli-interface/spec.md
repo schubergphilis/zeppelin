@@ -22,8 +22,8 @@ One option reads `1 setting`. When every part is zero the colon and the parts ar
 With `--verbose` the hint in brackets is left out and one line per option follows the line, in the order of the record: `exclude_paths`, `plugins.enabled`, the other top-level options, `[thresholds]`, `[context_adjustment]`, then the plugin options by plugin name. A line is two spaces, the option's TOML path, a colon and what it did:
 
 - `exclude_paths`: the number of files (`  exclude_paths: 12 files excluded`), or `patterns added` when no file counts;
-- `plugins.enabled`: the plugins (`  plugins.enabled: gitleaks, presidio_pii off`);
-- an `enabled_detectors` option: the detectors (`  plugins.regex_pii.enabled_detectors: bsn, iban off`);
+- `plugins.enabled`: the plugins, by name (`  plugins.enabled: gitleaks, presidio_pii off`);
+- an `enabled_detectors` option: the detectors, in the order of the record (`  plugins.regex_pii.enabled_detectors: bsn, iban off`);
 - any other option: its change in words — `raised`, `lowered`, `entries added`, `entries removed`, `switched on`, `switched off` or `changed` (`  thresholds.medium: raised`).
 
 Every line is printed in its terminal-safe spelling (`terminal-safe-output`).
@@ -34,8 +34,8 @@ Every line is printed in its terminal-safe spelling (`terminal-safe-output`).
 
 - `narrowed`: `true` when `options` is not empty;
 - `files_excluded`: integer;
-- `plugins_disabled`: array of plugin names;
-- `detectors_disabled`: object from plugin name to an array of detector names;
+- `plugins_disabled`: array of plugin names, ordered by name;
+- `detectors_disabled`: object from plugin name to an array of detector names, both in the order of the record (plugins by name, detectors as the plugin's schema lists them);
 - `findings_suppressed`: integer;
 - `options`: array of objects with `option` (the TOML path) and `change` (the change code), in the order of the record.
 
@@ -255,82 +255,3 @@ The `files_not_read` object is present in every machine output of every scan, wi
 - GIVEN a repository with a binary file
 - WHEN the user runs `zeppelin scan --format json`
 - THEN stdout is one valid JSON document and stderr has no line about files that were not read
-
-### Requirement: show-suppressed-flag
-
-The flag is named `--show-suppressed` to match the data-model term (`TrustLevel.SUPPRESSED`, JSON top-level `suppressed` key, `result.suppressed` collection). It replaces the previously-named `--show-low-confidence` flag, which has been removed. There is no hidden alias: passing `--show-low-confidence` SHALL result in the standard Click "no such option" error.
-
-The system SHALL accept a `--show-suppressed` flag on the `scan` command.
-
-The system SHALL hide suppressed findings from terminal output by default.
-
-The system SHALL display suppressed findings in terminal output when `--show-suppressed` is specified.
-
-The system SHALL include a top-level `suppressed` key in JSON output when `--show-suppressed` is specified. Without the flag, the top-level `suppressed` key is omitted.
-
-When `--group-by` is also specified, `--show-suppressed` SHALL have no effect on the top-level JSON output — suppressed findings are always emitted inside `findings.suppressed` and the top-level `suppressed` key is never present. A note SHALL be written to stderr when both flags are passed together.
-
-The `--show-suppressed` flag controls whether suppressed findings appear in output. A finding is suppressed when its confidence is below `thresholds.low`, or when a suppression list of a plugin suppressed it (`confidence-determines-trust` in `pipeline-classification`); both have `TrustLevel.SUPPRESSED`.
-
-A finding that a suppression list suppressed SHALL name its option wherever it is shown. In terminal output the words `suppressed by` and the option's TOML path follow the finding (`suppressed by plugins.gitleaks.suppress_placeholder_values`). In JSON output the finding object has a `suppressed_by` member holding that path, in the top-level `suppressed` array and in `findings.suppressed` with `--group-by`. A finding that is suppressed for its confidence has no `suppressed_by` member.
-
-#### Scenario: suppressed findings hidden by default
-
-- GIVEN a scan with suppressed findings
-- WHEN the user runs `zeppelin scan`
-- THEN suppressed findings are not shown in the output
-
-#### Scenario: suppressed findings shown with flag
-
-- GIVEN a scan with suppressed findings
-- WHEN the user runs `zeppelin scan --show-suppressed`
-- THEN suppressed findings appear in the output with a `[suppressed]` prefix (plain) or dimmed styling (rich)
-
-#### Scenario: JSON includes suppressed when flagged
-
-- GIVEN a scan with suppressed findings
-- WHEN the user runs `zeppelin scan --format json --show-suppressed`
-- THEN the JSON output contains a top-level `suppressed` key with serialized findings
-
-#### Scenario: show-suppressed with group-by emits note to stderr
-
-- GIVEN a scan with suppressed findings
-- WHEN the user runs `zeppelin scan --format json --group-by rule --show-suppressed`
-- THEN a note is written to stderr explaining that `--show-suppressed` has no additional effect when combined with `--group-by`
-- AND the top-level `suppressed` key is not present in the JSON output
-- AND the suppressed findings appear in `findings.suppressed`
-
-#### Scenario: old --show-low-confidence name is removed
-
-- GIVEN any scan invocation
-- WHEN the user runs `zeppelin scan --show-low-confidence`
-- THEN the CLI exits non-zero with Click's standard `"No such option '--show-low-confidence'."` error
-- AND the system SHALL NOT silently accept the old name via any alias, env-var fallback, or warn-and-continue path
-- AND the error MAY include a Click "Did you mean" suggestion; the exact suggestion content is determined by Click's edit-distance algorithm and is NOT asserted here (empirically, Click 8.4.1 suggests `--show-allowed` for this input — the renamed flag `--show-suppressed` is reachable through `zeppelin scan --help` rather than through the suggestion).
-
-#### Scenario: a finding suppressed by a suppression list names its option (plain)
-
-- GIVEN a scan with one finding below `thresholds.low` and one finding that `plugins.gitleaks.suppress_placeholder_values` suppressed
-- WHEN the user runs `zeppelin scan --non-interactive --show-suppressed`
-- THEN both are shown with the `[suppressed]` prefix
-- AND only the second line ends with `suppressed by plugins.gitleaks.suppress_placeholder_values`
-
-#### Scenario: a finding suppressed by a suppression list names its option (rich)
-
-- GIVEN the same scan
-- WHEN the user runs `zeppelin scan --show-suppressed`
-- THEN the entry of the second finding holds `suppressed by plugins.gitleaks.suppress_placeholder_values`
-
-#### Scenario: JSON names the option
-
-- GIVEN the same scan
-- WHEN the user runs `zeppelin scan --format json --show-suppressed`
-- THEN the object of the second finding in `suppressed` has `suppressed_by` `plugins.gitleaks.suppress_placeholder_values` and `trust_level` `suppressed`
-- AND the object of the first finding has no `suppressed_by` member
-- AND `counts.suppressed` is 2
-
-#### Scenario: hidden by default like every suppressed finding
-
-- GIVEN a scan whose only finding was suppressed by a suppression list
-- WHEN the user runs `zeppelin scan --non-interactive`
-- THEN the finding is not shown and the summary reads `0 active, 0 accepted, 1 suppressed`
