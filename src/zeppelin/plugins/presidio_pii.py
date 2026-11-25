@@ -5,6 +5,8 @@ Complements regex_pii which handles structured PII (national IDs, email, phone, 
 
 Requires a spaCy model: python -m spacy download en_core_web_lg
 (presidio-analyzer is a hard dependency of zeppelin and is always installed.)
+A model is used only as an installed package: a scan never downloads one and
+never loads one from a directory.
 
 Confidence model — evidence-based, not score-derived:
 
@@ -390,6 +392,40 @@ def _normalise_hint_entries(raw: list[str]) -> set[tuple[str, ...]]:
 
 
 # ---------------------------------------------------------------------------
+# spaCy models: installed packages only
+# ---------------------------------------------------------------------------
+
+# Letters only, so a model name derived from a code cannot name a path.
+_LANGUAGE_CODE_RE = re.compile(r"[a-z]{2,3}")
+
+_DISABLE_HINT = (
+    "scan without person-name detection (CLI: --disable-plugin presidio_pii; TUI: Settings screen)"
+)
+
+
+def _model_installed(model_name: str) -> bool:
+    """Whether ``model_name`` is an installed package.
+
+    Presidio's download check and ``spacy.load`` ask the same function, so a
+    model that passes here is neither downloaded nor looked up as a path.
+    """
+    import spacy.util
+
+    return spacy.util.is_package(model_name)
+
+
+def _install_commands(model_names: list[str], flags: str = "") -> str:
+    return " and ".join(f"`python -m spacy download {name}{flags}`" for name in model_names)
+
+
+def _wording(model_names: list[str]) -> tuple[str, str, str]:
+    """Subject, verb and pronoun for one model or several."""
+    if len(model_names) == 1:
+        return "spaCy model", "is", "it"
+    return "spaCy models", "are", "them"
+
+
+# ---------------------------------------------------------------------------
 # Process-wide NLP engine cache
 # ---------------------------------------------------------------------------
 # A spaCy pipeline for en_core_web_lg costs ~600 MB of RSS, almost all of it
@@ -429,7 +465,11 @@ def _shared_nlp_engine(models: tuple[tuple[str, str], ...]) -> Any:
     stores a result only on successful return, so a failed engine build is
     never memoised as a success and the next call retries it.
     ``_init_analyzer`` depends on that to keep raising ``PluginInitError`` for
-    a missing model.
+    a model that cannot be loaded.
+
+    Callers pass only models that ``_model_installed`` accepted: Presidio
+    downloads a model that is not a package, and spaCy loads a directory of
+    that name.
     """
     from presidio_analyzer.nlp_engine import NlpEngineProvider
 
@@ -459,11 +499,8 @@ class PresidioPiiPlugin:
     """
 
     name = "presidio_pii"
-    # 0.3.2: strict-init replaces graceful-degradation. Bumped to invalidate
-    # caches written by the old code, where an unavailable plugin returned (and
-    # cached) empty findings; replaying those under strict-init would silently
-    # skip presidio for unchanged files — the exact failure mode this prevents.
-    version = "0.3.3"
+    # The scan cache replays only results stored under this exact version.
+    version = "0.4.0"
     categories: ClassVar[list[Category]] = [Category.PII]
     # Values printed in reports (see zeppelin.redaction): the entity type and
     # recognizer name (fixed vocabularies), scores, counts and a flag. None of
@@ -540,7 +577,10 @@ class PresidioPiiPlugin:
                 key="languages",
                 type="list[str]",
                 default=["en"],
-                description="Languages for NER model (e.g., en, nl, de)",
+                description=(
+                    "Language codes for the NER models (e.g., en, nl, de). "
+                    "Each needs its spaCy model installed."
+                ),
             ),
             ConfigOption(
                 key="technical_terms",
@@ -676,13 +716,18 @@ class PresidioPiiPlugin:
         if self._analyzer is not None:
             return
 
+        models = self._resolve_models()
+        model_names = [model for _, model in models]
+
         try:
             from presidio_analyzer import AnalyzerEngine
 
-            models = tuple((lang, self._get_model_name(lang)) for lang in self._languages)
+            self._require_installed(models)
             nlp_engine = _shared_nlp_engine(models)
             self._analyzer = AnalyzerEngine(nlp_engine=nlp_engine)
             logger.info("Presidio initialized with languages=%s", self._languages)
+        except PluginInitError:
+            raise
         except ImportError as e:
             # presidio-analyzer is a hard runtime dependency. A failed import
             # means a broken install, not a degraded-but-running state — surface
@@ -699,19 +744,59 @@ class PresidioPiiPlugin:
             code = "unknown" if e.code is None else e.code
             raise PluginInitError(
                 self.name,
-                f"spaCy model auto-download failed (exit code {code}). "
-                f"Install models manually, e.g. python -m spacy download en_core_web_lg",
+                f"Presidio NLP engine exited during initialization (exit code {code})",
             ) from e
         except OSError as e:
+            subject, verb, pronoun = _wording(model_names)
+            # --force-reinstall: the installer leaves a package of the same version alone.
             raise PluginInitError(
                 self.name,
-                f"spaCy model not loadable: {e}. Install: python -m spacy download en_core_web_lg",
+                f"{subject} {', '.join(model_names)} {verb} installed but could not be "
+                f"loaded: {e}. Reinstall {pronoun} with "
+                f"{_install_commands(model_names, ' --force-reinstall')}",
             ) from e
         except Exception as e:
             raise PluginInitError(
                 self.name,
                 f"Presidio NLP engine failed to initialize: {e}",
             ) from e
+
+    def _resolve_models(self) -> tuple[tuple[str, str], ...]:
+        """Map ``languages`` to ``(lang_code, model_name)`` pairs.
+
+        Raises PluginInitError for an empty list or an entry that is not a
+        language code.
+        """
+        if not self._languages:
+            raise PluginInitError(
+                self.name,
+                "[plugins.presidio_pii] languages is empty: list at least one language "
+                f'code such as "en", or {_DISABLE_HINT}',
+            )
+        for lang in self._languages:
+            if not isinstance(lang, str) or not _LANGUAGE_CODE_RE.fullmatch(lang):
+                raise PluginInitError(
+                    self.name,
+                    f"invalid entry {lang!r} in [plugins.presidio_pii] languages: expected "
+                    'a language code of two or three lowercase letters, such as "en", '
+                    '"nl" or "de"',
+                )
+        return tuple((lang, self._get_model_name(lang)) for lang in self._languages)
+
+    def _require_installed(self, models: tuple[tuple[str, str], ...]) -> None:
+        """Raise PluginInitError naming every model that is not an installed package."""
+        missing = [(lang, model) for lang, model in models if not _model_installed(model)]
+        if not missing:
+            return
+        named = ", ".join(f"{model} (language {lang!r})" for lang, model in missing)
+        model_names = [model for _, model in missing]
+        subject, verb, pronoun = _wording(model_names)
+        raise PluginInitError(
+            self.name,
+            f"{subject} {named} {verb} not installed, and Zeppelin never downloads a model "
+            f"during a scan. Install {pronoun} with {_install_commands(model_names)}, "
+            f"or {_DISABLE_HINT}",
+        )
 
     def _get_model_name(self, lang_code: str) -> str:
         """Get the spaCy model name for a language code."""
