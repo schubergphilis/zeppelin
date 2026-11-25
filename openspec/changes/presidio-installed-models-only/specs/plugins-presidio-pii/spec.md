@@ -14,7 +14,7 @@ The model name is derived from the code alone: `en` â†’ `en_core_web_lg`, `nl` â
 
 #### Rule: no download and no install
 
-While it initializes and scans, the plugin SHALL NOT call spaCy's downloader, SHALL NOT start an installer or any other process, and SHALL NOT open a network connection. This holds for the default model `en_core_web_lg` exactly as for a model named by the repository's or the org's configuration: the default model has no exception.
+To obtain a model, the plugin SHALL NOT call spaCy's downloader, SHALL NOT start an installer or any other process, and SHALL NOT open a network connection. This holds for the default model `en_core_web_lg` exactly as for a model named by the repository's or the org's configuration: the default model has no exception.
 
 #### Rule: no model from a path
 
@@ -27,6 +27,10 @@ The PluginInitError message SHALL name every missing model with its language cod
 #### Boundary: what "installed" means
 
 A model is installed when the Python interpreter running Zeppelin finds a distribution of that name on its import path. The `zeppelin` command does not put the working directory or the scanned tree on that path. A caller that embeds Zeppelin with the scanned repository on its import path has already let that repository supply any module, Zeppelin's own included; this requirement does not defend against that.
+
+#### Boundary: models only
+
+This requirement is about how a model is obtained. It makes no statement about recognizers that a configuration enables beyond the default `PERSON`: what those do while they analyse text is theirs (Presidio's e-mail recognizer, for one, has its domain library fetch a public-suffix list when its cache is empty).
 
 #### Boundary: model version
 
@@ -41,7 +45,7 @@ The check runs each time the plugin is asked to scan, before the first file is r
 - GIVEN `en_core_web_lg` is not an installed package and `languages` is not configured
 - WHEN scan() is called
 - THEN PluginInitError is raised with plugin_name == "presidio_pii" and a message that names `en_core_web_lg` and contains `python -m spacy download en_core_web_lg` and `--disable-plugin presidio_pii`
-- AND spaCy's downloader is not called, no process is started and no network connection is opened
+- AND with the default `enabled_entities`, spaCy's downloader is not called, no process is started and no network connection is opened
 - AND no NLP engine is built
 
 #### Scenario: repository-set language whose model is missing
@@ -76,7 +80,7 @@ The check runs each time the plugin is asked to scan, before the first file is r
 
 #### Scenario: entry that is not a language code
 
-- GIVEN `languages` holds one of "acme", "EN", "e", "en_core_web_lg", "blank:en", "../models/en", "/srv/models/en", "en/", "" or " en"
+- GIVEN `languages` holds one of "acme", "EN", "e", "en_core_web_lg", "blank:en", "../models/en", "/srv/models/en", "en/", "", " en", or "en" followed by a newline
 - WHEN scan() is called
 - THEN PluginInitError is raised with a message naming `[plugins.presidio_pii] languages` and the rejected entry
 - AND no installed-package lookup, model load or NLP engine build takes place

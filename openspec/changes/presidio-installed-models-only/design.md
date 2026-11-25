@@ -46,7 +46,7 @@ and `spacy.load(name)` tries, in order: the `blank:` prefix, `is_package(name)` 
 ### 1. Three checks before the engine, in this order
 
 1. `languages` is not empty.
-2. Every entry is a language code: `^[a-z]{2,3}$`, matched against the whole entry.
+2. Every entry is a language code: `[a-z]{2,3}` matched with `re.fullmatch`. Not `^…$` with `re.match`: `$` also matches before a trailing newline, and `"en\n"` would pass and put a line break into the model name and the message.
 3. Every resolved model name is an installed package.
 
 Each failure raises `PluginInitError` from `_init_analyzer`, before `_shared_nlp_engine` is called. `PluginInitError` is an `Exception`, and the existing `except Exception` handler around the engine build would wrap it as "Presidio NLP engine failed to initialize: …"; the checks' errors therefore pass through that block unchanged, and the tests assert the start of the message, not only that it contains the command. The check lives in the plugin, not in the configuration loader, so it covers every way configuration reaches the plugin: `.zeppelin.toml`, the org config, the TUI settings screen and a caller using `Scanner` as a library. The maintainer's comment names the plugin error (exit 255) as the outcome; a configuration error would have had the same exit code but would not cover the library path.
@@ -143,6 +143,7 @@ The new tests go into one new file, `tests/test_presidio_model_packages.py`, for
 - [With gitleaks and the model both missing, the user meets the two errors one after the other] → Plugins run in name order and the first fatal error ends the scan. Unchanged; the README lists both prerequisites together.
 - [A fully cached scan does not notice that the model was removed] → Existing cache semantics, see decision 5.
 - [Presidio or spaCy grows another download path] → The audit-hook tests fail on any process start or connection during plugin initialization.
+- [The audit-hook tests cover the default `enabled_entities` only] → That is what the requirement covers: models. A recognizer enabled on top of `PERSON` can use the network by itself; Presidio's e-mail recognizer makes `tldextract` fetch the public-suffix list when its cache is empty. Seen during review of this change, outside both issues, reported separately and not changed here.
 - [`python -m spacy download` needs pip or uv in the environment] → It is spaCy's own installer and the documented command; an environment without either gets spaCy's own message, at install time and not during a scan.
 - [Three-letter codes let a repository name a model that exists but is weaker than the default] → Accepted by the maintainer's decision: the repository's configuration is reviewed and may narrow its scan; the model must still have been installed by whoever runs the scan.
 
