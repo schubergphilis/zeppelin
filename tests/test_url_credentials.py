@@ -6,8 +6,11 @@ The plugins that use the module are tested end to end in
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
+from tests.test_secrets_regex import _time_limit, redos_guard
 from zeppelin.url_credentials import (
     ORACLE_PREFIX,
     UrlCredentials,
@@ -90,6 +93,37 @@ class TestParseUrl:
         assert _parse("postgres://svc:Zq8Pw7x@fd00:10::5/app").hosts == ("fd00",)
         assert _parse("postgres://svc:Zq8Pw7x@[fd00:10::5/app").hosts == ()
 
+    def test_earlier_at_signs_are_kept_as_readings(self):
+        text = "https://ci:Zr7Pw7x@api.exampleco.nl/users/$USER@exampleco.nl/keys"
+        url = _parse(text)
+        assert url.hosts == ("exampleco.nl",)
+        assert url.password == "Zr7Pw7x@api.exampleco.nl/users/$USER"
+        assert url.readings == (("Zr7Pw7x", len(text)),)
+
+    def test_single_reading(self):
+        assert _parse(f"postgres://svc:Zq8@Pw:7x@{HOST}/app").readings == ()
+
+    def test_at_most_eight_readings(self):
+        url = _parse("amqp://u:Zq8Pw7x" + "@a/" * 50 + "@h.nl")
+        assert len(url.readings) == 8
+        assert url.readings[0] == ("Zq8Pw7x", url.end)
+
+    @pytest.mark.parametrize(
+        ("text", "end"),
+        [
+            ("https://ci:Zr7Pw7x@git.exampleco.nl/x.git jan@exampleco.nl", "/x.git"),
+            ("https://ci:Zr7Pw7x@git.exampleco.nl/x.git <jan@exampleco.nl>", "/x.git"),
+            ("postgres://svc:Zq8Pw7x@db-01:port/app jan@exampleco.nl", "/app"),
+            ("amqp://svc:Zq8@frag.corp jan@exampleco.nl", "jan@exampleco.nl"),
+            ("amqp://svc:Zq8 Pw7x@mq.corp:5672/v", "/v"),
+            ('amqp://svc:Zq8"Pw7x@mq.corp:5672/v', "/v"),
+        ],
+    )
+    def test_where_the_url_ends(self, text, end):
+        url = _parse(text)
+        assert text[: url.end].endswith(end)
+        assert url.password.startswith(("Zr7", "Zq8"))
+
     def test_nested_url_ends_the_first(self):
         text = "amqp://u:Zq8One7x@h1.corp:5672,amqp://u:Zq8Two7x@h2.corp:5672"
         first = _parse(text)
@@ -161,6 +195,23 @@ class TestParseOracle:
     def test_no_credentials(self, text):
         assert self._parse(text) is None
 
+    def test_quoted_password_is_what_stands_between_the_quotes(self):
+        text = f'url=jdbc:oracle:thin:svc_app/"Zr7Ora@frag.corp/Pw7x"@{HOST}:1521/ORCL\n'
+        url = self._parse(text)
+        assert url is not None
+        assert url.password == "Zr7Ora@frag.corp/Pw7x"
+        assert text[url.password_start :].startswith(url.password + '"@')
+        assert text[url.userinfo_end] == "@"
+        assert (url.hosts, url.readings) == ((HOST,), ())
+        assert text[url.start : url.end] == text[4:-1]
+
+    def test_nothing_is_read_past_the_next_connect_string(self):
+        first = f"jdbc:oracle:thin:a/Zr7One7x@(DESCRIPTION=(ADDRESS=(HOST={HOST})"
+        text = first + "jdbc:oracle:thin:b/Zr7Two7x@(DESCRIPTION=(ADDRESS=(HOST=db-02.corp)))"
+        url = self._parse(text)
+        assert url is not None
+        assert (url.end, url.hosts) == (len(first), (HOST,))
+
 
 class TestPasswordSpans:
     def test_spans_cover_password_through_the_userinfo_at_sign(self):
@@ -176,3 +227,27 @@ class TestPasswordSpans:
 
     def test_text_without_urls(self):
         assert password_spans("jan.devries@exampleco.nl\n") == []
+
+
+@redos_guard
+class TestRunningTime:
+    """A megabyte of connect strings on one line costs one pass."""
+
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            "jdbc:oracle:thin:u/p@(",
+            "JDBC:ORACLE:THIN:u/p@(",
+            "jdbc:oracle:thin:u/p@((((((((",
+            'jdbc:oracle:thin:u/"p"@(',
+            'jdbc:oracle:thin:u/"',
+            "jdbc:oracle:thin:u/p@h.nl:1521/s,",
+            "amqp://u:p@h.nl/x,",
+        ],
+    )
+    def test_one_megabyte_line(self, unit):
+        line = unit * (1_000_000 // len(unit)) + " jan.devries@exampleco.nl\n"
+        start = time.perf_counter()
+        with _time_limit(30.0):
+            password_spans(line)
+        assert time.perf_counter() - start < 5.0

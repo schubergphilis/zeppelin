@@ -102,7 +102,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from zeppelin.fileutil import line_index, line_number, read_text
@@ -447,12 +447,16 @@ _CREDENTIAL_LABEL = re.compile(
 
 
 def _service_scheme(scheme: str) -> str | None:
-    """The database/service scheme that directly precedes ``://``, if any.
+    """The database/service scheme of ``scheme``, if it has one.
 
-    A suffix test, so that ``mysql+pymysql://`` and ``jdbc:postgresql://``
-    count as their service scheme.
+    Either the name that directly precedes ``://`` (a suffix test, as it has
+    always been: ``jdbc:postgresql://``, and ``mysql://`` in
+    ``mysql+pymysql://``), or the dialect of a ``dialect+driver`` scheme
+    (``postgresql+asyncpg://``).
     """
-    return next((name for name in _URI_SCHEMES_LONGEST_FIRST if scheme.endswith(name)), None)
+    suffix = next((name for name in _URI_SCHEMES_LONGEST_FIRST if scheme.endswith(name)), None)
+    dialect, plus, _driver = scheme.partition("+")
+    return suffix or (dialect if plus and dialect in _URI_SCHEMES else None)
 
 
 def _scheme_label(scheme: str) -> str:
@@ -468,9 +472,11 @@ def _names_a_credential(password: str) -> bool:
     return _CREDENTIAL_LABEL.fullmatch(password[:1].lower() + password[1:]) is not None
 
 
-def _is_real_password(password: str, *, service: bool, is_local: bool) -> bool:
+def _is_real_password(password: str, *, service: bool, is_local: bool, templates: bool) -> bool:
     """Whether a URL password is reported, per the model in the module docstring."""
     if not password or _is_variable_reference(password):
+        return False
+    if templates and _TEMPLATE_PASSWORD.fullmatch(password):
         return False
     if service:
         # On a remote host only structural placeholders are suppressed: weak
@@ -478,15 +484,17 @@ def _is_real_password(password: str, *, service: bool, is_local: bool) -> bool:
         return not (
             _is_placeholder(password) if is_local else _is_structural_placeholder(password)
         )
-    return not (
-        _is_placeholder(password)
-        or _TEMPLATE_PASSWORD.fullmatch(password)
-        or _names_a_credential(password)
-    )
+    return not (_is_placeholder(password) or _names_a_credential(password))
 
 
 def _connection_findings(
-    url: UrlCredentials, full_text: str, start: int, *, scheme: str, service: bool
+    url: UrlCredentials,
+    full_text: str,
+    start: int,
+    *,
+    scheme: str,
+    service: bool,
+    templates: bool,
 ) -> list[dict[str, Any]]:
     """SECRET + INFRASTRUCTURE finding kwargs for one parsed URL.
 
@@ -504,8 +512,18 @@ def _connection_findings(
     classes = [(host, classify_host(host)) for host in url.hosts if host]
     is_local = bool(classes) and classes[0][1] == HostClass.LOCALHOST
 
-    reported = _is_real_password(url.password, service=service, is_local=is_local)
-    if reported:
+    # The chosen "@" may lie in the path, with the real password ending at an
+    # earlier one: any reading that holds a real password is a finding, and
+    # its match is the URL as that reading delimits it.
+    reported = next(
+        (
+            end
+            for password, end in ((url.password, url.end), *url.readings)
+            if _is_real_password(password, service=service, is_local=is_local, templates=templates)
+        ),
+        None,
+    )
+    if reported is not None:
         confidence = 0.75 if is_local else (0.90 if service else 0.85)
         findings.append(
             {
@@ -513,7 +531,7 @@ def _connection_findings(
                 "category": Category.SECRET,
                 "severity": Severity.CRITICAL,
                 "confidence": confidence,
-                "match": full_text[start : url.end],
+                "match": full_text[start:reported],
                 "description": (
                     "Database/service connection string with embedded password"
                     if service
@@ -524,7 +542,7 @@ def _connection_findings(
             }
         )
 
-    if not (service or reported):
+    if not service and reported is None:
         return findings
 
     certain = host_is_certain(full_text, url)
@@ -566,7 +584,7 @@ def _emit_connection_string(
         return []
     service = _service_scheme(url.scheme)
     start = url.start
-    if service is not None:
+    if service is not None and url.scheme.endswith(service):
         start = match.start() - len(service)
         if full_text[max(0, start - 5) : start].lower() == "jdbc:":
             start -= 5
@@ -576,6 +594,7 @@ def _emit_connection_string(
         start,
         scheme=service or _scheme_label(url.scheme),
         service=service is not None,
+        templates=service is None,
     )
 
 
@@ -588,10 +607,10 @@ def _emit_oracle_connection_string(
     url = parse_oracle(full_text, match)
     if url is None:
         return []
-    if _TEMPLATE_PASSWORD.fullmatch(url.password):
-        # "%s/%s@%s" and "user/$pw@host" are templates: the host is still reported.
-        url = replace(url, password="")
-    return _connection_findings(url, full_text, url.start, scheme="oracle", service=True)
+    # "%s/%s@%s" and "user/$pw@host" are templates, not credentials.
+    return _connection_findings(
+        url, full_text, url.start, scheme="oracle", service=True, templates=True
+    )
 
 
 # ---------------------------------------------------------------------------

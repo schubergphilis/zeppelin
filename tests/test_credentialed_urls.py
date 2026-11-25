@@ -139,6 +139,16 @@ _TAILS = {
 }
 
 
+# An address after a URL that already has a path.
+_AFTER_A_PATH = {
+    "blank": " jan@exampleco.nl",
+    "tab": "\tjan@exampleco.nl",
+    "angle-brackets": " <jan@exampleco.nl>",
+    "bracket": "<jan@exampleco.nl>",
+    "quote": '"jan@exampleco.nl',
+}
+
+
 def _fragment_url(stop: str) -> str:
     return f"amqp://svc_app:Zq8Head@{FRAGMENT}{stop}Tail7x@{HOST}:5672/vhost"
 
@@ -209,6 +219,28 @@ class TestPasswordFragmentIsNotTheHost:
         """Two blanks, a blank before more words, or "</" in a password."""
         findings = _scan(f"BROKER_URL=amqp://svc_app:Zq8Head@{FRAGMENT}{tail}\n")
         assert _hosts(findings) == [FRAGMENT]
+
+    @pytest.mark.parametrize("tail", _AFTER_A_PATH.values(), ids=_AFTER_A_PATH)
+    def test_url_ends_at_a_blank_or_bracket_once_its_host_has_a_path(self, tail):
+        """Was reported with ``exampleco.nl`` as host and the address in the match."""
+        url = f"https://deploy:Zq8SynthPw3x@{GIT}/x.git"
+        findings = _scan(f"git clone {url}{tail}\n", filename="deploy.sh")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [GIT]
+
+    @pytest.mark.parametrize("stop", ['"', "`", "<", ">", " "])
+    def test_known_limit_stop_character_after_a_fragment_with_a_path(self, stop):
+        """``@host/path`` and then a stop character: the URL has ended, so a
+        password of that shape is cut. The secret is reported all the same."""
+        url = f"amqp://svc_app:Zq8Head@{FRAGMENT}/Mid{stop}Tail7x@{HOST}:5672/vhost"
+        findings = _scan(f"BROKER_URL={url}\n")
+        assert len(_secrets(findings)) == 1
+        assert _hosts(findings) == [FRAGMENT]
+
+    def test_known_limit_address_one_blank_after_a_url_without_a_path(self):
+        """Nothing tells this from a password with a blank in it."""
+        text = f"git clone https://deploy:Zq8SynthPw3x@{GIT} jan@exampleco.nl\n"
+        assert _hosts(_scan(text)) == ["exampleco.nl"]
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +338,16 @@ class TestNotCredentials:
 # ---------------------------------------------------------------------------
 
 
+# Paths with an "@" behind something a placeholder test matches.
+_VARIABLE_PATHS = {
+    "shell-variable": "/v1/users/$USER@exampleco.nl/keys",
+    "braced-variable": "/v1/users/${USER_ID}@exampleco.nl",
+    "test-suffix": "/v1/users/feature-test@exampleco.nl",
+    "template": "/v1/users/{{ user }}@exampleco.nl".replace(" ", ""),
+    "query": "/v1/keys#owner-example@exampleco.nl",
+}
+
+
 class TestShapesThatBreakASimplerImplementation:
     """SPEC: plugins-secrets-regex/url-userinfo-parsing"""
 
@@ -373,6 +415,27 @@ class TestShapesThatBreakASimplerImplementation:
         findings = _scan(f"URL={url}\n")
         assert [f.match for f in _secrets(findings)] == [url]
         assert _hosts(findings) == ["exampleco.nl"]
+
+    @pytest.mark.parametrize("scheme", ["https", "postgres"])
+    @pytest.mark.parametrize("path", _VARIABLE_PATHS.values(), ids=_VARIABLE_PATHS)
+    def test_password_is_reported_when_the_path_looks_like_a_placeholder(self, scheme, path):
+        """Was not reported: the chosen "@" lies in the path, and a variable or
+        a "-test" suffix there made the whole reading a placeholder."""
+        url = f"{scheme}://deploy:Zq8SynthPw3x@api.exampleco.nl{path}"
+        findings = _scan(f'curl "{url}"\n', filename="deploy.sh")
+        assert [f.match for f in _secrets(findings)] == [url]
+
+    @pytest.mark.parametrize("path", _VARIABLE_PATHS.values(), ids=_VARIABLE_PATHS)
+    def test_placeholder_password_stays_unreported_whatever_the_path(self, path):
+        assert _secrets(_scan(f"curl https://deploy:${{TOKEN}}@api.exampleco.nl{path}\n")) == []
+
+    def test_match_is_the_url_of_the_reading_that_holds_the_password(self):
+        """The password ends at the first "@": the second reading is a
+        placeholder ("-test"), and its text is not part of the finding."""
+        first = f"amqp://svc_app:Zq8Head@{FRAGMENT}"
+        findings = _scan(f"BROKER_URL={first}>x-test@{HOST}:5672/vhost\n")
+        assert [f.match for f in _secrets(findings)] == [first]
+        assert _hosts(findings) == [HOST]
 
     def test_bare_word_after_a_named_host_is_not_the_host(self):
         url = f"sftp://deploy:Zq8RefSynth7x@{HOST}/home/svc@exampleco/drop"
@@ -481,7 +544,6 @@ class TestGeneralSchemes:
             ("rtsp", "rtsp"),
             ("s3a", "s3a"),
             ("clickhouse", "clickhouse"),
-            ("postgresql+psycopg2", "postgresql"),
             ("exampleproto", "other"),
         ],
     )
@@ -510,6 +572,31 @@ class TestGeneralSchemes:
         (secret,) = _secrets(findings)
         assert secret.match == f"mysql://app:Zq8DriverSynth7x@{HOST}/app"
         assert (secret.confidence, secret.metadata) == (0.90, {"scheme": "mysql"})
+
+    @pytest.mark.parametrize(
+        ("scheme", "label"),
+        [
+            ("postgresql+asyncpg", "postgresql"),
+            ("postgresql+psycopg2", "postgresql"),
+            ("mssql+pyodbc", "mssql"),
+            ("redis+sentinel", "redis"),
+            ("jdbc:postgresql+exampledriver", "postgresql"),
+        ],
+    )
+    def test_service_dialect_with_any_driver_follows_the_service_rule(self, scheme, label):
+        """Was not reported: the driver, not the dialect, precedes ``://``."""
+        url = f"{scheme}://app:postgres@db.prod.internal/app"
+        findings = _scan(f"DATABASE_DSN={url}\n")
+        (secret,) = _secrets(findings)
+        assert (secret.match, secret.confidence) == (url, 0.90)
+        assert secret.metadata == {"scheme": label}
+        assert _hosts(findings) == ["db.prod.internal"]
+        assert _hosts(_scan(f"DSN={scheme}://db.prod.internal/app\n")) == ["db.prod.internal"]
+
+    @pytest.mark.parametrize("scheme", ["sqlite+aiosqlite", "exampledb+postgresql2", "git+ssh"])
+    def test_other_compound_schemes_do_not(self, scheme):
+        assert _scan(f"DSN={scheme}://db.prod.internal/app\n") == []
+        assert _secrets(_scan(f"DSN={scheme}://app:postgres@db.prod.internal/app\n")) == []
 
     def test_localhost_with_a_real_password(self):
         findings = _scan("URL=http://admin:Zr7LocalSynth7x@localhost:8080/api\n")
@@ -793,6 +880,17 @@ _ORA_TARGETS = {
 }
 
 
+# Passwords that Oracle requires to be written in double quotes.
+_ORA_QUOTED = {
+    "plain": "Zr7OraHeadSynth7x",
+    "at": "Zr7Ora@HeadSynth7x",
+    "slash": "Zr7Ora/HeadSynth7x",
+    "at-and-slash": "Zr7Ora@Head/Synth7x",
+    "host-shaped": "Zr7Ora@frag.exampleco.nl/Synth7x",
+    "blank-and-apostrophe": "Zr7 Ora'Tail7x",
+}
+
+
 class TestOracleJdbc:
     """``jdbc:oracle:thin:user/password@target``.
 
@@ -891,8 +989,39 @@ class TestOracleJdbc:
     def test_no_credentials_no_findings(self, url):
         assert _scan(f"url={url}\n") == []
 
-    def test_known_gap_quoted_password_with_a_quote_character(self):
-        assert _scan(f'url=jdbc:oracle:thin:svc_app/"Zr7 Ora\'Tail7x"@{_ORA}:1521/ORCL\n') == []
+    @pytest.mark.parametrize("password", _ORA_QUOTED.values(), ids=_ORA_QUOTED)
+    @pytest.mark.parametrize("target", _ORA_TARGETS.values(), ids=_ORA_TARGETS)
+    def test_quoted_password(self, password, target):
+        """Was not reported: the quote ended the connect string."""
+        url = f'jdbc:oracle:thin:svc_app/"{password}"@{target}'
+        findings = _scan(f"spring.datasource.url={url}\n", filename="application.properties")
+        (secret,) = _secrets(findings)
+        assert (secret.match, secret.confidence) == (url, 0.90)
+        assert _hosts(findings) == [_ORA]
+
+    def test_quoted_password_in_a_string_literal(self):
+        url = f'jdbc:oracle:thin:svc_app/\\"Zr7Ora@Head/Synth7x\\"@{_ORA}:1521/ORCL'
+        findings = _scan(f'String url = "{url}";\n', filename="Db.java")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [_ORA]
+
+    @pytest.mark.parametrize("password", ["${ORA_PASSWORD}", "$pw", "%s", "<password>"])
+    def test_quoted_placeholder_reports_the_host_only(self, password):
+        findings = _scan(f'url=jdbc:oracle:thin:svc_app/"{password}"@{_ORA}:1521/ORCL\n')
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [_ORA]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'url=jdbc:oracle:thin:svc_app/"Zr7OraSynth7x"',
+            'url=jdbc:oracle:thin:svc_app/"Zr7OraSynth7x"@',
+            f'url=jdbc:oracle:thin:svc_app/"Zr7OraSynth7x\n"@{_ORA}:1521/ORCL',
+            'url = "jdbc:oracle:thin:" + user + "/" + password + "@" + host',
+        ],
+    )
+    def test_quote_that_does_not_close_before_a_target(self, text):
+        assert _scan(text + "\n") == []
 
     def test_line_numbers(self):
         text = f"# config\n\nurl=jdbc:oracle:thin:svc_app/{_ORA_PW}@{_ORA}:1521/ORCL\n"
@@ -971,6 +1100,11 @@ class TestEmailDetectorAndUrlPasswords:
         target = target.replace(_ORA, "ora-01.exampleco.nl")
         assert _emails(f"url=jdbc:oracle:thin:svc_app/{_ORA_PW}@{target}\n") == []
 
+    @pytest.mark.parametrize("password", _ORA_QUOTED.values(), ids=_ORA_QUOTED)
+    def test_quoted_oracle_password(self, password):
+        url = f'jdbc:oracle:thin:svc_app/"{password}"@ora-01.exampleco.nl:1521/ORCL'
+        assert _emails(f"url={url}\n") == []
+
     @pytest.mark.parametrize("url", _ADDRESS_IN_URL)
     def test_address_in_a_url_without_credentials_is_reported(self, url):
         assert _emails(f"link: {url}\n") == ["jan.devries@exampleco.nl"]
@@ -979,6 +1113,12 @@ class TestEmailDetectorAndUrlPasswords:
     def test_address_after_a_url_is_reported(self, tail):
         url = "postgres://svc:Zq8Tail7x@db-01.exampleco.nl:5432/app"
         assert _emails(f"<url>{url}{tail}\n") == ["ops@exampleco.nl"]
+
+    @pytest.mark.parametrize("tail", _AFTER_A_PATH.values(), ids=_AFTER_A_PATH)
+    def test_address_right_after_a_url_with_a_path_is_reported(self, tail):
+        """Was swallowed by the URL in front of it."""
+        url = f"https://deploy:Zq8SynthPw3x@{GIT}/x.git"
+        assert _emails(f"git clone {url}{tail}\n") == ["jan@exampleco.nl"]
 
     @pytest.mark.parametrize(
         ("text", "expected"),

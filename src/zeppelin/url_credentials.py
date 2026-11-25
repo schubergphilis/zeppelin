@@ -25,7 +25,12 @@ whatever precedes the ``@`` that is followed by the real host:
   URL opens a quoted string), as long as the next word holds a candidate and no
   second URL. A blank is crossed only when that word is the last thing on the
   line or in the string and the token does not end in ``,`` or ``;``:
-  ``URL ops@host`` in running text is two things.
+  ``URL ops@host`` in running text is two things. None of this happens once a
+  host in the token has been followed by a path: ``https://u:pw@host/x.git``
+  ends at the blank, whatever follows.
+- The chosen ``@`` decides the host, not whether there is a password. It may
+  lie in the path (``.../users/$USER@exampleco.nl``), so the earlier candidates
+  are kept as ``readings`` and the caller judges each of them.
 
 What is deliberately not read as credentials:
 
@@ -47,7 +52,12 @@ What is deliberately not read as credentials:
 
 Known limits: a password containing ``://`` (the URL is cut before the nested
 scheme, so that two URLs in one comma-separated list are two URLs); a password
-with two or more blanks, or with ``</``; a URL literal split across lines.
+with two or more blanks, or with ``</``; a URL literal split across lines; a
+password with ``@host/x`` and then a stop character (cut there, the fragment
+is the host); a templated host behind a host-shaped fragment
+(``...@frag.corp/x@${DB_HOST}``: a template is not a candidate, so the
+fragment is the host); a URL without a path followed by one blank and an
+address at the end of the line (read as one URL).
 
 Everything here runs in time linear in the text: URLs are located by their
 ``://``, each one is cut at the next ``://``, and the search past the end of a
@@ -73,6 +83,9 @@ _MAX_EXTENSION = 512
 # How much of an Oracle connect string, and of its connect descriptor, is read.
 _MAX_ORACLE = 512
 _MAX_DESCRIPTOR = 4096
+
+# How many earlier "@" are kept as other readings of a URL.
+_MAX_READINGS = 8
 
 # How much of the line after a host is searched for another "@".
 _MAX_LINE_TAIL = 4096
@@ -117,6 +130,12 @@ _ORACLE_TARGET = re.compile(
     rf"(?={_AFTER_HOST}|:|$))"
 )
 _ORACLE_HOST = re.compile(r"\(\s*HOST\s*=\s*([^()\s]+)\s*\)", re.IGNORECASE)
+_PAREN_OR_EOL = re.compile(r"[()\r\n]")
+
+# user/"password"@ with the quotes as written, or escaped inside a string literal.
+_ORACLE_QUOTED = re.compile(
+    r"""[^\s/@"']{0,128}/(?P<quote>\\?")(?P<password>[^"\r\n]{1,256}?)(?P=quote)@"""
+)
 
 
 @dataclass(frozen=True)
@@ -133,6 +152,12 @@ class UrlCredentials:
     ``host_certain`` is false when a second ``@`` inside the URL could have
     ended the userinfo instead, or the port is not a port. It says nothing
     about the text after ``host_end``: see ``host_is_certain``.
+
+    ``readings`` are the other ways to read the URL: ``(password, end)`` for
+    each earlier ``@`` that is followed by a host. ``password`` and ``end``
+    are the reading up to the chosen ``@``; whether a password is real has to
+    be asked of every reading, because the chosen one may run through a path
+    (``https://ci:<pw>@api.exampleco.nl/users/$USER@exampleco.nl``).
     """
 
     start: int
@@ -144,6 +169,7 @@ class UrlCredentials:
     hosts: tuple[str, ...]
     host_certain: bool
     host_end: int
+    readings: tuple[tuple[str, int], ...] = ()
 
 
 def _scheme_start(text: str, sep: int, floor: int = 0) -> int | None:
@@ -277,6 +303,28 @@ def _extended_end(text: str, base_end: int, region_end: int) -> int:
     return end
 
 
+def _earlier_readings(
+    text: str,
+    rest: int,
+    candidates: list[tuple[re.Match[str], str, bool]],
+    userinfo_end: int,
+    sep: str,
+    base_end: int,
+    search_end: int,
+) -> tuple[tuple[str, int], ...]:
+    """``(password, end of the URL)`` for the first candidates before the chosen one."""
+    readings = []
+    for match, _host, _named in candidates[:_MAX_READINGS]:
+        if match.start() >= userinfo_end:
+            break
+        password, _start = _split_password(text, rest, match.start(), sep)
+        if password:
+            inside = match.end() <= base_end
+            end = base_end if inside else _TOKEN.match(text, match.end(), search_end).end()
+            readings.append((password, end))
+    return tuple(readings)
+
+
 def _no_userinfo(authority: str) -> bool:
     return "@" not in authority and all(_HOSTPORT.fullmatch(part) for part in authority.split(","))
 
@@ -351,10 +399,17 @@ def _parse_url(text: str, sep: int) -> UrlCredentials | None:
     if base_end > rest and _no_userinfo(authority):
         return no_userinfo(credential_free_host(authority) is not None)
 
+    # A URL token is followed past its end only while it is still inside the
+    # userinfo: once a host has been followed by a path, the URL ends there.
+    candidates = _candidates(_AUTHORITY_END, text, rest, base_end)
+    if candidates:
+        in_userinfo = text[candidates[-1][0].end() : base_end] in ("", "\\")
+    else:
+        in_userinfo = not at or authority_end == base_end
     search_end = base_end
-    if base_end < limit:
+    if base_end < limit and in_userinfo:
         search_end = _extended_end(text, base_end, _region_end(text, start, base_end))
-    candidates = _candidates(_AUTHORITY_END, text, rest, search_end)
+        candidates = _candidates(_AUTHORITY_END, text, rest, search_end)
 
     if not candidates or (at and _is_templated(hostport)):
         # No host-shaped text after any "@" (a non-numeric port, say), or the
@@ -387,7 +442,16 @@ def _parse_url(text: str, sep: int) -> UrlCredentials | None:
     end = _TOKEN.match(text, match.end(), search_end).end()
     certain = len(candidates) == 1 and _valid_port(match["port"])
     return UrlCredentials(
-        start, end, scheme, userinfo_end, password, password_start, (host,), certain, match.end()
+        start,
+        end,
+        scheme,
+        userinfo_end,
+        password,
+        password_start,
+        (host,),
+        certain,
+        match.end(),
+        _earlier_readings(text, rest, candidates, userinfo_end, ":", base_end, search_end),
     )
 
 
@@ -419,20 +483,18 @@ def parse_url(text: str, sep: int) -> UrlCredentials | None:
         )
 
 
-def _descriptor_end(text: str, start: int) -> int:
+def _descriptor_end(text: str, start: int, limit: int) -> int:
     """Index after the parenthesis that closes the one at ``start``, on its line."""
     depth = 0
-    limit = min(len(text), start + _MAX_DESCRIPTOR)
-    for pos in range(start, limit):
-        char = text[pos]
-        if char == "(":
+    for paren in _PAREN_OR_EOL.finditer(text, start, limit):
+        if paren.group() == "(":
             depth += 1
-        elif char == ")":
+        elif paren.group() == ")":
             depth -= 1
             if depth == 0:
-                return pos + 1
-        elif char in "\r\n":
-            return pos
+                return paren.end()
+        else:
+            return paren.start()
     return limit
 
 
@@ -444,39 +506,71 @@ def parse_oracle(text: str, prefix: re.Match[str]) -> UrlCredentials | None:
     are all returned. ``None`` when the string carries no ``user/password``
     (``jdbc:oracle:thin:@host...``) or nothing follows its ``@``.
 
-    The password runs from the first ``/`` to the last ``@`` that is followed
-    by a target, chosen as for a URL. A quoted password containing a quote,
-    backtick, ``<``, ``>`` or blank ends the token and is not followed.
+    A password in double quotes (``user/"p@ss/word"@host``, also with the
+    quotes escaped as in source code) is everything between the quotes.
+    Otherwise it runs from the first ``/`` to the last ``@`` that is followed
+    by a target, chosen as for a URL.
+
+    Nothing is read past the next Oracle prefix, so a line of many connect
+    strings costs one pass.
     """
     rest = prefix.end()
     if text.startswith("@", rest):
         return None
-    limit = min(len(text), rest + _MAX_ORACLE)
-    nxt = text.find("jdbc:", rest, limit)
-    base_end = _TOKEN.match(text, rest, limit if nxt == -1 else nxt).end()
-    candidates = _candidates(_ORACLE_TARGET, text, rest, base_end)
-    if candidates:
-        match, host, _named = _choose(candidates)
-        userinfo_end = match.start()
+    following = ORACLE_PREFIX.search(text, rest, min(len(text), rest + _MAX_DESCRIPTOR))
+    bound = following.start() if following else min(len(text), rest + _MAX_DESCRIPTOR)
+    limit = min(bound, rest + _MAX_ORACLE)
+
+    quoted = _ORACLE_QUOTED.match(text, rest, limit)
+    if quoted is not None:
+        userinfo_end = quoted.end() - 1
+        base_end = _TOKEN.match(text, userinfo_end, limit).end()
+        candidates = [
+            candidate
+            for candidate in _candidates(_ORACLE_TARGET, text, userinfo_end, base_end)[:1]
+            if candidate[0].start() == userinfo_end
+        ]
     else:
-        match, host = None, ""
-        userinfo_end = text.rfind("@", rest, base_end)
+        base_end = _TOKEN.match(text, rest, limit).end()
+        candidates = _candidates(_ORACLE_TARGET, text, rest, base_end)
+        if candidates:
+            userinfo_end = _choose(candidates)[0].start()
+        else:
+            userinfo_end = text.rfind("@", rest, base_end)
     if userinfo_end <= rest or userinfo_end + 1 == base_end:
         return None
-    password, password_start = _split_password(text, rest, userinfo_end, "/")
+    if quoted is not None:
+        password, password_start = quoted["password"], quoted.start("password")
+    else:
+        password, password_start = _split_password(text, rest, userinfo_end, "/")
 
+    match, host = (candidates and _choose(candidates)[:2]) or (None, "")
     end = base_end
     hosts: tuple[str, ...] = (host,) if host else ()
     certain = False
     if match is not None and match["descriptor"] is not None:
-        end = _descriptor_end(text, match.end() - 1)
+        end = _descriptor_end(text, match.end() - 1, bound)
         named = [h.lower() for h in _ORACLE_HOST.findall(text, match.end() - 1, end)]
         hosts = tuple(dict.fromkeys(h for h in named if is_plain_host(h)))
         certain = len(candidates) == 1
     elif match is not None:
         certain = len(candidates) == 1 and _valid_port(match["port"])
+    readings = (
+        ()
+        if quoted
+        else _earlier_readings(text, rest, candidates, userinfo_end, "/", base_end, base_end)
+    )
     return UrlCredentials(
-        prefix.start(), end, "oracle", userinfo_end, password, password_start, hosts, certain, end
+        prefix.start(),
+        end,
+        "oracle",
+        userinfo_end,
+        password,
+        password_start,
+        hosts,
+        certain,
+        end,
+        readings,
     )
 
 

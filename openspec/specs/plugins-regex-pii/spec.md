@@ -344,7 +344,7 @@ Detects email addresses with two-tier confidence. Tier 1: RFC 5321 compliant (va
 
 #### Scenario: e-mail address in a URI without credentials, or after a URI
 
-- GIVEN text containing "https://docs.exampleco.nl/users/jan.devries@exampleco.nl", "https://docs.exampleco.nl/?email=jan.devries@exampleco.nl" or "postgres://svc:Zq8Pw7x@db.exampleco.nl/app  # jan.devries@exampleco.nl"
+- GIVEN text containing "https://docs.exampleco.nl/users/jan.devries@exampleco.nl", "https://docs.exampleco.nl/?email=jan.devries@exampleco.nl", "postgres://svc:Zq8Pw7x@db.exampleco.nl/app  # jan.devries@exampleco.nl" or "git clone https://deploy:Zq8SynthPw3x@git.exampleco.nl/x.git jan.devries@exampleco.nl"
 - WHEN the email detector runs
 - THEN one finding is produced, with the match "jan.devries@exampleco.nl"
 
