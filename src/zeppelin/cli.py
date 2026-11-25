@@ -1,6 +1,7 @@
 """CLI interface for Zeppelin."""
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -266,6 +267,12 @@ def _discard_stdout() -> None:
 _WRITING_OUTPUT = "zeppelin.writing_output"
 
 
+def _flush_stdout(closed: bool) -> None:
+    sys.stdout.flush()
+    if closed:
+        raise OSError(errno.EBADF, "stdout is closed")
+
+
 class _ScanCommand(click.Command):
     """Keep exit 1 for AMBER: click exits 1 on Ctrl-C, a closed stdout and an abort.
 
@@ -275,16 +282,23 @@ class _ScanCommand(click.Command):
     """
 
     def invoke(self, ctx: click.Context) -> object:
+        # A closed fd 1 or 2 leaves the stream None; the null device keeps every
+        # write working, and a closed stdout still ends as unwritten output below.
+        stdout_closed = sys.stdout is None
+        if stdout_closed:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
         try:
             try:
                 rv = super().invoke(ctx)
             except SystemExit:
                 # A write error surfaces here, not as exit 120 at interpreter shutdown.
                 ctx.meta[_WRITING_OUTPUT] = True
-                sys.stdout.flush()
+                _flush_stdout(stdout_closed)
                 raise
             ctx.meta[_WRITING_OUTPUT] = True
-            sys.stdout.flush()
+            _flush_stdout(stdout_closed)
             return rv
         except KeyboardInterrupt:
             click.echo("\nAborted!", err=True)
