@@ -160,6 +160,8 @@ On any other scheme a password from the placeholder blocklist or a word for a cr
 
 The system SHALL take as the userinfo of a URI the text between `://` and the last `@` that is followed by a host, and SHALL NOT end a password at the first `/`, `?`, `#`, quote, backtick, `<`, `>` or blank. The system SHALL NOT read an `@` behind a plain `host[:port]` authority as the end of a userinfo. A failure while parsing a URI SHALL NOT suppress its finding.
 
+The same split is used by `plugins-regex-pii` / `email-detection`, so that `password@host` is not reported as an e-mail address.
+
 #### Rule: which `@` ends the userinfo
 
 - A candidate is an `@` followed by `host[:port]` (a host name, an IPv4 literal, a bracketed IPv6 literal, a port of 1-5 digits) and then by `/`, `?`, `#`, the end of the URI, a blank, a quote, a backtick, `<`, `>` or one of `, ; ) ] } | \ & *`. An `@` followed by `host:word`, `host@` or `host!` is not one.

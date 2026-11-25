@@ -10,6 +10,9 @@ Confidence model:
 - SSN range validation → 0.85 (no checksum exists for SSN)
 - Email (RFC 5321 compliant, via email-validator library) → 0.95
 - Email (broad regex match only, not RFC 5321 compliant) → 0.85
+- ``password@host`` in the userinfo of a URL or of an Oracle JDBC connect
+  string is not an e-mail address and is not reported (the split is the one
+  ``secrets_regex`` uses: ``zeppelin.url_credentials``)
 - Phone (validated by phonenumbers library) → 0.95
 
 Detectors can be filtered per project:
@@ -20,6 +23,7 @@ Detectors can be filtered per project:
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import logging
 import re
@@ -34,6 +38,7 @@ from email_validator import EmailNotValidError, validate_email
 from zeppelin.fileutil import line_index, line_number, read_text
 from zeppelin.models import Category, Finding, ScanContext, Severity
 from zeppelin.plugins.base import ConfigOption, registry
+from zeppelin.url_credentials import password_spans
 
 logger = logging.getLogger(__name__)
 
@@ -316,6 +321,12 @@ _PAT_IBAN = re.compile(
 _PAT_EMAIL = re.compile(r"\b([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})\b")
 
 
+def _in_url_password(spans: list[tuple[int, int]], at: int) -> bool:
+    """Whether the "@" at index ``at`` lies in, or ends, the password of a URL."""
+    pos = bisect.bisect_right(spans, (at, at)) - 1
+    return pos >= 0 and spans[pos][0] <= at <= spans[pos][1]
+
+
 # ---------------------------------------------------------------------------
 # Detector list
 # ---------------------------------------------------------------------------
@@ -405,7 +416,7 @@ class RegexPiiPlugin:
     """
 
     name = "regex_pii"
-    version = "0.2.0"
+    version = "0.2.1"
     categories: ClassVar[list[Category]] = [Category.PII]
 
     def __init__(self) -> None:
@@ -481,6 +492,7 @@ class RegexPiiPlugin:
     def _run_detector(self, detector: _Detector, text: str, file_path: str) -> list[Finding]:
         findings: list[Finding] = []
         idx: list[int] | None = None
+        url_passwords: list[tuple[int, int]] | None = None
         for m in detector.pattern.finditer(text):
             matched = m.group(1)
             if detector.validate is not None:
@@ -489,6 +501,11 @@ class RegexPiiPlugin:
                     continue
             else:
                 confidence = detector.base_confidence
+            if detector.rule_id == "email":
+                if url_passwords is None:
+                    url_passwords = password_spans(text)
+                if _in_url_password(url_passwords, m.start(1) + matched.index("@")):
+                    continue
             if idx is None:
                 idx = line_index(text)
             line_num = line_number(idx, m.start())

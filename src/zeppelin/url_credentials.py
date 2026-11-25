@@ -1,8 +1,9 @@
 """Where the credentials of a URL start and end in scanned text.
 
-Used by ``secrets_regex`` to report the password of a URL and its host.
-Nothing in this module judges whether a password is real; that stays in the
-plugin.
+Shared by ``secrets_regex``, which reports the password, and ``regex_pii``,
+which must not report ``password@host`` as an e-mail address. Both have to
+agree on which ``@`` ends the userinfo, so the decision lives here. Nothing in
+this module judges whether a password is real; that stays in the plugin.
 
 A strict URL parser ends the authority at the first ``/``, ``?`` or ``#`` and
 a pattern-based detector ends the URL at the first quote, backtick, ``<``,
@@ -477,3 +478,20 @@ def parse_oracle(text: str, prefix: re.Match[str]) -> UrlCredentials | None:
     return UrlCredentials(
         prefix.start(), end, "oracle", userinfo_end, password, password_start, hosts, certain, end
     )
+
+
+def password_spans(text: str) -> list[tuple[int, int]]:
+    """``(first character of the password, index of the userinfo "@")`` for every
+    URL and Oracle connect string in ``text`` that carries a password, sorted."""
+    spans = []
+    sep = text.find("://")
+    while sep != -1:
+        url = parse_url(text, sep)
+        if url is not None and url.password:
+            spans.append((url.password_start, url.userinfo_end))
+        sep = text.find("://", sep + 3)
+    for prefix in ORACLE_PREFIX.finditer(text):
+        url = parse_oracle(text, prefix)
+        if url is not None and url.password:
+            spans.append((url.password_start, url.userinfo_end))
+    return sorted(spans)

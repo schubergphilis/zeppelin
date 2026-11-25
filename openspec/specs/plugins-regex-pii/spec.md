@@ -314,6 +314,8 @@ The system SHALL suppress emails at the RFC 2606 second-level reserved domains `
 
 The system SHALL NOT suppress emails at real registered domains (e.g., `test.com`, `email.com`, `foo.com`) — only IETF-reserved names are excluded. Users who need to suppress project-specific placeholder domains can do so via the email allow-list.
 
+The system SHALL NOT report a match whose `@` lies in, or ends, the password of a URI's userinfo or of an Oracle JDBC connect string: `password@host` is not an e-mail address. The userinfo is delimited as in `plugins-secrets-regex` / `url-userinfo-parsing` and `oracle-jdbc-detection`, whether or not that plugin runs and whether or not it reports the password. An e-mail address used as the user name, in the path or query of a URI without credentials, or next to a URI is still reported.
+
 Detects email addresses with two-tier confidence. Tier 1: RFC 5321 compliant (validated by email-validator library) yields confidence 0.95. Tier 2: broad regex match that fails RFC 5321 yields confidence 0.85. Emails at RFC 2606 / RFC 6761 / RFC 6762 reserved domains are suppressed entirely regardless of tier — those domains are guaranteed by the IETF to never resolve to real hosts. Confidence rationale: 0.95 for RFC-valid because structural + library validation is strong; 0.85 for broad match because the pattern is less selective but still identifies something that looks like an email.
 
 #### Scenario: RFC-valid email at real domain
@@ -327,6 +329,24 @@ Detects email addresses with two-tier confidence. Tier 1: RFC 5321 compliant (va
 - GIVEN the value "trailing.@company.nl" (trailing dot in local part)
 - WHEN email validation runs
 - THEN confidence 0.85 is returned
+
+#### Scenario: password and host of a URI are not an e-mail address
+
+- GIVEN text containing "BROKER_URL=amqp://svc_app:Zq8Synth/Pw3xLongEnough@mq-01.exampleco.nl:5672/vhost", "git clone https://user:password@git.exampleco.nl/repo.git" or "jdbc:oracle:thin:svc_app/Zr7OraSynth7x@ora-01.exampleco.nl:1521/ORCL"
+- WHEN the email detector runs
+- THEN no finding is produced
+
+#### Scenario: e-mail address as the user name of a URI
+
+- GIVEN text containing "smtp://jan.devries@exampleco.nl:Zr7Mail7x@smtp.exampleco.nl:587"
+- WHEN the email detector runs
+- THEN one finding is produced, with the match "jan.devries@exampleco.nl"
+
+#### Scenario: e-mail address in a URI without credentials, or after a URI
+
+- GIVEN text containing "https://docs.exampleco.nl/users/jan.devries@exampleco.nl", "https://docs.exampleco.nl/?email=jan.devries@exampleco.nl" or "postgres://svc:Zq8Pw7x@db.exampleco.nl/app  # jan.devries@exampleco.nl"
+- WHEN the email detector runs
+- THEN one finding is produced, with the match "jan.devries@exampleco.nl"
 
 #### Scenario: example.com suppressed (RFC 2606)
 
@@ -375,6 +395,14 @@ Detects email addresses with two-tier confidence. Tier 1: RFC 5321 compliant (va
 - GIVEN text containing "user@mail.company.nl"
 - WHEN the email detector runs
 - THEN a finding is produced (mail.company.nl is not RFC-reserved)
+
+#### Known tradeoff: `user@host` in a URI without a password
+
+`ssh://deploy@git.exampleco.nl/repo.git` still produces an email finding for "deploy@git.exampleco.nl", as does the scheme-less `git@host:path`. Only the password position is excluded: a user name may be a person's, and nothing else reports it.
+
+#### Known tradeoff: an e-mail address in the path of a credentialed URI
+
+In `sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` the address has the shape of the tail of a password followed by the host, and is not reported. The line carries a SECRET finding either way.
 ### Requirement: phone-detection
 
 The system SHALL detect phone numbers validated by the phonenumbers library with confidence 0.95.

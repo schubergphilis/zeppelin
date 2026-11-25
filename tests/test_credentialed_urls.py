@@ -18,6 +18,7 @@ import pytest
 
 from tests.test_secrets_regex import _time_limit, redos_guard
 from zeppelin.models import Category, Finding, ScanContext
+from zeppelin.plugins.regex_pii import RegexPiiPlugin
 from zeppelin.plugins.secrets_regex import SecretsRegexPlugin
 
 HOST = "mq-01.corp.exampleco.internal"
@@ -910,4 +911,158 @@ class TestOracleJdbc:
         start = time.perf_counter()
         with _time_limit(5.0):
             _scan(line + "\n")
+        assert time.perf_counter() - start < 1.0
+
+
+# ---------------------------------------------------------------------------
+# The e-mail detector
+# ---------------------------------------------------------------------------
+
+
+def _emails(text: str) -> list[str]:
+    """The e-mail detector on one file."""
+    plugin = RegexPiiPlugin()
+    plugin.configure({"enabled_detectors": ["email"]})
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "test.txt").write_text(text, encoding="utf-8")
+        ctx = ScanContext(root=Path(tmp), files=[Path("test.txt")])
+        return [f.match for f in plugin.scan(ctx)]
+
+
+class TestEmailDetectorAndUrlPasswords:
+    """``password@host`` in a URL is not an e-mail address.
+
+    SPEC: plugins-regex-pii/email-detection
+    """
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f"BROKER_URL=amqp://svc_app:Zq8Synth/Pw3xLongEnough@{HOST}:5672/vhost",
+            _GIT_CLONE,
+            _NPM_REGISTRY,
+            "url=jdbc:oracle:thin:svc_app/Zr7OraHeadSynthOraTailSynth7x@ora-01.exampleco.nl:1521/ORCL",
+            f'BROKER_URL = "amqp://svc_app:Zq8Synth@corp.midsynth.internal>Pw3xLong@{HOST}:5672/v"',
+            "DATABASE_URL=postgres://svc:pw5ab@db-01.exampleco.nl:5432/app",
+        ],
+        ids=["slash", "git-clone", "npmrc", "oracle", "fragment", "short-password"],
+    )
+    def test_reported_lines_have_no_false_address(self, line):
+        """Each of these produced an e-mail finding on ``password@host``."""
+        assert _emails(line + "\n") == []
+
+    @pytest.mark.parametrize("scheme", ["postgres", "https"])
+    @pytest.mark.parametrize("password", _UNUSUAL_PASSWORDS.values(), ids=_UNUSUAL_PASSWORDS)
+    def test_unusual_passwords(self, scheme, password):
+        assert _emails(f"URL={scheme}://svc_app:{password}@db-01.exampleco.nl:5432/app\n") == []
+
+    @pytest.mark.parametrize("stop", _STOPS.values(), ids=_STOPS)
+    def test_password_with_a_character_a_url_ends_at(self, stop):
+        url = f"amqp://svc_app:Zq8Head@frag.exampleco.nl{stop}Tail7x@mq-01.exampleco.nl:5672/vhost"
+        assert _emails(f"BROKER_URL={url}\n") == []
+
+    @pytest.mark.parametrize("userinfo", [*_PLACEHOLDER_USERINFO, *_REAL_PASSWORDS])
+    def test_placeholder_or_not_the_password_is_not_a_local_part(self, userinfo):
+        userinfo = userinfo if ":" in userinfo else f"deploy:{userinfo}"
+        assert _emails(f"git clone https://{userinfo}@{GIT}/repo.git\n") == []
+
+    @pytest.mark.parametrize("target", _ORA_TARGETS.values(), ids=_ORA_TARGETS)
+    def test_oracle_forms(self, target):
+        target = target.replace(_ORA, "ora-01.exampleco.nl")
+        assert _emails(f"url=jdbc:oracle:thin:svc_app/{_ORA_PW}@{target}\n") == []
+
+    @pytest.mark.parametrize("url", _ADDRESS_IN_URL)
+    def test_address_in_a_url_without_credentials_is_reported(self, url):
+        assert _emails(f"link: {url}\n") == ["jan.devries@exampleco.nl"]
+
+    @pytest.mark.parametrize("tail", _TAILS.values(), ids=_TAILS)
+    def test_address_after_a_url_is_reported(self, tail):
+        url = "postgres://svc:Zq8Tail7x@db-01.exampleco.nl:5432/app"
+        assert _emails(f"<url>{url}{tail}\n") == ["ops@exampleco.nl"]
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "smtp://jan.devries@exampleco.nl:Zr7Mail7x@smtp.exampleco.nl:587",
+                ["jan.devries@exampleco.nl"],
+            ),
+            (
+                "smtp://mailer:Zr7Dsn7x@smtp.exampleco.nl:587?from=noreply@exampleco.nl",
+                ["noreply@exampleco.nl"],
+            ),
+            (
+                '{"url":"postgres://svc:Zq8Json7x@db.exampleco.nl/app","owner":"ops@exampleco.nl"}',
+                ["ops@exampleco.nl"],
+            ),
+            (
+                "See [it](amqp://svc:Zq8Md7x@mq.exampleco.nl/v), or mail ops@exampleco.nl.",
+                ["ops@exampleco.nl"],
+            ),
+            (
+                '<a href="https://deploy:Zr7Html7x@git.exampleco.nl/repo">ops@exampleco.nl</a>',
+                ["ops@exampleco.nl"],
+            ),
+            (
+                "ops@exampleco.nl\npostgres://svc:Zq8Pw7x@db.exampleco.nl/app\njan@exampleco.nl",
+                ["ops@exampleco.nl", "jan@exampleco.nl"],
+            ),
+            ("mailto:jan.devries@exampleco.nl", ["jan.devries@exampleco.nl"]),
+            (
+                "A=postgres://a:Zq8One7x@db.exampleco.nl/app,redis://:Zq8Two7x@cache.exampleco.nl",
+                [],
+            ),
+            ("pip install git+https://ci:Zr7Ref7x@git.exampleco.nl/lib.git@v1.2.3", []),
+        ],
+        ids=[
+            "address-as-user",
+            "address-in-query",
+            "json",
+            "markdown",
+            "html",
+            "other-lines",
+            "mailto",
+            "two-urls",
+            "pip-ref",
+        ],
+    )
+    def test_addresses_around_credentialed_urls(self, text, expected):
+        assert _emails(text + "\n") == expected
+
+    @pytest.mark.parametrize("name", _FILES)
+    def test_realistic_files(self, name):
+        text, _secret_lines, _hosts, emails = _FILES[name]
+        assert _emails(text) == emails
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (f"ssh://git@{GIT}/example-org/payments-api.git", [f"git@{GIT}"]),
+            (f"https://deploy@{GIT}/repo.git", [f"deploy@{GIT}"]),
+            (f"git@{GIT}:example-org/payments-api.git", [f"git@{GIT}"]),
+        ],
+    )
+    def test_user_without_password_is_unchanged(self, text, expected):
+        """``user@host`` has always matched the pattern; only a password position is excluded."""
+        assert _emails(text + "\n") == expected
+
+    def test_known_limit_address_in_the_path_of_a_credentialed_url(self):
+        url = "sftp://deploy:Zr7PathSynth7x@files.exampleco.nl/home/jan.devries@exampleco.nl/in"
+        assert _emails(f"URL={url}\n") == []
+
+    def test_known_limit_password_that_starts_like_a_port(self):
+        """Read as a URL without userinfo, so the tail still looks like an address."""
+        assert _emails("URL=postgres://admin:8080/Tail7x@db-01.exampleco.nl/app\n") == [
+            "Tail7x@db-01.exampleco.nl"
+        ]
+
+    def test_plugin_version(self):
+        assert RegexPiiPlugin.version == "0.2.1"
+
+    @redos_guard
+    @pytest.mark.parametrize("line", _SOUPS.values(), ids=_SOUPS)
+    def test_100kb_line_scans_in_well_under_a_second(self, line):
+        start = time.perf_counter()
+        with _time_limit(5.0):
+            _emails(line + "\n")
         assert time.perf_counter() - start < 1.0

@@ -14,6 +14,7 @@ from zeppelin.url_credentials import (
     host_is_certain,
     parse_oracle,
     parse_url,
+    password_spans,
 )
 
 HOST = "db-01.corp.exampleco.internal"
@@ -159,3 +160,19 @@ class TestParseOracle:
     )
     def test_no_credentials(self, text):
         assert self._parse(text) is None
+
+
+class TestPasswordSpans:
+    def test_spans_cover_password_through_the_userinfo_at_sign(self):
+        text = (
+            f"A=postgres://svc:Zq8Pw7x@{HOST}/app\n"
+            "B=https://docs.exampleco.nl/users/jan@exampleco.nl\n"
+            f"C=jdbc:oracle:thin:svc_app/Zr7OraPw7x@{HOST}:1521/ORCL\n"
+            f"D=https://deploy@{HOST}/x\n"
+        )
+        spans = password_spans(text)
+        assert [text[start:end] for start, end in spans] == ["Zq8Pw7x", "Zr7OraPw7x"]
+        assert all(text[end] == "@" for _, end in spans)
+
+    def test_text_without_urls(self):
+        assert password_spans("jan.devries@exampleco.nl\n") == []
