@@ -19,7 +19,7 @@ This fits the project's principles: "A missed finding is not a bug — it is a d
 - **BREAKING** A scan never downloads or installs a model, the default `en_core_web_lg` included. A setup that never installed the model and relied on the download gets exit 255 after the upgrade until it adds the install line. The scan action is not affected: it already installs a pinned, checksum-verified model before the scan.
 - **BREAKING** A model is never loaded from a directory. A `languages` entry is a language code (two or three lowercase letters); anything else, and an empty `languages` list, is a plugin error. The model name is derived from the code alone, so it cannot name a path.
 - A repository may still set `languages` (decided: its configuration is committed and reviewed and may change what is scanned; it may not make Zeppelin load or install something). `languages` does not move to the org layer.
-- The messages for a model that is installed but cannot be loaded name the model that failed, not `en_core_web_lg` regardless.
+- The message for an installed model that cannot be loaded names the configured model, not `en_core_web_lg` regardless, and gives a command that reinstalls it (`--force-reinstall`; without it the installer leaves a package of the same version alone).
 - `presidio_pii` version 0.3.2 → 0.4.0, so that results cached by the previous version are rescanned and the check runs.
 - Docs say what happens: README, Quick Start, user manual (including the `languages` option, which was undocumented), architecture.
 
@@ -36,11 +36,12 @@ None.
 ### Modified Capabilities
 
 - `plugins-presidio-pii`: `strict-init` no longer covers a failed auto-download (there is none) and now requires the installed-package check before the engine is built; a new requirement states that models are installed packages only, never downloaded and never loaded from a path, and what a `languages` entry may be; `shared-nlp-engine` drops its reference to the old "model-not-loadable" message.
+- `ci-scan-action`: the rationale of `dependency-caching` says a venv without the model makes presidio auto-download one at scan time. It now says the scan stops. No behaviour of the action changes.
 
 ## Impact
 
 - Code: `src/zeppelin/plugins/presidio_pii.py` (init path, messages, version). No change to the scanner, the CLI, the TUI or the cache.
-- Tests: `tests/test_presidio_pii.py`, `tests/test_cli.py`, `tests/test_tui.py`.
-- Specs: `openspec/specs/plugins-presidio-pii/spec.md`.
+- Tests: `tests/test_presidio_pii.py` (existing init tests) and a new `tests/test_presidio_model_packages.py` (plugin, CLI and TUI level).
+- Specs: `openspec/specs/plugins-presidio-pii/spec.md`, `openspec/specs/ci-scan-action/spec.md` (one sentence of rationale).
 - Docs: `README.md`, `docs/QUICKSTART.md`, `docs/USERMANUAL.md`, `docs/design/ARCHITECTURE.md`; one comment in `.github/actions/scan/action.yml` that describes the auto-download.
 - Users: environments without the spaCy model fail with exit 255 and the install command instead of downloading it. CI through the scan action, the reusable workflow and the documented GitLab job install the model before scanning and are unaffected.

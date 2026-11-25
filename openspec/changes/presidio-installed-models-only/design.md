@@ -39,6 +39,7 @@ and `spacy.load(name)` tries, in order: the `blank:` prefix, `is_package(name)` 
 - Verifying the model *version* in the CLI or TUI. The scan action does that for CI.
 - Defending an embedding application that puts the scanned repository on `sys.path`. Such a caller has already let the repository replace any module, `zeppelin` included.
 - Changing how the engine is built, the TUI notification, or the scanner's cache behaviour.
+- Reworking the handling of failures other than a missing model. Two weaknesses of the existing handlers were seen while reading them and are left as they are, to be reported separately: an `ImportError` raised while an installed model package is imported is reported as a broken Zeppelin install, and the text of a spaCy exception can span several lines although the CLI promises one line.
 
 ## Decisions
 
@@ -66,7 +67,9 @@ The check calls `spacy.util.is_package(model_name)` through one module-level hel
 
 *Alternative: override Presidio's private `_download_spacy_model_if_needed`.* Rejected: a private name; if Presidio renames it the override silently does nothing.
 
-The tests therefore prove the property at the boundary instead: with the model hidden, `spacy.cli.download` is replaced by a recorder and a Python audit hook records every `subprocess.Popen`, `os.system`, `os.exec*`, `os.posix_spawn`, `socket.connect` and `socket.getaddrinfo` event; both must stay empty, at plugin level and through the CLI. A change in Presidio that opened another download path would fail them.
+The tests therefore prove the property at the boundary instead: with the model hidden, `spacy.cli.download` is replaced by a recorder and a Python audit hook records every `subprocess.Popen`, `os.system`, `os.exec*`, `os.posix_spawn`, `socket.connect` and `socket.getaddrinfo` event; both must stay empty at plugin level. A change in Presidio that opened another download path would fail them.
+
+Through the CLI the record cannot simply be empty: plugins run in name order, so `gitleaks` runs (and starts its own process) before `presidio_pii`. The CLI tests and the real run therefore assert an empty record with `--disable-plugin gitleaks`, and without that flag assert that the download recorder is empty, that no connection was opened and that every process started is `git` or `gitleaks`.
 
 ### 3. What happens in each case
 
@@ -80,12 +83,14 @@ The tests therefore prove the property at the boundary instead: with the model h
 | `languages = []` | `PluginInitError`: the list is empty. |
 | A directory named like the model in the scanned tree or the working directory | Not looked at. The model is "not installed". |
 | Model installed, built for another spaCy version, loads | Scan runs; spaCy's W095 warning on stderr, as today. |
-| Model installed, cannot be loaded (any exception, `ImportError` and `SystemExit` included) | `PluginInitError`: names the model(s), the exception type and text collapsed to one line, and the reinstall command. |
-| presidio-analyzer or spaCy not importable | `PluginInitError`: broken install, reinstall Zeppelin (unchanged). |
+| Model installed, loading raises `OSError` | `PluginInitError`: names the configured model(s), carries spaCy's text, gives `python -m spacy download <model> --force-reinstall`. |
+| Engine build raises anything else | `PluginInitError`: "Presidio NLP engine failed to initialize" with the text (unchanged). |
+| Engine build raises `SystemExit` | `PluginInitError`; the exit does not propagate. The message no longer speaks of an auto-download. |
+| presidio-analyzer not importable | `PluginInitError`: broken install, reinstall Zeppelin (unchanged). |
 
-To keep the last two rows apart, the imports and the engine build get separate `try` blocks: an `ImportError` from `importlib.import_module("<model>")` during the engine build must not be reported as "reinstall zeppelin".
+The existing handlers stay as they are apart from their text: the `OSError` message named `en_core_web_lg` whatever the configured language was and advised a plain `spacy download`, and the `SystemExit` message described a failed auto-download.
 
-`SystemExit` stays handled around the engine build although no known path raises it once the downloader is unreachable. It is a `BaseException`; if a library ever exits there, the TUI worker would take the application down with a crash report instead of a notification.
+`SystemExit` stays handled although no known path raises it once the downloader is unreachable. It is a `BaseException`; if a library ever exits there, the TUI worker would take the application down with a crash report instead of a notification.
 
 ### 4. The messages
 
@@ -98,6 +103,14 @@ spaCy model en_core_web_lg (language 'en') is not installed, and Zeppelin never 
 Missing (several): `spaCy models nl_core_news_lg (language 'nl'), de_core_news_lg (language 'de') are not installed, … Install them with `python -m spacy download nl_core_news_lg` and `python -m spacy download de_core_news_lg`, or …`.
 
 The command comes right after the statement so that it is readable in the TUI notification, which stays on screen for ten seconds. The disable hint mirrors the one the gitleaks plugin gives for a missing binary.
+
+Installed but not loadable (`OSError`):
+
+```
+spaCy model en_core_web_lg is installed but could not be loaded: <spaCy's text>. Reinstall it with `python -m spacy download en_core_web_lg --force-reinstall`
+```
+
+*Why `--force-reinstall` here and not in the first message.* spaCy hands the wheel URL to pip (or uv) and passes extra arguments through. For a version that is already installed, pip answers "Requirement already satisfied" and changes nothing, so the plain command would leave a damaged package as it is and the next scan would fail the same way. A missing model needs no flag. The published model wheels declare no dependencies, so the flag reinstalls the model only.
 
 *Why `python -m spacy download <model>` and not the pinned wheel URL.* It is the command the README, the Quick Start and the user manual give, it is the same shape for every language, and it picks the model version that matches the installed spaCy. The wheel URL with a checksum is pinned for `en_core_web_lg` only, in the scan action; putting it in the message would mean a second copy of that pin in the plugin and nothing to offer for other languages. Run by the user, the command is an explicit install, not something a scan does.
 
@@ -115,6 +128,8 @@ Tests that need a second, installed model build a small model package (a blank p
 
 Existing unit tests that inject a fake Presidio and configure `nl` or `de` get the helper patched to "installed": they test engine sharing, not the check.
 
+The new tests go into one new file, `tests/test_presidio_model_packages.py`, for the plugin, CLI and TUI level together. `tests/test_cli.py` and `tests/test_tui.py` are edited by other open pull requests; a new file cannot conflict with them and keeps the builder and the audit helper next to their only users.
+
 ### 7. A scenario name the CLI will not let go
 
 `openspec validate` rejects a MODIFIED requirement that drops a scenario of the current spec. `strict-init` therefore keeps a scenario named "spaCy auto-download fails with SystemExit"; it now states that in that situation the downloader is not called.
@@ -122,7 +137,8 @@ Existing unit tests that inject a fake Presidio and configure `nl` or `de` get t
 ## Risks / Trade-offs
 
 - [A setup that relied on the download fails with exit 255 after the upgrade] → Decided by the maintainer as a fix of the default path. The message gives the command; the release notes name the change; the scan action, the reusable workflow and the documented GitLab job already install the model.
-- [The scan action's `Verify spaCy model` step and this check overlap] → They answer different questions: the action checks the exact pinned version, the plugin checks presence. The action's comment that mentions the auto-download is corrected; the step stays.
+- [The scan action's `Verify spaCy model` step and this check overlap] → They answer different questions: the action checks the exact pinned version, the plugin checks presence. The action's comment and the sentence of the `ci-scan-action` spec that mention the auto-download are corrected; the step stays.
+- [With gitleaks and the model both missing, the user meets the two errors one after the other] → Plugins run in name order and the first fatal error ends the scan. Unchanged; the README lists both prerequisites together.
 - [A fully cached scan does not notice that the model was removed] → Existing cache semantics, see decision 5.
 - [Presidio or spaCy grows another download path] → The audit-hook tests fail on any process start or connection during plugin initialization.
 - [`python -m spacy download` needs pip or uv in the environment] → It is spaCy's own installer and the documented command; an environment without either gets spaCy's own message, at install time and not during a scan.

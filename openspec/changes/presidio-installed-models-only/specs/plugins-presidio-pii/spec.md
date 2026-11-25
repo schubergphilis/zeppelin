@@ -30,7 +30,7 @@ A model is installed when the Python interpreter running Zeppelin finds a distri
 
 #### Boundary: model version
 
-Any installed version of a model that spaCy loads is used. Pinning and verifying the model version is the job of whoever installs it; the scan action does so for CI (`ci-scan-action`). A model built for another spaCy version that still loads is used, with spaCy's own compatibility warning on stderr; one that does not load is covered by `strict-init`.
+Any installed version of a model that spaCy loads is used. Pinning and verifying the model version is the job of whoever installs it; the scan action does so for CI (`ci-scan-action`). A model built for another spaCy version that still loads is used, with spaCy's own compatibility warning on stderr; one that does not load is an init failure under `strict-init`.
 
 #### Boundary: when the check runs
 
@@ -106,7 +106,9 @@ The check runs each time the plugin is asked to scan, before the first file is r
 
 The system SHALL raise PluginInitError when a configured language or its spaCy model fails the checks of `installed-models-only`. Those checks run before the NLP engine is built, so a missing model never reaches Presidio or spaCy.
 
-The system SHALL raise PluginInitError when an installed model cannot be loaded or Presidio's NLP engine fails to initialize for any other reason (e.g., a damaged model package, a model that does not load with the installed spaCy, a corrupted registry, a runtime error during engine construction). The message SHALL name the configured model or models, carry the reason, and give the command that reinstalls a model.
+The system SHALL raise PluginInitError when an installed spaCy model cannot be loaded (OSError). The message SHALL name the configured model or models, carry the reason, and give the command that reinstalls a model over an installed one: `python -m spacy download <model> --force-reinstall`. Without the flag the installer treats a package of the same version as already satisfied and changes nothing.
+
+The system SHALL raise PluginInitError when Presidio's NLP engine fails to initialize for any other reason (e.g., corrupted registry, runtime error during engine construction).
 
 The system SHALL NOT let a SystemExit raised while the NLP engine is built propagate; it SHALL raise PluginInitError instead. SystemExit is a BaseException; without explicit handling it would bypass `except Exception` and tear down caller threads (e.g., the Textual TUI worker).
 
@@ -114,7 +116,7 @@ The system SHALL include the originating exception as `__cause__` so debug outpu
 
 The system SHALL use lazy initialization (_init_analyzer) to defer Presidio/spaCy loading until the first scan() call.
 
-The system SHALL raise PluginInitError when presidio-analyzer is not importable (ImportError). presidio-analyzer is a hard runtime dependency of zeppelin, so a failed import represents a broken install rather than an expected runtime condition; the error message instructs the user to reinstall. Catching it here (rather than letting it propagate raw) is deliberate: a raw ImportError would be swallowed by the scanner's per-plugin `except Exception` handler and silently degrade the scan, the exact failure mode strict-init exists to prevent. An ImportError raised while an installed model package is loaded is a model that cannot be loaded, not a broken Zeppelin install, and SHALL be reported as such.
+The system SHALL raise PluginInitError when presidio-analyzer is not importable (ImportError). presidio-analyzer is a hard runtime dependency of zeppelin, so a failed import represents a broken install rather than an expected runtime condition; the error message instructs the user to reinstall. Catching it here (rather than letting it propagate raw) is deliberate: a raw ImportError would be swallowed by the scanner's per-plugin `except Exception` handler and silently degrade the scan, the exact failure mode strict-init exists to prevent.
 
 When the plugin is in the enabled set (default-enabled or explicit), any failure during initialization is fatal to the scan operation. The plugin raises PluginInitError, which propagates out of Scanner.scan(). The non-interactive CLI (`scan`, `baseline`) translates this into a non-zero exit with a one-line stderr message; the interactive TUI surfaces it as an error notification and returns to the main menu (preserving access to features that don't depend on scan results, such as the allow-list editor). Silent skip is not permitted in either context: a configured detector that did not run must not be invisible to the user, since false negatives are the highest-cost error mode for a tool that gates AI-readiness on a "GREEN" verdict.
 
@@ -142,10 +144,9 @@ When the plugin is in the enabled set (default-enabled or explicit), any failure
 
 #### Scenario: installed model cannot be loaded
 
-- GIVEN the configured spaCy model is an installed package but loading it fails (e.g., OSError for a damaged package, ValueError for a pipeline the installed spaCy cannot build, ImportError for a package without its module)
+- GIVEN the configured spaCy model is an installed package but loading it raises OSError (e.g., a damaged package whose files cannot be read)
 - WHEN scan() is called
-- THEN PluginInitError is raised with plugin_name == "presidio_pii" and a message that names the model, carries the reason and gives `python -m spacy download <model>`
-- AND the message does not tell the user to reinstall zeppelin
+- THEN PluginInitError is raised with plugin_name == "presidio_pii" and a message that names the model, carries the reason and gives `python -m spacy download <model> --force-reinstall`
 - AND spaCy's downloader is not called
 
 #### Scenario: SystemExit during engine construction
