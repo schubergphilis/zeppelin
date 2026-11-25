@@ -213,7 +213,7 @@ A link's target path is not scanned in its place either: the file it points to i
 | `--cache-readonly` | Read from the cache but do not update it |
 | `--refresh-cache` | Force a full rescan and rewrite the cache — use this to repair poisoned or stale entries |
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
-| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value in its masked form, never in full |
+| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value in its masked form, never in full. Also lists the [files that were not read](#files-that-were-not-read) |
 
 > **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
 
@@ -355,6 +355,48 @@ Warning: 1 plugin raised an error and contributed no findings: presidio_pii
 ```
 
 This is separate from the skipped-plugins warning: a plugin here was invoked and started (it also appears in `plugins_ran`), whereas a skipped plugin never ran at all. Both warnings can appear together in the same run, as two separate lines. The line names the plugin only — never the exception text, which may embed a file path or other repository detail; the full detail is still in the scan's log output. Like the skipped-plugins warning, it appears on stderr for every output format and does not affect the TLP level, finding counts, or exit code. `--format result-json` also carries this list as the top-level `plugin_errors` field (see "Result JSON" below).
+
+### Files that were not read
+
+The built-in plugins read text. A file is text when one of these holds, tried in this order:
+
+1. It starts with a byte order mark for UTF-8, UTF-16 or UTF-32. It is decoded with that encoding.
+2. None of its first 512 bytes is a NUL byte. It is read as UTF-8.
+3. Its first 8 KB look like UTF-16 without a byte order mark: read two bytes at a time, in either byte order, they are valid UTF-16 without control characters, and more of the characters are spaces, digits, punctuation, line ends or Latin letters than pairs of ASCII bytes. It is decoded as UTF-16 in that byte order.
+4. Its first 8 KB hold at most 8 NUL bytes. It is read as UTF-8.
+
+Anything else is binary and is not read. So the UTF-16 files that Windows PowerShell `>`, `reg export` and SQL Server write are scanned like any other text, and one stray NUL byte does not hide a file. Bytes that are not valid in the encoding become `�`, and a NUL character in text becomes a space, so the values on either side of it stay apart. Line numbers and match lengths count lines and characters of the decoded text, whatever the encoding.
+
+Three kinds of file are not read, each by the plugin that asked for it:
+
+| Reason | In the output | What it means |
+|---|---|---|
+| `binary` | binary | The content is binary by the rules above: images, archives, executables, databases. Also UTF-32 without a byte order mark, UTF-16 without one in Chinese or Japanese prose (too few characters that look like text to tell the byte order), and NUL-separated data with more than 8 NUL bytes |
+| `too_large` | over the size limit | The file is larger than the plugin's `max_file_size` (see [Configuring a specific plugin](#configuring-a-specific-plugin)) |
+| `unreadable` | unreadable | The file could not be opened or read, for example because the scanning user has no permission |
+
+When that happened to at least one file, the report says so on one line above the TLP line:
+
+```
+3 files not read: 2 binary, 1 over the size limit (--verbose lists them)
+TLP: AMBER │ 2 active, 0 accepted, 0 suppressed
+```
+
+With `--verbose` the files follow that line:
+
+```
+3 files not read: 2 binary, 1 over the size limit
+  binary: assets/icon.png
+  binary: assets/logo.png
+  over the size limit: dumps/export.csv
+TLP: AMBER │ 2 active, 0 accepted, 0 suppressed
+```
+
+The line is information, not a warning: it is not printed when every file was read, it does not go to stderr, and it changes neither the TLP level nor the exit code. A file counts when at least one plugin that ran did not read it, so a file over the size limit of one plugin is listed even though the other plugins scanned it; `--format json` names the plugins per file. The JSON, SARIF and result-json outputs carry the same numbers (see [§6](#6-output-formats)), and the TUI shows the line above the findings table.
+
+A GREEN result with files that were not read says nothing about those files. Zeppelin does not look inside binary files.
+
+gitleaks reads files itself and is not part of this count. It finds its secrets in a text file with stray NUL bytes; it finds nothing in UTF-16 or UTF-32 text, so there only the built-in `secrets_regex` rules apply.
 
 ---
 
@@ -569,9 +611,20 @@ Every finding line ends with `(len=N)` — the exact character count of the raw 
       "allow_reason": null,
       "metadata": {}
     }
-  ]
+  ],
+  "scan_coverage": {
+    "files_not_read": {
+      "total": 1,
+      "by_reason": { "binary": 1, "too_large": 0, "unreadable": 0 },
+      "files": [
+        { "path": "assets/logo.png", "reason": "binary", "plugins": ["regex_pii", "secrets_regex"] }
+      ]
+    }
+  }
 }
 ```
+
+`scan_coverage.files_not_read` lists the [files that were not read](#files-that-were-not-read): `total`, the number per reason in `by_reason` (all three keys are always present), and in `files` one object per file, ordered by path, with the reason and the plugins that did not read it. The object is always present; when every file was read, the counts are zero and `files` is empty.
 
 `match_length` is an integer equal to the character count of the raw match, alongside the redacted `match_redacted` value — the same length shown as `(len=N)` in plain and rich output. It is reported even when the match is short enough that `match_redacted` is fully asterisks with no visible prefix.
 
@@ -787,7 +840,7 @@ Severity mapping:
 
 Allow-listed findings appear in SARIF with `level: "none"` and a `suppressions` array containing the justification — so reviewers can see what was acknowledged and why.
 
-The TLP level is stored in `runs[0].properties.tlpLevel`.
+The TLP level is stored in `runs[0].properties.tlpLevel`. The [files that were not read](#files-that-were-not-read) are in `runs[0].properties.scanCoverage.filesNotRead`, with `total`, `byReason` and `files` (`uri`, `reason`, `plugins`).
 
 SARIF carries no match and no metadata. The finding description in `message.text` and `shortDescription.text` is scrubbed the same way as in JSON output.
 
@@ -2197,7 +2250,10 @@ On push to main, the reusable workflow produces a `zeppelin-result` artifact con
     "allowed_by_org": 8,
     "allowed_by_repo": 7
   },
-  "by_category": {"SECRET": 0, "PII": 3, "INFRASTRUCTURE": 14, "CUSTOM": 0}
+  "by_category": {"SECRET": 0, "PII": 3, "INFRASTRUCTURE": 14, "CUSTOM": 0},
+  "scan_coverage": {
+    "files_not_read": {"total": 3, "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0}}
+  }
 }
 ```
 
@@ -2218,6 +2274,8 @@ The dashboard only ever receives `scan_mode: "full"` results — PR diff scans d
 `plugins_skipped` is always present (empty array when nothing was skipped). `plugins_enabled` and `plugin_versions` reflect only the plugins that actually ran — a plugin disabled via `--disable-plugin` or configuration will not appear in either field but will appear in `plugins_skipped`. This field is additive: `schema_version` remains 1.
 
 `plugin_errors` is also always present (empty array when no plugin raised). Each entry is `{"name": <str>}` — name only, never the exception message, since that text is free-form and can embed a file path or other repository detail. A plugin here still appears in `plugins_enabled`/`plugin_versions` (it was invoked, per `plugins_ran`) but contributed no findings for this run. This field is additive: `schema_version` remains 1.
+
+`scan_coverage.files_not_read` is always present too: the number of [files that were not read](#files-that-were-not-read), in total and per reason. It holds no file names; `--format json` has the list. This field is additive: `schema_version` stays `1`.
 
 ##### Two ways to produce the summary
 
@@ -2370,6 +2428,8 @@ Zeppelin caches scan results per file so that unchanged files are not re-scanned
 Before scanning a file, Zeppelin checks `.zeppelin-cache.json` for a matching entry keyed on the file's SHA-256 hash and the plugin's version string. If a match exists, the cached findings are replayed. Only files whose content has changed (or that have never been scanned) are passed to the plugin.
 
 Findings are cached before allow-list resolution. The allow-list is applied fresh on every run, so changing a `.zeppelin-allow` file takes effect immediately without clearing the cache.
+
+A cache entry also records that its plugin could not read the file (binary, or over the size limit), so the count of [files that were not read](#files-that-were-not-read) is the same with and without the cache.
 
 ### Cache modes
 

@@ -79,7 +79,7 @@ Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention: `0` 
 - **PII** — national IDs (BSN, SSN, Steuer-ID, Nordic personnummer), email addresses, phone numbers, IBAN — with checksum validation
 - **Infrastructure** — internal hostnames, private IP ranges, cloud resource identifiers
 
-Detection is language-agnostic: it scans every file in the repository, not just source code.
+Detection is language-agnostic: it scans every text file in the repository, not just source code, and reports how many files it could not read.
 
 ## Gitleaks for secret detection
 
