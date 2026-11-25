@@ -31,6 +31,7 @@ from zeppelin.allowlist import (
 from zeppelin.cache import (
     CACHE_FILENAME,
     ScanCache,
+    cache_file_problem,
     compute_config_hash,
     is_cache_file,
     parse_cache_file,
@@ -369,7 +370,7 @@ class TestAllowFileIsNotScanned:
         config = ZeppelinConfig(plugins_enabled=[_ScanSetRecorder.name])
         scanner = Scanner(config, cache_mode="off")
 
-        files = scanner._without_own_files(REPO_ROOT, [Path(ALLOW), Path("pyproject.toml")])
+        files = scanner._without_own_files(REPO_ROOT, [], [Path(ALLOW), Path("pyproject.toml")])
 
         assert files == [Path("pyproject.toml")]
 
@@ -575,7 +576,7 @@ class TestLoadersUseTheSameDefinition:
 
         _, errors = apply_allow_list([], tmp_path)
         kept = Scanner(_config())._without_own_files(
-            tmp_path, [Path(f"{name}/{ALLOW}") for name in samples]
+            tmp_path, [], [Path(f"{name}/{ALLOW}") for name in samples]
         )
 
         assert sorted(p.parent.name for p, _ in errors) == sorted(p.parent.name for p in kept)
@@ -678,24 +679,140 @@ class TestCommandLine:
         assert "allow file" not in result.stderr
         assert allow_file.read_bytes() == before
 
-    def test_baseline_does_not_count_its_entries_as_already_covered(self, tmp_path):
-        """Scenario: baseline reads no existing entry from a file that is not an allow file."""
-        allow_file = _write(tmp_path, ALLOW, "title = 1\n\n" + _REAL_ALLOW)
-        _write(tmp_path, "app.toml", _APP_LINE + "\n")
+    @pytest.mark.parametrize(
+        ("content", "reason"),
+        [
+            ('title = "x"\n', "1 top-level key other than 'allow' (titl*)"),
+            ("title = 1\n\n" + _REAL_ALLOW, "1 top-level key other than 'allow' (titl*)"),
+            ("[[allow]\nrule_id = 'x'\n", "invalid TOML at line 1, column"),
+        ],
+        ids=["stray-key", "stray-key-above-entries", "invalid-toml"],
+    )
+    @pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["write", "dry-run"])
+    def test_baseline_refuses_a_file_that_is_not_an_allow_file(
+        self, tmp_path, content, reason, flags
+    ):
+        """Scenario: baseline refuses to add to a file that is not an allow file.
 
-        result = CliRunner().invoke(
-            main,
-            ["baseline", str(tmp_path), "--reason", "initial", "--dry-run"],
+        Entries appended to such a file are not used and are scanned, so each
+        further run would baseline the previous run's entries as well.
+        """
+        allow_file = _write(tmp_path, ALLOW, content)
+        _write(tmp_path, "cfg.toml", _APP_LINE + "\n")
+        before = allow_file.read_bytes()
+
+        runs = [
+            CliRunner().invoke(main, ["baseline", str(tmp_path), "--reason", "r", *flags])
+            for _ in range(3)
+        ]
+
+        for run in runs:
+            assert run.exit_code == 1
+            assert run.stdout == ""
+            [line] = run.stderr.splitlines()
+            assert line.startswith(
+                f"Error: {allow_file} is not a Zeppelin allow file, "
+                f"so no entry can be added to it: {reason}"
+            )
+            assert line.endswith("Fix or remove the file, then run baseline again.")
+        assert allow_file.read_bytes() == before
+
+    def test_baseline_still_writes_a_new_file_and_extends_a_real_one(self, tmp_path):
+        _write(tmp_path, "cfg.toml", _APP_LINE + "\n")
+        _write(tmp_path, "other.toml", f'api_token = "{_TOKEN}"\n')
+
+        first = CliRunner().invoke(main, ["baseline", str(tmp_path), "--reason", "r"])
+        second = CliRunner().invoke(main, ["baseline", str(tmp_path), "--reason", "r"])
+        scan = self._scan(tmp_path)
+
+        assert first.exit_code == 0
+        assert "Added 2 entries" in first.stdout
+        assert "No new findings to baseline." in second.stdout
+        assert scan.exit_code == 0
+        assert "is not a Zeppelin allow file" not in scan.stderr
+
+    def test_writer_refuses_too(self, tmp_path):
+        """The shared writer itself writes nothing, whoever calls it."""
+        from zeppelin.allow_entries import (
+            NewAllowEntry,
+            NotAnAllowFileError,
+            append_allow_entries,
+            append_refusal,
         )
 
-        assert result.exit_code == 0
-        assert "already covered" not in result.stdout
-        assert "app.toml:1" in result.stdout
-        assert [line for line in result.stderr.splitlines() if "allow file" in line] == [
-            f"Warning: {allow_file} is not a Zeppelin allow file, so its entries are not used: "
-            "1 top-level key other than 'allow' (titl*); "
-            "an allow file holds only [[allow]] entries"
+        allow_file = _write(tmp_path, ALLOW, b'[[allow]]\nreason = "\x97"\n')
+        before = allow_file.read_bytes()
+
+        with pytest.raises(NotAnAllowFileError, match="not UTF-8 text"):
+            append_allow_entries(allow_file, [NewAllowEntry("r", "m", "why")])
+
+        assert allow_file.read_bytes() == before
+        assert append_refusal(allow_file) == "not UTF-8 text"
+        assert append_refusal(tmp_path / "missing" / ALLOW) is None
+        assert append_refusal(_write(tmp_path, f"ok/{ALLOW}", _REAL_ALLOW)) is None
+
+    def _old_format_cache(self, root: Path) -> Path:
+        """A cache this version wrote, relabelled as the previous format."""
+        _write(root, "cfg.toml", _APP_LINE + "\n")
+        assert CliRunner().invoke(main, ["scan", str(root), "--non-interactive"]).exit_code == 2
+        cache_path = root / CACHE_FILENAME
+        current = cache_path.read_text()
+        assert _PASSWORD in current
+        cache_path.write_text(current.replace('"version": 2', '"version": 1', 1))
+        return cache_path
+
+    @staticmethod
+    def _cache_lines(run) -> list[str]:
+        return [line for line in run.stderr.splitlines() if CACHE_FILENAME in line]
+
+    def test_old_format_root_cache_is_reported_once_and_rewritten(self, tmp_path):
+        """Scenario: cache in an old format is scanned until it is rewritten."""
+        cache_path = self._old_format_cache(tmp_path)
+
+        first = CliRunner().invoke(main, ["scan", str(tmp_path), "--non-interactive"])
+        second = CliRunner().invoke(main, ["scan", str(tmp_path), "--non-interactive"])
+
+        assert f"{CACHE_FILENAME}:" in first.stdout
+        assert self._cache_lines(first) == [
+            f"Warning: {CACHE_FILENAME} is not a valid Zeppelin cache file, so it is scanned "
+            "as an ordinary file: older cache format; this scan rewrites it, "
+            "and the findings in it are gone on the next scan"
         ]
+        assert json.loads(cache_path.read_text())["version"] == 2
+        assert CACHE_FILENAME not in second.stdout
+        assert self._cache_lines(second) == []
+        assert "1 active" in second.stdout
+
+    @pytest.mark.parametrize("flag", ["--no-cache", "--cache-readonly"])
+    def test_old_format_root_cache_is_reported_until_deleted(self, tmp_path, flag):
+        cache_path = self._old_format_cache(tmp_path)
+        args = ["scan", str(tmp_path), "--non-interactive", flag]
+
+        for _ in range(2):
+            run = CliRunner().invoke(main, args)
+            assert f"{CACHE_FILENAME}:" in run.stdout
+            assert self._cache_lines(run) == [
+                f"Warning: {CACHE_FILENAME} is not a valid Zeppelin cache file, so it is "
+                "scanned as an ordinary file: older cache format; delete it"
+            ]
+        cache_path.unlink()
+        clean = CliRunner().invoke(main, args)
+        assert CACHE_FILENAME not in clean.stdout
+        assert self._cache_lines(clean) == []
+
+    def test_nested_file_named_like_a_cache_gets_one_warning_line(self, tmp_path):
+        _write(tmp_path, f"sub/{CACHE_FILENAME}", _CREDENTIALS_JSON)
+
+        run = self._scan(tmp_path, "--format", "json")
+
+        assert self._cache_lines(run) == [
+            f"Warning: sub/{CACHE_FILENAME} is not a valid Zeppelin cache file, so it is scanned "
+            "as an ordinary file: not a Zeppelin cache; "
+            "delete it if it is a leftover of an earlier scan"
+        ]
+        assert {f["file_path"] for f in json.loads(run.stdout)["findings"]} == {
+            f"sub/{CACHE_FILENAME}"
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -769,6 +886,19 @@ class TestCacheFileDefinition:
     def test_not_a_valid_cache(self, content):
         assert not is_cache_file(content)
 
+    @pytest.mark.parametrize(
+        ("content", "reason"),
+        [
+            (b'{"version": 1, "entries": {}}', "older cache format"),
+            (b'{"version": 3, "entries": {}}', "newer cache format"),
+            (b'{"version": true, "entries": {}}', "not a Zeppelin cache"),
+            (b"not json", "not a Zeppelin cache"),
+            (b'{"version": 2, "entries": {"app.py": {}}}', "entries this version"),
+        ],
+    )
+    def test_reason_in_a_few_words(self, content, reason):
+        assert reason in cache_file_problem(content)
+
     def test_one_rejected_entry_makes_the_file_not_a_valid_cache(self, tmp_path):
         doc = _cache_doc({"app.toml": [_finding()], "b.toml": [_finding(file_path="b.toml")]})
         assert is_cache_file(json.dumps(doc).encode())
@@ -833,14 +963,6 @@ class TestCacheFileDefinition:
 # ---------------------------------------------------------------------------
 
 
-def _own_file_warnings(caplog) -> list[str]:
-    return [
-        r.getMessage()
-        for r in caplog.records
-        if r.levelno >= logging.WARNING and CACHE_FILENAME in r.getMessage()
-    ]
-
-
 class TestCacheNamedFileInAScan:
     """SPEC pipeline-cache/cache-file-excluded and zeppelin-named-files."""
 
@@ -848,7 +970,7 @@ class TestCacheNamedFileInAScan:
     @pytest.mark.parametrize(
         "content", [f"{_APP_LINE}\n", _CREDENTIALS_JSON], ids=["not-json", "json-not-a-cache"]
     )
-    def test_file_that_is_not_a_cache_is_scanned_with_one_warning(
+    def test_file_that_is_not_a_cache_is_scanned_and_reported_once(
         self, tmp_path, caplog, where, content
     ):
         """Scenarios: file that is not JSON / JSON that is not a cache is scanned;
@@ -860,32 +982,30 @@ class TestCacheNamedFileInAScan:
             result = _scan(tmp_path, cache_mode="read-only")
 
         assert _paths(result) == {name}
-        assert _own_file_warnings(caplog) == [
-            f"{name} is not a valid Zeppelin cache file; scanning it as an ordinary file"
-        ]
+        remedy = "delete it if it is a leftover of an earlier scan" if where else "delete it"
+        assert result.cache_file_errors == [(Path(name), f"not a Zeppelin cache; {remedy}")]
+        assert CACHE_FILENAME not in caplog.text
 
-    def test_valid_nested_cache_left_by_an_earlier_scan_is_not_scanned(self, tmp_path, caplog):
+    def test_valid_nested_cache_left_by_an_earlier_scan_is_not_scanned(self, tmp_path):
         """Scenario: valid nested cache is not scanned."""
         _write(tmp_path, "sub/app.toml", _APP_LINE + "\n")
         _scan(tmp_path / "sub", cache_mode="auto")
         nested = tmp_path / "sub" / CACHE_FILENAME
         assert _PASSWORD in nested.read_text()
 
-        with caplog.at_level(logging.WARNING):
-            result = _scan(tmp_path, cache_mode="off")
+        result = _scan(tmp_path, cache_mode="off")
 
         assert _paths(result) == {"sub/app.toml"}
-        assert _own_file_warnings(caplog) == []
+        assert result.cache_file_errors == []
 
-    def test_root_cache_is_not_scanned_on_the_next_run(self, tmp_path, caplog):
+    def test_root_cache_is_not_scanned_on_the_next_run(self, tmp_path):
         _write(tmp_path, "app.toml", _APP_LINE + "\n")
         _scan(tmp_path, cache_mode="auto")
 
-        with caplog.at_level(logging.WARNING):
-            result = _scan(tmp_path, cache_mode="auto")
+        result = _scan(tmp_path, cache_mode="auto")
 
         assert _paths(result) == {"app.toml"}
-        assert _own_file_warnings(caplog) == []
+        assert result.cache_file_errors == []
 
     def test_old_format_cache_is_scanned_until_it_is_rewritten(self, tmp_path):
         """Scenario: cache in an old format is scanned until it is rewritten."""
@@ -896,6 +1016,13 @@ class TestCacheNamedFileInAScan:
         second = _scan(tmp_path, cache_mode="auto")
 
         assert _paths(first) == {CACHE_FILENAME}
+        assert first.cache_file_errors == [
+            (
+                Path(CACHE_FILENAME),
+                "older cache format; "
+                "this scan rewrites it, and the findings in it are gone on the next scan",
+            )
+        ]
         assert json.loads(cache_path.read_text())["version"] == 2
         assert second.findings == []
 
@@ -914,11 +1041,12 @@ class TestCacheNamedFileInAScan:
         cache_path = _write(tmp_path, CACHE_FILENAME, json.dumps(doc))
 
         with caplog.at_level(logging.WARNING):
-            _scan(tmp_path, cache_mode="read-only")
+            result = _scan(tmp_path, cache_mode="read-only")
 
-        assert _own_file_warnings(caplog) == [
-            f"{CACHE_FILENAME} is not a valid Zeppelin cache file; scanning it as an ordinary file"
+        assert result.cache_file_errors == [
+            (Path(CACHE_FILENAME), "entries this version of Zeppelin did not write; delete it")
         ]
+        assert CACHE_FILENAME not in caplog.text
         assert sorted(ScanCache.load(cache_path)._entries) == ["app.toml"]
 
     def test_third_top_level_key_means_scanned_and_not_replayed(self, tmp_path):

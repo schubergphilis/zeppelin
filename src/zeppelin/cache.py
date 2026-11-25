@@ -173,8 +173,8 @@ class ScanCache:
             return cache
         if data is None:
             return cache
-        # Info, not warning: the scan warns once for a file with this name
-        # that is not a valid cache, and a second line would say the same.
+        # Info, not warning: the scan reports a file with this name that is
+        # not a valid cache once, and a second line would say the same.
         parsed = parse_cache_file(data)
         if parsed is None:
             logger.info("%s is not a cache in the current format — starting fresh", cache_path)
@@ -273,20 +273,39 @@ def parse_cache_file(data: bytes) -> tuple[dict[str, dict[str, CacheEntry]], int
     return entries, rejected
 
 
-def is_cache_file(data: bytes) -> bool:
-    """Whether *data* is a valid Zeppelin cache: current format, no entry rejected.
+def cache_file_problem(data: bytes) -> str | None:
+    """Why *data* is not a valid Zeppelin cache, in a few words; ``None`` when it is one.
 
-    The scan leaves a ``.zeppelin-cache.json`` out only when this says yes.
-    One rejected entry is enough for no: whatever made it invalid is content
-    the scanner did not write. A yes is not proof the scanner wrote the file;
-    a finding's ``match`` and the other strings of a well-formed entry are
-    free text.
+    Valid means the current format with no entry rejected. One rejected entry
+    is enough for a problem: whatever made it invalid is content the scanner
+    did not write. ``None`` is not proof the scanner wrote the file; a
+    finding's ``match`` and the other strings of a well-formed entry are free
+    text.
 
     Entry validation checks a finding's metadata against what its plugin
     declares, so call this with the plugins registered that the scan runs with.
     """
     parsed = parse_cache_file(data)
-    return parsed is not None and parsed[1] == 0
+    if parsed is not None:
+        return "entries this version of Zeppelin did not write" if parsed[1] else None
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except Exception:
+        return "not a Zeppelin cache"
+    version = raw.get("version") if isinstance(raw, dict) else None
+    if type(version) is int and version < _CACHE_VERSION:
+        return "older cache format"
+    if type(version) is int and version > _CACHE_VERSION:
+        return "newer cache format"
+    return "not a Zeppelin cache"
+
+
+def is_cache_file(data: bytes) -> bool:
+    """Whether *data* is a valid Zeppelin cache (see ``cache_file_problem``).
+
+    The scan leaves a ``.zeppelin-cache.json`` out only when this says yes.
+    """
+    return cache_file_problem(data) is None
 
 
 @contextmanager

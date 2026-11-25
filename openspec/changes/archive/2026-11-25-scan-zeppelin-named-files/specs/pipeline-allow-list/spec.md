@@ -18,6 +18,10 @@ The system SHALL define an **allow file** as UTF-8 TOML whose top level has no k
 
 No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect and SHALL NOT repeat text of the file as written, since the content of such a file is untrusted and a key can itself be a secret: for invalid TOML it gives the line and column the parser reports, not the parser's message, which can quote a key; for other top-level keys it gives their number and at most three of them masked the way a finding's match is masked in reports, with non-ASCII and control characters written as escapes; it never holds a value.
 
+#### Rule: no entry is added to a file that is not an allow file
+
+An entry appended to such a file would not be used, and because the file is scanned its `match` would come back as a new finding, so that each further `baseline` run would add entries for the entries of the run before. `zeppelin baseline` SHALL therefore refuse, before it scans and also with `--dry-run`, when the `.zeppelin-allow` it writes to exists and is not an allow file: it writes nothing, prints one line on stderr, `Error: <path> is not a Zeppelin allow file, so no entry can be added to it: <reason>. Fix or remove the file, then run baseline again.`, and exits 1, the code `clean` uses for an allow file it could not rewrite. The TUI SHALL refuse in the same way when the user confirms the allow dialog for such a file: an error notification that names the file and the reason, nothing written, the finding unchanged.
+
 #### Rule: what "parse" means for an allow file
 
 Wherever a requirement says that a `.zeppelin-allow` file "cannot be parsed", "fails to parse", "could not be parsed" or is "unparseable", it SHALL be read as "is not an allow file" under this requirement, and "parses" or "is valid" as "is an allow file". A file that is valid TOML but not an allow file is therefore treated by every such requirement (`parse-error-reporting`, `parse-error-display`, `allowlist-parse-error-warnings` in `cli-interface`, the `clean` requirements) as a file that failed to parse, and "contains valid TOML" there means "is an allow file".
@@ -84,12 +88,19 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 - WHEN a repository is scanned with that org config
 - THEN the finding is not marked as allowed and an error names the org file and says it holds a top-level key other than `allow`
 
-#### Scenario: baseline reads no existing entry from a file that is not an allow file
+#### Scenario: baseline refuses to add to a file that is not an allow file
 
-- GIVEN a root `.zeppelin-allow` with a top-level key other than `allow` and an entry for a current finding
-- WHEN `zeppelin baseline` runs
-- THEN that finding is not counted as already covered
-- AND a warning on stderr names the file and says its entries are not used
+- GIVEN a root `.zeppelin-allow` holding `title = "x"`, or one that is not valid TOML, and a file with a finding
+- WHEN `zeppelin baseline --reason r` runs three times, with or without `--dry-run`
+- THEN each run exits 1 with one stderr line that names the file, the reason and what to do
+- AND the `.zeppelin-allow` is byte-for-byte unchanged after the third run
+
+#### Scenario: the TUI refuses to add to a file that is not an allow file
+
+- GIVEN a `.zeppelin-allow` holding `title = "accepted"`
+- WHEN the user confirms the allow dialog with that file as the target, from the results screen or the finding inspector
+- THEN an error notification names the file and the reason
+- AND the file is byte-for-byte unchanged and the finding stays active
 
 #### Scenario: a banner is shown for valid TOML that is not an allow file
 
@@ -300,7 +311,7 @@ Appending SHALL NOT modify existing content: new entries are added after a blank
 
 The system SHALL write `.zeppelin-allow` files with explicit UTF-8 encoding.
 
-When appending entries the system SHALL inspect the existing `.zeppelin-allow` content without decoding it, so that a file with encoding errors does not prevent adding new entries.
+The system SHALL NOT append an entry to an existing `.zeppelin-allow` that is not an allow file (see `allow-file-recognition`), which includes a file with encoding errors: none of that file's entries is used and the file is scanned, so the new entry would suppress nothing and its `match` would be reported as a finding. The file SHALL be left byte-for-byte unchanged and the user SHALL be told why. A file that does not exist yet is created as before.
 
 The system SHALL restrict reason strings to ASCII characters only (code points 0-127). Non-ASCII characters in reasons cause encoding mismatches on platforms where the default encoding is not UTF-8 (e.g., cp1252 on Windows).
 
@@ -399,7 +410,8 @@ The system SHALL raise an error if `append_allow_entry` is called with a non-ASC
 #### Scenario: append to file with invalid UTF-8 bytes
 
 - **WHEN** a user adds an allow-list entry and the target `.zeppelin-allow` file contains non-UTF-8 bytes
-- **THEN** the new entry is appended successfully without crashing
+- **THEN** nothing is appended and the file is byte-for-byte unchanged
+- **AND** the user is told that the file is not an allow file
 
 #### Scenario: append to valid file
 

@@ -1284,6 +1284,7 @@ class ResultsScreen(ZeppelinScreen):
             AllowListDialog,
             _compute_scope_options,
             append_allow_entry,
+            append_refusal_notice,
         )
 
         file_paths = [f.file_path for f in findings_to_allow]
@@ -1305,6 +1306,10 @@ class ResultsScreen(ZeppelinScreen):
                 return
             reason, target_dir, scope_path = result
             allow_file = target_dir / ".zeppelin-allow"
+            refusal = append_refusal_notice(allow_file)
+            if refusal is not None:
+                self.notify(refusal, title="Not added", severity="error", timeout=10)
+                return
             for finding in findings_to_allow:
                 append_allow_entry(
                     allow_file,

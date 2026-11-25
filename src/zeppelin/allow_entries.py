@@ -348,6 +348,22 @@ def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
     return newline.join(lines) + newline
 
 
+class NotAnAllowFileError(ValueError):
+    """Raised instead of appending to an existing file that is not an allow file."""
+
+
+def append_refusal(allow_file: Path) -> str | None:
+    """Why no entry may be appended to *allow_file*, or ``None`` when one may.
+
+    An existing file that is not an allow file takes no entry: none of its
+    entries is used, and the file is scanned, so an appended entry would
+    suppress nothing and its ``match`` would be reported as a new finding.
+    """
+    if not allow_file.is_file():
+        return None
+    return read_allow_file(allow_file)[1]
+
+
 def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> None:
     """Append ``[[allow]]`` entries to *allow_file*, creating it if absent.
 
@@ -360,10 +376,16 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     line, using the file's line ending (CRLF if it already uses CRLF). The
     whole addition is encoded before the file is opened, so a value that
     cannot be encoded raises without leaving a partial entry behind.
+
+    Raises :class:`NotAnAllowFileError`, writing nothing, when *allow_file*
+    exists and is not an allow file (see :func:`append_refusal`).
     """
     entries = list(entries)
     if not entries:
         return
+    problem = append_refusal(allow_file)
+    if problem is not None:
+        raise NotAnAllowFileError(f"{allow_file} is not a Zeppelin allow file: {problem}")
 
     existing = allow_file.read_bytes() if allow_file.is_file() else b""
     newline = "\r\n" if b"\r\n" in existing else "\n"

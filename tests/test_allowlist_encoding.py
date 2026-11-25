@@ -253,44 +253,30 @@ class TestAsciiReasonValidation:
 
 
 class TestAppendAllowEntryResilience:
-    """append_allow_entry must not crash when the existing file has bad encoding."""
+    """append_allow_entry adds nothing to a file with bad encoding: it is not an allow file."""
 
-    def test_append_to_file_with_invalid_utf8(self, tmp_path):
-        """Appending to a .zeppelin-allow with cp1252 bytes must not raise."""
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            b'[[allow]]\nrule_id = "old-rule"\nmatch = "old-match"\n'
+            b'reason = "Old reason \x97 not real"\n',
+            b'[[allow]]\nrule_id = "old"\nmatch = "old"\n'
+            b'reason = "\x93reviewed\x94 for \x80100"\n',
+        ],
+        ids=["cp1252-em-dash", "several-bad-bytes"],
+    )
+    def test_append_to_file_with_invalid_utf8_is_refused(self, tmp_path, existing):
+        """SPEC file-writing: append to file with invalid UTF-8 bytes."""
+        from zeppelin.allow_entries import NotAnAllowFileError
         from zeppelin.tui.dialogs import append_allow_entry
 
         allow_file = tmp_path / ".zeppelin-allow"
-        # Write content with cp1252 em dash (byte 0x97) - invalid UTF-8
-        allow_file.write_bytes(
-            b"[[allow]]\n"
-            b'rule_id = "old-rule"\n'
-            b'match = "old-match"\n'
-            b'reason = "Old reason \x97 not real"\n'
-        )
+        allow_file.write_bytes(existing)
 
-        # Must not crash
-        append_allow_entry(allow_file, "email", "dev@example.test", "Test reason")
+        with pytest.raises(NotAnAllowFileError, match="not UTF-8 text"):
+            append_allow_entry(allow_file, "email", "dev@example.test", "Test reason")
 
-        # The new entry must be present and original bytes preserved
-        raw = allow_file.read_bytes()
-        assert b'rule_id = "email"' in raw
-        assert b'reason = "Test reason"' in raw
-        assert b"\x97" in raw  # original bad byte preserved
-
-    def test_append_to_file_with_multiple_bad_bytes(self, tmp_path):
-        """Multiple non-UTF-8 bytes in existing file do not prevent appending."""
-        from zeppelin.tui.dialogs import append_allow_entry
-
-        allow_file = tmp_path / ".zeppelin-allow"
-        # cp1252 curly quotes (0x93, 0x94) and euro sign (0x80)
-        allow_file.write_bytes(
-            b'[[allow]]\nrule_id = "old"\nmatch = "old"\nreason = "\x93reviewed\x94 for \x80100"\n'
-        )
-
-        append_allow_entry(allow_file, "bsn", "123456782", "Test BSN")
-
-        raw = allow_file.read_bytes()
-        assert b'rule_id = "bsn"' in raw
+        assert allow_file.read_bytes() == existing
 
     def test_append_rejects_non_ascii_reason(self, tmp_path):
         """append_allow_entry raises ValueError for non-ASCII reasons."""
