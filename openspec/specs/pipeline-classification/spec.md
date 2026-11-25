@@ -243,22 +243,31 @@ REVIEW findings affect TLP classification even though they need human verificati
 
 ### Requirement: secret-line-masking
 
-The system SHALL flag every finding that is reported where a RED finding is, so that reports mask it completely (`shared-data-models` / `redacted-match-display`). Two findings are in the same place when they have the same file and commit and either the same line number or, for at least one of them, no line number. The flag SHALL change masking only: the finding is still reported, with its own category, confidence, trust level and TLP level.
+The system SHALL flag every finding that may be a piece of a RED finding, so that reports mask it completely (`shared-data-models` / `redacted-match-display`). Within one file and commit a finding SHALL be flagged when it is reported where a RED finding is (rule "same line") or shares its text (rule "same text"). The flag SHALL change masking only: the finding is still reported, with its own category, confidence, trust level and TLP level.
 
-#### Rule: why the line
+#### Rule: same line
 
-A detector that reads a credential on its own terms reports a piece of it under another category: a host-shaped or address-shaped run of characters inside a password. Masked as what it claims to be, that finding would print a prefix of the password. A finding carries no column, so the line is the finest position on which two findings can be compared; a finding without a line number can be anywhere in its file. Comparing matched text instead would rely on the detectors having cut the credential at the right place, which is what has failed when a piece of it is reported separately.
+A finding SHALL be flagged when a RED finding of its file and commit has the same line number, or when either of the two has no line number.
+
+A detector that reads a credential on its own terms reports a piece of it under another category: a host-shaped or address-shaped run of characters inside a password. Masked as what it claims to be, that finding would print a prefix of the password. A finding carries no column, so the line is the finest position on which two findings can be compared; a finding without a line number can be anywhere in its file. This rule does not depend on what a detector took for the match, which matters because a piece is reported separately exactly when a detector cut the credential in the wrong place.
+
+#### Rule: same text
+
+A finding SHALL also be flagged when its match is contained in the match of a RED finding of its file and commit, or contains it, whatever the line numbers. An empty match shares no text.
+
+Plugins do not number lines alike: a lone carriage return (or form feed, U+0085, U+2028) starts a line for the plugins that split the text into lines and not for those that count line feeds, and a CSV record that spans lines is one row. A piece of a credential can therefore carry another line number than the credential. The price is that a very short credential (a one-character password) flags every finding of its file whose match holds that character.
 
 #### Rule: when the flag is set
 
-The flag SHALL be computed on every scan from everything the plugins returned, fresh or replayed from the cache, before any finding is dropped. A RED finding therefore counts whether it ends up active, allow-listed or suppressed. The flag SHALL NOT be stored in the scan cache and SHALL NOT appear in any output; its only effect is the masked match.
+The flag SHALL be computed on every scan from everything the plugins returned, fresh or replayed from the cache, before any finding is dropped. A RED finding therefore counts whether it ends up active, allow-listed or suppressed. The flag SHALL NOT be stored in the scan cache and SHALL NOT appear in any output; its only effect is the masked match. Each finding is compared with the RED findings of its own file only.
 
 #### Boundary: what this does not cover
 
 - A credential that no detector reports as RED. A piece of it reported under another category keeps the prefix of its own category (at most four characters, at most a quarter). A scheme-less `user:password@host` is the known case: the password and host are reported as an e-mail address.
-- A piece of a credential on another line than the one the RED finding is reported on: a private key block, a value continued over several lines.
+- A piece that neither rule reaches: reported under another line number than the RED finding *and* not inside its match, nor holding it. That takes a detector that cut the credential short, in a file where the plugins number lines differently, or a credential that continues on a following line (a private key block, a value continued over several lines).
 - The same value in another file, or in another commit of the same file.
-- Text logged before it is a finding (a candidate a plugin rejects), which is masked by category alone.
+
+Text that a plugin logs before it is a finding is not a gap of this requirement: it is logged as asterisks only (`shared-data-models` / `redacted-match-display`).
 
 #### Scenario: host-shaped piece of a password
 
@@ -284,6 +293,19 @@ The flag SHALL be computed on every scan from everything the plugins returned, f
 - GIVEN a SECRET finding that is allow-listed, or below the low confidence threshold, and another finding on its line
 - WHEN the scan result is printed
 - THEN the other finding shows no character of its match
+
+#### Scenario: piece reported under another line number
+
+- GIVEN a `.pgpass` file whose second line ends in a lone carriage return followed by a comment, and whose next line holds the password "Wq8vKzQj@vault.corp.exampleco.internal", so that the password is reported on line 3 and "vault.corp.exampleco.internal" and the password itself, as an e-mail address, on line 2
+- WHEN the scan result is printed in any format
+- THEN the `internal-hostname` and `email` findings on line 2 show no character of their match
+- AND the real host of that line, reported on line 2 as well, keeps its visible prefix
+
+#### Scenario: structured finding with the text of a credential
+
+- GIVEN a CSV file in which a record spans two lines and a later `address` cell holds a credentialed URL, reported as a `connection-string` on its line and as a `column-inferred-address` on its row number
+- WHEN the scan result is printed
+- THEN the `column-inferred-address` finding shows no character of its match
 
 #### Scenario: cached run
 

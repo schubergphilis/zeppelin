@@ -106,7 +106,8 @@ def mask_match(text: str, *, secret: bool) -> str:
     """Return ``text`` as masked output prints it: one asterisk per hidden character.
 
     The single implementation behind ``Finding.redacted_match``,
-    ``zeppelin.redaction.mask`` and ``zeppelin.allow_entries.redact_match``.
+    ``zeppelin.redaction.mask`` (log lines) and
+    ``zeppelin.allow_entries.redact_match``.
 
     ``secret`` text is asterisks only. A prefix of a credential or a card
     number is part of the value it protects, and the masked form is published
@@ -217,9 +218,8 @@ class Finding:
     # None when no adjustment has been applied.
     original_confidence: float | None = None
 
-    # Whether a RED finding was reported where this one is (populated by core
-    # engine, not plugins): on its line, or in its file when either has no
-    # line number. Such a match can be a piece of the secret.
+    # Whether this match can be a piece of a RED finding of its file (populated
+    # by core engine, not plugins): reported on its line, or sharing its text.
     on_secret_line: bool = False
 
     @property
@@ -252,9 +252,10 @@ class Finding:
         """Return the match as every report prints it (see :func:`mask_match`).
 
         Asterisks only for a RED finding (a credential or a card number) and
-        for any finding on the line of one: a detector can report a piece of a
-        password as a host name or an e-mail address, and its prefix would be
-        a prefix of the password. Any other finding keeps a short prefix.
+        for any finding the scanner flagged as a possible piece of one: a
+        detector can report a piece of a password as a host name or an e-mail
+        address, and its prefix would be a prefix of the password. Any other
+        finding keeps a short prefix.
 
         The match is printed, so it uses the printable spelling: a plugin can
         report a file name as the match (a keystore file, for example).

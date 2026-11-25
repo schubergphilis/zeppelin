@@ -247,7 +247,9 @@ class TestMarkSecretLines:
         assert other.match == self.HOST
 
     def test_another_line(self):
-        other = self._pair({"line_number": 1}, {"line_number": 2})
+        secret = _finding(Category.SECRET, "postgres://svc:Zq8rT@db-01", line_number=1)
+        other = _finding(Category.INFRASTRUCTURE, self.HOST, line_number=2)
+        mark_secret_lines([other, secret])
         assert other.on_secret_line is False
         assert other.redacted_match() == "corp" + "*" * 18
 
@@ -293,6 +295,86 @@ class TestMarkSecretLines:
         other = self._pair({}, {})
         mark_secret_lines([other])
         assert other.on_secret_line is False
+
+    # --- the same text under another line number --------------------------
+
+    def test_match_inside_the_secret_on_another_line(self):
+        """Plugins number lines differently: the piece can be 'on line 2' of a line-3 secret."""
+        other = self._pair({"line_number": 3}, {"line_number": 2})
+        assert other.on_secret_line is True
+        assert other.redacted_match() == "*" * len(self.HOST)
+
+    def test_match_that_holds_the_secret_on_another_line(self):
+        secret = _finding(Category.SECRET, "Wq8vKzQj", line_number=3)
+        other = _finding(Category.PII, "Wq8vKzQj@vault.corp.exampleco.internal", line_number=2)
+        mark_secret_lines([secret, other])
+        assert other.redacted_match() == "*" * 38
+
+    def test_match_equal_to_the_secret_on_another_line(self):
+        url = "postgres://svc:Rb4sGpLw@db-01.corp.exampleco.internal:5432/app"
+        secret = _finding(Category.SECRET, url, line_number=4)
+        other = _finding(Category.PII, url, line_number=3, rule_id="column-inferred-address")
+        mark_secret_lines([secret, other])
+        assert other.redacted_match() == "*" * len(url)
+
+    def test_same_text_in_another_file_or_commit_is_not_compared(self):
+        assert (
+            self._pair({"line_number": 3}, {"line_number": 2, "file_path": "b.cfg"}).on_secret_line
+            is False
+        )
+        assert (
+            self._pair({"line_number": 3}, {"line_number": 2, "commit": "a1b2c3d"}).on_secret_line
+            is False
+        )
+
+    def test_other_text_on_another_line_keeps_its_prefix(self):
+        secret = _finding(Category.SECRET, "postgres://svc:Zq8rT@" + self.HOST, line_number=3)
+        other = _finding(Category.INFRASTRUCTURE, "vault.corp.exampleco.internal", line_number=2)
+        partial = _finding(Category.INFRASTRUCTURE, "x" + self.HOST, line_number=2)
+        mark_secret_lines([secret, other, partial])
+        assert other.redacted_match() == "vaul" + "*" * 25
+        # Overlapping text that neither contains the other is not the same text.
+        assert partial.on_secret_line is False
+
+    def test_empty_matches_share_no_text(self):
+        secret = _finding(Category.SECRET, "", line_number=3)
+        empty = _finding(Category.PII, "", line_number=2)
+        other = _finding(Category.PII, "jan.devries@exampleco.nl", line_number=2)
+        mark_secret_lines([secret, empty, other])
+        assert (empty.on_secret_line, other.on_secret_line) == (False, False)
+
+    def test_match_is_compared_with_each_secret_not_with_their_concatenation(self):
+        first = _finding(Category.SECRET, "Wq8vKzQj", line_number=1)
+        second = _finding(Category.SECRET, "Yt6mNcHd", line_number=2)
+        spanning = _finding(Category.PII, "KzQj\x00Yt6m", line_number=9)
+        with_separator = _finding(Category.PII, "x\x00Yt6mNcHd\x00y", line_number=9)
+        mark_secret_lines([first, second, spanning, with_separator])
+        assert spanning.on_secret_line is False
+        assert with_separator.on_secret_line is True
+
+    def test_five_thousand_findings_in_one_file(self):
+        """Every finding is compared with the secrets of its file only, in one search."""
+        import time
+
+        secrets = [
+            _finding(Category.SECRET, f"Zq8rT{n:05d}SyntheticPw3x@host-{n}", line_number=n + 1)
+            for n in range(2500)
+        ]
+        others = [
+            _finding(Category.PII, f"jan.devries{n}@exampleco.nl", line_number=100_000 + n)
+            for n in range(2490)
+        ]
+        pieces = [
+            _finding(Category.INFRASTRUCTURE, f"SyntheticPw3x@host-{n}", line_number=200_000 + n)
+            for n in range(10)
+        ]
+        start = time.perf_counter()
+        mark_secret_lines([*secrets, *others, *pieces])
+        elapsed = time.perf_counter() - start
+        assert not any(f.on_secret_line for f in others)
+        assert all(f.on_secret_line for f in pieces)
+        # Takes about 0.1 s; a comparison of every pair in every file would not.
+        assert elapsed < 5
 
 
 # ---------------------------------------------------------------------------
@@ -770,6 +852,84 @@ class TestCredentialedUrlInEveryFormat:
         everything = "\n".join([proc.stdout, proc.stderr, summary.read_text()]).lower()
         found = [needle for needle in URL_NEEDLES if needle.lower() in everything]
         assert not found
+
+
+# ---------------------------------------------------------------------------
+# A piece of a secret that another plugin reports under another line number
+# ---------------------------------------------------------------------------
+
+PW_PGPASS = "Wq8vKzQj@vault.corp.exampleco.internal"
+URL_YAML = "amqp://svc:Yt6mNcHd@mq-01.corp.exampleco.internal:5672/v"
+URL_CSV = "postgres://svc:Rb4sGpLw@db-01.corp.exampleco.internal:5432/app"
+RENUMBERED_NEEDLES = ["Wq8", "vaul", "Yt6", "Rb4", "amqp*", "post*", "mq-0", "db-0"]
+
+
+@pytest.fixture
+def renumbered_repo(tmp_path) -> Path:
+    """Files in which two plugins give one line two numbers.
+
+    A lone carriage return starts a line for ``str.splitlines()``
+    (``credential_files``, ``structured_pii``) and not for the plugins that
+    count line feeds; a CSV record that spans two lines is one row.
+    """
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".zeppelin.toml").write_text(
+        "[plugins]\n"
+        'enabled = ["secrets_regex", "regex_pii", "infrastructure", "credential_files", '
+        '"structured_pii"]\n'
+    )
+    (root / ".pgpass").write_bytes(
+        b"# primary\r# replica\n"
+        + f"pg.corp.exampleco.internal:5432:app:svc:{PW_PGPASS}\n".encode()
+    )
+    (root / "conf.yaml").write_bytes(
+        b"# one\r# two\nservice:\n" + f'  street_address: "{URL_YAML}"\n'.encode()
+    )
+    (root / "users.csv").write_bytes(
+        b'id,notes,address\n1,"one\ntwo",Kerkstraat 1\n' + f"2,x,{URL_CSV}\n".encode()
+    )
+    return root
+
+
+class TestPieceUnderAnotherLineNumberInEveryFormat:
+    """SPEC pipeline-classification/secret-line-masking — the same-text rule."""
+
+    @pytest.mark.parametrize("fmt", sorted(FORMAT_ARGS))
+    def test_no_prefix_of_a_piece_in_any_format(self, renumbered_repo, tmp_path, fmt):
+        result, everything = _scan(renumbered_repo, tmp_path, *FORMAT_ARGS[fmt])
+        assert result.exit_code == EXIT_CODES[TLPLevel.RED], result.output
+        found = [needle for needle in RENUMBERED_NEEDLES if needle.lower() in everything.lower()]
+        assert not found, f"{fmt} shows part of a credential: {found}"
+
+    def test_the_fixture_gives_the_pieces_another_line_number(self, renumbered_repo, tmp_path):
+        result, _ = _scan(renumbered_repo, tmp_path, *FORMAT_ARGS["json"])
+        got = {
+            (f["file_path"], f["line_number"], f["rule_id"], f["match_length"]): f[
+                "match_redacted"
+            ]
+            for f in _flat_findings(result.stdout)
+        }
+        pieces = [
+            # credential_files counts the carriage return, the other two do not.
+            ((".pgpass", 3, "pgpass-password", 38), (".pgpass", 2, "email", 38)),
+            ((".pgpass", 3, "pgpass-password", 38), (".pgpass", 2, "internal-hostname", 29)),
+            # structured_pii counts the carriage return, secrets_regex does not.
+            (
+                ("conf.yaml", 3, "connection-string", len(URL_YAML)),
+                ("conf.yaml", 4, "key-inferred-address", len(URL_YAML)),
+            ),
+            # structured_pii reports the CSV row, secrets_regex the line.
+            (
+                ("users.csv", 4, "connection-string", len(URL_CSV)),
+                ("users.csv", 3, "column-inferred-address", len(URL_CSV)),
+            ),
+        ]
+        for secret, piece in pieces:
+            assert got[secret] == "*" * secret[3], secret
+            assert got[piece] == "*" * piece[3], piece
+        # Not a piece of the password: the real host keeps its prefix.
+        assert got[".pgpass", 2, "internal-hostname", 26] == "pg.c" + "*" * 22
 
 
 # ---------------------------------------------------------------------------
