@@ -697,8 +697,8 @@ The `allowed_by_org` / `allowed_by_repo` split makes org-level suppression visib
 The built-in content plugins read a file through `fileutil.read_text(path, max_size=...)`, which returns the text or `None`. It decides text or binary from the head of the file, by the first rule that applies:
 
 1. A byte order mark for UTF-32, UTF-16 or UTF-8: text in that encoding (UTF-32 is tested before UTF-16, whose little-endian mark it starts with).
-2. No NUL among the first 512 bytes: UTF-8, whatever follows. The later rules only apply to a file that this one does not already make text.
-3. The first 8192 bytes have the UTF-16 shape: UTF-16 in that byte order. A byte order has the shape when the bytes decode in it without error, the text has no control character other than tab, line feed, form feed and carriage return, and more characters are below U+0100 than are made of two printable ASCII bytes (what 8-bit text looks like read as UTF-16). When both orders qualify, the one with more U+0020, U+0009, U+000A and U+000D wins, then the one with more characters below U+0100; a full tie is not UTF-16.
+2. The first 8192 bytes have the UTF-16 shape: UTF-16 in that byte order. A byte order has the shape when the bytes decode in it without error, the text has no control character other than tab, line feed, form feed and carriage return, and more characters are below U+0100 than are made of two printable ASCII bytes (what 8-bit text looks like read as UTF-16). When both orders qualify, the one with more U+0020, U+0009, U+000A and U+000D wins, then the one with more characters below U+0100; a full tie is not UTF-16.
+3. No NUL among the first 512 bytes: UTF-8, whatever follows. Rules 4 and 5 only apply to a file that this one does not already make text, so NUL bytes beyond the first 512 never make a file binary. The price: UTF-16 prose without a mark, with no NUL among its first 512 bytes and too little ASCII in 8 KB for rule 2, is read as UTF-8 noise and not counted as not read.
 4. At most 8 NUL bytes in the first 8192 bytes: UTF-8.
 5. Otherwise binary: `None`, after reading at most those 8192 bytes.
 

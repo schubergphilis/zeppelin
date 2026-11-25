@@ -19,8 +19,8 @@ from typing import BinaryIO
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_SIZE = 1_000_000  # 1 MB
-# A file with no NUL in its first _GATE_BYTES is text; otherwise the first
-# _SNIFF_BYTES decide, and may hold up to _MAX_STRAY_NULS NUL bytes.
+# The first _SNIFF_BYTES decide. A file that is not UTF-16 is text when its
+# first _GATE_BYTES hold no NUL, or the window at most _MAX_STRAY_NULS.
 _GATE_BYTES = 512
 _SNIFF_BYTES = 8192
 _MAX_STRAY_NULS = 8
@@ -149,13 +149,16 @@ def _text_codec(head: bytes) -> str | None:
     for mark, codec in _BYTE_ORDER_MARKS:
         if head.startswith(mark):
             return codec
-    if b"\x00" not in head[:_GATE_BYTES]:
-        return "utf-8"
     head = head[:_SNIFF_BYTES]
+    nuls = head.count(0)
+    if nuls == 0:
+        return "utf-8"
     wide = _utf16_codec(head)
     if wide is not None:
         return wide
-    return "utf-8" if head.count(0) <= _MAX_STRAY_NULS else None
+    if b"\x00" not in head[:_GATE_BYTES] or nuls <= _MAX_STRAY_NULS:
+        return "utf-8"
+    return None
 
 
 def _decode(data: bytes | bytearray, codec: str) -> str:
