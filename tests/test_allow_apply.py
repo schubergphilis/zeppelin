@@ -700,6 +700,35 @@ class TestRewriteVerification:
         assert allow_file.read_bytes() == before
         assert result.was_removed(target) is False
 
+    def test_a_cut_that_keeps_part_of_a_removed_entry_is_never_written(
+        self, tmp_path, monkeypatch
+    ):
+        """The parser does not see comments. The last line of a removed value
+        can stay behind as a line that reads as one while the retained entries
+        still compare equal, so what is cut has to be the whole entry.
+        """
+        from zeppelin import allow_entries
+
+        allow_file = tmp_path / ".zeppelin-allow"
+        allow_file.write_text(
+            "[[allow]]\nrule_id = 'hardcoded-secret'\nreason = 'r'\n"
+            "match = '''\nplaceholder-head\n# placeholder-tail'''\n"
+            '[[allow]]\nrule_id = "email"\nmatch = "one@example.com"\nreason = "r2"\n'
+        )
+        before = allow_file.read_bytes()
+        target = load_allow_entries(tmp_path)[0]
+        monkeypatch.setattr(
+            allow_entries, "_removal_ranges", lambda lines, layout, indices: [(0, 5)]
+        )
+
+        result = apply_removals([target])
+
+        [outcome] = result.files
+        assert outcome.outcome is ApplyOutcome.FAILED
+        assert "would keep part of a removed entry" in outcome.detail
+        assert allow_file.read_bytes() == before
+        assert result.was_removed(target) is False
+
 
 # ---------------------------------------------------------------------------
 # cleanup-scope-preservation round trip (task 4.5)

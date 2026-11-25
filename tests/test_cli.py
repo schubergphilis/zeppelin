@@ -5948,6 +5948,91 @@ class TestCleanReportOutput:
         assert allow_file.read_bytes() == before
         assert len(tomllib.loads(allow_file.read_text())["allow"]) == 2
 
+    _TAILED_ENTRY = (
+        "[[allow]]\n"
+        'rule_id = "hardcoded-secret"\n'
+        'reason = "placeholder key block"\n'
+        "match = '''\n"
+        "placeholder-head\n"
+        "# placeholder-tail-9f8e7d'''\n"
+    )
+    _EMAIL_ENTRY = (
+        '[[allow]]\nrule_id = "email"\nmatch = "jan.devries@example.com"\nreason = "fixture"\n'
+    )
+
+    def _clean_with_finding(self, runner, root, **finding):
+        scan_result = _result(
+            TLPLevel.GREEN,
+            plugins_ran=["regex_pii", "secrets_regex"],
+            pre_dedup_findings=[_finding(file_path="src/app.py", **finding)],
+        )
+        with patch("zeppelin.cli.Scanner", _mock_scanner(scan_result)):
+            return runner.invoke(main, ["clean", str(root)])
+
+    def test_removed_entry_leaves_nothing_of_a_value_ending_in_a_comment_shaped_line(
+        self, runner, tmp_path
+    ):
+        """The last line of a multi-line ``match`` starts with ``#``. Read as a
+        comment it stayed in the file after its entry was reported removed.
+        """
+        allow_file = _write_allow(tmp_path, self._TAILED_ENTRY + self._EMAIL_ENTRY)
+
+        result = self._clean_with_finding(
+            runner,
+            tmp_path,
+            rule_id="email",
+            category=Category.PII,
+            match="jan.devries@example.com",
+        )
+
+        assert result.exit_code == 0
+        assert "Removed 1 entry" in result.output
+        assert allow_file.read_text() == self._EMAIL_ENTRY
+        assert "placeholder" not in allow_file.read_text()
+
+    def test_entry_below_a_value_ending_in_a_comment_shaped_line_is_removed(
+        self, runner, tmp_path
+    ):
+        """Read as the comment above the entry below, the value's last line was
+        cut with that entry, and the file was reported as failed.
+        """
+        allow_file = _write_allow(tmp_path, self._TAILED_ENTRY + self._EMAIL_ENTRY)
+
+        result = self._clean_with_finding(
+            runner,
+            tmp_path,
+            rule_id="hardcoded-secret",
+            match="placeholder-head\n# placeholder-tail-9f8e7d",
+        )
+
+        assert result.exit_code == 0
+        assert "Removed 1 entry" in result.output
+        assert allow_file.read_text() == self._TAILED_ENTRY
+
+    def test_table_after_the_entries_is_skipped_and_named(self, runner, tmp_path):
+        """Cutting the last entry's block would take the other table with it."""
+        allow_file = _write_allow(
+            tmp_path,
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "stale"\n\n'
+            + self._EMAIL_ENTRY
+            + "\n[settings]\nowner = 'Exampleco'\n",
+        )
+        before = allow_file.read_bytes()
+
+        result = self._clean_with_finding(
+            runner,
+            tmp_path,
+            rule_id="email",
+            category=Category.PII,
+            match="jan.devries@example.com",
+        )
+
+        assert result.exit_code == 0
+        assert "Skipped 1 allow file" in result.output
+        assert "holds a table that is not an allow entry (settings)" in result.output
+        assert "Removed 0 of 1 entries" in result.output
+        assert allow_file.read_bytes() == before
+
 
 def _low_trust_mix() -> ScanResult:
     """CONFIRMED + REVIEW + LOW finding set; TLP RED (from SECRET)."""

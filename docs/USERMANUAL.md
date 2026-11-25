@@ -3022,7 +3022,7 @@ Press `d` on an entry to delete just that one row. A confirmation dialog shows t
 
 #### When an edit or delete is refused
 
-Zeppelin edits or removes an entry only when it can locate it in the file without doubt: each entry written as its own `[[allow]]` block (a comment after the header and spaces inside the brackets are fine). A file that writes its entries as an inline array (`allow = [ { ... } ]`), or that was changed on disk after the screen loaded it, is left untouched: a warning names the file and says why, and the entry stays in the list. Change such a file by hand, or press `r` to reload it after an outside edit. `zeppelin clean` applies the same rule and reports such a file as skipped.
+Zeppelin edits or removes an entry only when it can locate it in the file without doubt: each entry written as its own `[[allow]]` block (a comment after the header and spaces inside the brackets are fine). A file that writes its entries as an inline array (`allow = [ { ... } ]`), that has another table such as `[settings]` after its entries, or that was changed on disk after the screen loaded it, is left untouched: a warning names the file and says why, and the entry stays in the list. Change such a file by hand, or press `r` to reload it after an outside edit. `zeppelin clean` applies the same rule and reports such a file as skipped.
 
 #### Group fold
 

@@ -497,11 +497,6 @@ _REFUSED_LAYOUTS = [
         "unrecognised-header",
         f"{_A}\n[[\"\\u0061llow\"]]\nrule_id = 'rule-b'\nmatch = 'bbb'\nreason = 'second'\n",
     ),
-    (
-        "other-table-after-the-entries",
-        f"{_A}\n[[allow]]\nrule_id = 'rule-b'\nmatch = 'bbb'\nreason = 'second'\n\n"
-        "[notes]\nowner = 'Exampleco'\n",
-    ),
 ]
 
 
@@ -529,6 +524,43 @@ class TestLayoutsThatAreRefused:
         [outcome] = result.files
         assert outcome.outcome is ApplyOutcome.SKIPPED
         assert result.removed_entries == ()
+        assert allow_file.read_bytes() == before
+
+    @pytest.mark.parametrize("table", ["[settings]", "[[settings]]", "[settings.owner]"])
+    def test_table_that_is_not_an_entry_after_the_entries_is_named(self, tmp_path, table):
+        """Cutting the last entry's block would take the table with it."""
+        allow_file = _write(tmp_path, f"{_A}\n{_C}\n{table}\nname = 'Exampleco'\n")
+        before = allow_file.read_bytes()
+        entries = load_allow_entries(tmp_path)
+        said = r"\.zeppelin-allow holds a table that is not an allow entry \(settings\)"
+
+        for entry in entries:
+            assert "(settings)" in (reason_edit_refusal(entry) or "")
+            with pytest.raises(ValueError, match=said):
+                edit_entry_reason(entry, _NEW)
+            with pytest.raises(ValueError, match=said):
+                remove_entry(entry)
+
+        [outcome] = apply_removals(entries).files
+        assert outcome.outcome is ApplyOutcome.SKIPPED
+        assert "not an allow entry (settings)" in outcome.detail
+        assert allow_file.read_bytes() == before
+
+    def test_twin_that_moved_into_the_position_is_not_taken_for_the_entry(self, tmp_path):
+        """Two entries alike but for their reason; another editor deletes the first."""
+        twin = "[[allow]]\nrule_id = 'rule-b'\nmatch = 'bbb'\npath = 'docs/'\nreason = '{}'\n"
+        allow_file = _write(tmp_path, f"{twin.format('one')}\n{twin.format('two')}")
+        entries = load_allow_entries(tmp_path)
+        allow_file.write_bytes(twin.format("two").encode())
+        before = allow_file.read_bytes()
+
+        assert "no longer has rule-b" in (reason_edit_refusal(entries[0]) or "")
+        with pytest.raises(ValueError, match=r"no longer has rule-b / .* as entry 1"):
+            edit_entry_reason(entries[0], _NEW)
+        with pytest.raises(ValueError, match=r"no longer has rule-b / .* as entry 1"):
+            remove_entry(entries[0])
+        [outcome] = apply_removals([entries[0]]).files
+        assert outcome.outcome is ApplyOutcome.SKIPPED
         assert allow_file.read_bytes() == before
 
     def test_byte_order_mark(self, tmp_path):
@@ -594,6 +626,109 @@ class TestLayoutsThatAreRefused:
         assert skipped.path == refused
         assert "[[allow]] block" in skipped.detail
         assert {e.source_file for e in result.removed_entries} == {good}
+
+
+# ---------------------------------------------------------------------------
+# Lines inside a multi-line string that read as comments or blank lines
+# ---------------------------------------------------------------------------
+
+_TAILED = (
+    "[[allow]]\n"
+    "rule_id = 'rule-a'\n"
+    "{reason}"
+    "match = '''\n"
+    "placeholder-head\n"
+    "\n"
+    "# placeholder-middle\n"
+    "# placeholder-tail-9f8e7d'''\n"
+)
+_TAILED_VALUE = "placeholder-head\n\n# placeholder-middle\n# placeholder-tail-9f8e7d"
+_B = "[[allow]]\nrule_id = 'rule-b'\nmatch = 'bbb'\nreason = 'second'\n"
+
+# What sits between the value's last line and the next header.
+_BETWEEN = ["", "\n", "\n\n", "# About rule-b\n", "\n# About rule-b\n", "#\n\n# About rule-b\n"]
+
+
+@pytest.mark.parametrize("between", _BETWEEN, ids=[repr(between) for between in _BETWEEN])
+class TestCommentShapedLinesInsideAString:
+    """The last line of a multi-line value may start with ``#``.
+
+    Read by its prefix it is a comment: it then stays behind when its entry is
+    removed, is cut when the entry below is removed, and a reason added to
+    its entry lands inside the string.
+    """
+
+    def test_removing_the_entry_leaves_nothing_of_its_value(self, tmp_path, between):
+        tailed = _TAILED.format(reason="reason = 'first'\n")
+        allow_file = _write(tmp_path, tailed + between + _B)
+        entries = load_allow_entries(tmp_path)
+        assert entries[0].match == _TAILED_VALUE
+
+        assert remove_entry(entries[0]) is False
+
+        after = allow_file.read_bytes().decode("utf-8")
+        assert "placeholder" not in after
+        assert "rule-a" not in after
+        assert after.endswith(_B)
+        assert _parsed(allow_file) == [{"rule_id": "rule-b", "match": "bbb", "reason": "second"}]
+
+    def test_removing_the_entry_below_keeps_the_value_whole(self, tmp_path, between):
+        tailed = _TAILED.format(reason="reason = 'first'\n")
+        allow_file = _write(tmp_path, tailed + between + _B)
+        entries = load_allow_entries(tmp_path)
+
+        assert remove_entry(entries[1]) is False
+
+        after = allow_file.read_bytes().decode("utf-8")
+        assert after.startswith(tailed)
+        assert "rule-b" not in after
+        assert _parsed(allow_file) == [
+            {"rule_id": "rule-a", "match": _TAILED_VALUE, "reason": "first"}
+        ]
+
+    def test_adding_a_reason_puts_it_after_the_value(self, tmp_path, between):
+        tailed = _TAILED.format(reason="")
+        allow_file = _write(tmp_path, tailed + between + _B)
+        entries = load_allow_entries(tmp_path)
+        assert reason_edit_refusal(entries[0]) is None
+
+        edit_entry_reason(entries[0], _NEW)
+
+        assert allow_file.read_bytes().decode("utf-8") == (
+            f'{tailed}reason = "{_NEW}"\n{between}{_B}'
+        )
+        assert _parsed(allow_file)[0] == {
+            "rule_id": "rule-a",
+            "match": _TAILED_VALUE,
+            "reason": _NEW,
+        }
+
+    def test_bulk_removal_of_the_entry(self, tmp_path, between):
+        tailed = _TAILED.format(reason="reason = 'first'\n")
+        allow_file = _write(tmp_path, _B.replace("rule-b", "rule-0") + tailed + between + _B)
+        entries = load_allow_entries(tmp_path)
+
+        result = apply_removals([entries[1], entries[0]])
+
+        assert [file.outcome for file in result.files] == [ApplyOutcome.REWRITTEN]
+        after = allow_file.read_bytes().decode("utf-8")
+        assert "placeholder" not in after
+        assert after.endswith(_B)
+        assert _parsed(allow_file) == [{"rule_id": "rule-b", "match": "bbb", "reason": "second"}]
+
+    def test_value_above_the_first_entry_is_kept_whole(self, tmp_path, between):
+        note = "note = '''\nplaceholder-head\n# placeholder-tail-9f8e7d'''\n"
+        allow_file = _write(tmp_path, f"{note}{between}{_B}\n{_C}")
+        entries = load_allow_entries(tmp_path)
+
+        remove_entry(entries[0])
+
+        after = allow_file.read_bytes().decode("utf-8")
+        assert after.startswith(note)
+        assert tomllib.loads(after) == {
+            "note": "placeholder-head\n# placeholder-tail-9f8e7d",
+            "allow": [{"rule_id": "rule-c", "match": "ccc", "reason": "third"}],
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -671,6 +806,19 @@ _MIXED = (
     "block'''   # trailing comment\n"
     "path = 'docs/'\n"
     "\n"
+    "[[allow]]\n"
+    "rule_id = 'rule-8'\n"
+    "reason = 'has a tail'\n"
+    "match = '''\n"
+    "head-8\n"
+    "\n"
+    "# tail-8'''\n"
+    "# About rule-9\n"
+    "[[allow]]\n"
+    "rule_id = 'rule-9'\n"
+    "match = '''\n"
+    "# tail-9'''\n"
+    "\n"
     '[["allow"]]\n'
     'rule_id = "rule-3"\n'
     'match = "value-3"\n'
@@ -700,7 +848,7 @@ _MIXED = (
 
 class TestRoundTrip:
     @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
-    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("seed", range(12))
     def test_every_edit_and_removal_leaves_exactly_the_expected_entries(
         self, tmp_path, seed, newline
     ):
@@ -709,7 +857,7 @@ class TestRoundTrip:
         allow_file = _write(tmp_path, _MIXED.replace("\n", newline))
         entries = load_allow_entries(tmp_path)
         model = _parsed(allow_file)
-        assert len(entries) == len(model) == 8
+        assert len(entries) == len(model) == 10
         rng = random.Random(seed)
 
         while entries:
@@ -729,12 +877,19 @@ class TestRoundTrip:
                     assert apply_removals(removed).removed_entries == tuple(removed)
                 entries = [entry for entry in entries if entry not in removed]
                 shift_positions(entries, removed)
+                gone = [model[position]["match"] for position in positions]
                 model = [raw for position, raw in enumerate(model) if position not in positions]
 
             if not model:
                 assert not allow_file.exists()
                 break
             assert _parsed(allow_file) == model
+            if action != "edit":
+                text = allow_file.read_bytes().decode("utf-8")
+                kept = {raw["match"] for raw in model}
+                for match in gone:
+                    leftover = [line for line in match.splitlines() if line and line in text]
+                    assert match in kept or not leftover
             reloaded = load_allow_entries(tmp_path)
             assert [(e.index_in_file, e.rule_id, e.match, e.reason, e.path) for e in entries] == [
                 (e.index_in_file, e.rule_id, e.match, e.reason, e.path) for e in reloaded
