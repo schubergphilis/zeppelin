@@ -1744,6 +1744,18 @@ path = 'tests/'
 reason = 'Synthetic example email address in documentation or test fixture'
 
 [[allow]]
+rule_id = 'connection-string'
+match = 'https://user:password@api.exampleco.nl/u/jan@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'password@api.exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
 rule_id = 'iban'
 match = 'NL91 ABNA 0417 1643 00'
 reason = 'Synthetic IBAN in spec example or test fixture'
