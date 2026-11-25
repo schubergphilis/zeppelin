@@ -2,25 +2,27 @@
 
 ## Purpose
 
-Detects secrets, credentials, and authentication tokens in scanned files using regex patterns combined with structural validation, entropy analysis, and context-aware suppression. Produces dual findings for connection strings: SECRET for embedded passwords and INFRASTRUCTURE for private/internal/public hosts. Applies a three-layer placeholder suppression system shared across detectors to reduce false positives from documentation, example files, and template variables.
+Detects secrets, credentials, and authentication tokens in scanned files using regex patterns combined with structural validation, entropy analysis, and context-aware suppression. Produces dual findings for connection strings and credentialed URLs: SECRET for embedded passwords and INFRASTRUCTURE for private/internal/public hosts. Applies a three-layer placeholder suppression system shared across detectors to reduce false positives from documentation, example files, and template variables.
 
 ## Requirements
 
 ### Requirement: connection-string-detection
 
-The system SHALL detect a URI with a supported scheme and an embedded password as a SECRET finding with category SECRET and severity CRITICAL.
+The system SHALL detect a URI with an embedded password as a SECRET finding with rule_id "connection-string", category SECRET and severity CRITICAL, whatever its scheme. Which `@` ends the userinfo, and which URIs have none, is specified in `url-userinfo-parsing`.
 
 The system SHALL suppress the SECRET finding when the password is a variable reference (${VAR}, {{ template }}, $VAR, etc.).
 
-The system SHALL suppress the SECRET finding when the host is localhost and the password matches the full placeholder blocklist (exact words like "changeme", "password", structural patterns, and variable references).
+For a database/service scheme, the system SHALL suppress the SECRET finding when the host is localhost and the password matches the full placeholder blocklist (exact words like "changeme", "password", structural patterns, and variable references).
 
-The system SHALL suppress the SECRET finding when the host is non-localhost and the password matches only structural placeholders (angle brackets, repeated characters, ALL_CAPS, variable references) -- common weak passwords like "password" and "admin" are NOT suppressed on remote hosts.
+For a database/service scheme, the system SHALL suppress the SECRET finding when the host is non-localhost and the password matches only structural placeholders (angle brackets, repeated characters, ALL_CAPS, variable references) -- common weak passwords like "password" and "admin" are NOT suppressed on remote hosts.
 
-The system SHALL assign confidence 0.90 for non-localhost hosts with real passwords.
+For any other scheme, the system SHALL suppress the SECRET finding on every host when the password matches the full placeholder blocklist, is a format template (`%s`, `{}`, `{0}`, a lower-case `$var`, `$(VAR)`, `%VAR%`), or is a lower-case word for a credential (`token`, `pwd`, `api_key`, `github_token`, `secret_access_key`, `your-password-here`).
+
+The system SHALL assign confidence 0.90 for non-localhost hosts with real passwords on a database/service scheme, and 0.85 on any other scheme.
 
 The system SHALL assign confidence 0.75 for localhost with a real password.
 
-The system SHALL produce an INFRASTRUCTURE finding (category INFRASTRUCTURE, severity LOW) when the hostname is classified as PRIVATE, INTERNAL, or PUBLIC.
+The system SHALL produce an INFRASTRUCTURE finding (category INFRASTRUCTURE, severity LOW) when the hostname is classified as PRIVATE, INTERNAL, or PUBLIC. For a database/service scheme it is produced with or without a password; for any other scheme only together with the SECRET finding.
 
 The system SHALL assign INFRASTRUCTURE confidence 0.90 for PRIVATE and INTERNAL hosts and 0.70 for PUBLIC hosts.
 
@@ -30,7 +32,22 @@ The system SHALL strip a jdbc: prefix before parsing the URI.
 
 The system SHALL handle URL-encoded passwords (e.g., %40 for @).
 
-Detects database and service connection strings in URI format. Supported schemes: postgres, postgresql, mongodb, mongodb+srv, mysql, redis, rediss, amqp, amqps, mssql, ldap, ldaps, smtp, ftp, sftp. Also recognizes the jdbc: prefix wrapper (e.g., jdbc:postgresql://). Parses the URI to extract password, username, and hostname. Produces up to two independent findings per match: a SECRET finding for the embedded password and an INFRASTRUCTURE finding for the host.
+Detects credentials in URIs. Two classes of scheme are told apart by what the scheme says about a login:
+
+- **Database/service schemes**: postgres, postgresql, mongodb, mongodb+srv, mysql, redis, rediss, amqp, amqps, mssql, ldap, ldaps, smtp, ftp, sftp, recognized wherever the name directly precedes `://` (so also behind a `jdbc:` prefix and in `mysql+pymysql://`). Such a URI exists to carry a login.
+- **Every other scheme**: the userinfo syntax is the same for all schemes, and real repositories hold passwords in git remotes, package registries, webhook and proxy URLs (`http`, `https`), `ssh`, `svn`, `ftps`, `smb`, `imap(s)`, `socks5`, `s3a` (access key and secret), `rtsp` (cameras), `mqtt`, `nats`, and in database URLs outside the service list (`mariadb`, `clickhouse`, `oracle`, `postgresql+psycopg2`, ...). A list would always be one scheme short, so there is none: any run of two or more scheme characters that starts with a letter counts.
+
+Produces up to two independent findings per match: a SECRET finding for the embedded password and an INFRASTRUCTURE finding for the host.
+
+#### Rule: confidence
+
+- 0.90 -- database/service scheme, userinfo found, password present, not a placeholder. The scheme narrows false positives dramatically.
+- 0.85 -- any other scheme. The structural evidence is the same, but the scheme says nothing about a login being expected, and `https://user:password@host` is how documentation spells the syntax. Hence one notch lower and a stricter placeholder test, on every host.
+- 0.75 -- localhost with a real password, any scheme: the password is real, but localhost reduces leak severity.
+
+#### Rule: the scheme in metadata is a vocabulary
+
+`scheme` is printed in reports, so it SHALL NOT be text from the scanned line. It is the database/service scheme, or one of: http, https, ws, wss, socks, socks4, socks4a, socks5, socks5h, git, ssh, svn, ftps, scp, rsync, smb, cifs, dav, davs, s3, s3a, s3n, smtps, imap, imaps, pop3, pop3s, mqtt, mqtts, nats, stomp, kafka, rtsp, rtsps, rtmp, mariadb, oracle, sqlserver, cockroachdb, clickhouse, cassandra, couchbase, neo4j, bolt, snowflake, redshift, db2, influxdb, memcached. A compound scheme is named by its last or first component (`git+https` is `https`, `postgresql+psycopg2` is `postgresql`). Anything else is stored as `other`.
 
 #### Scenario: standard postgres URI with password detected
 
@@ -86,14 +103,58 @@ Detects database and service connection strings in URI format. Supported schemes
 - WHEN the connection-string detector runs
 - THEN no SECRET finding is produced
 
+#### Scenario: password in an https git remote
+
+- GIVEN a shell script containing "git clone https://deploy:Zr7HttpsHeadSynthHttpsTailSynth7x@git.exampleco.nl/example-org/payments-api.git"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding with rule_id "connection-string", confidence 0.85 and metadata {"scheme": "https"} is produced
+- AND an INFRASTRUCTURE finding whose match is "git.exampleco.nl" is produced
+
+#### Scenario: placeholder password in an https URL
+
+- GIVEN text containing "https://user:password@git.exampleco.nl/repo.git", or the same with "user:token", "oauth2:TOKEN", "x-access-token:$GITHUB_TOKEN", "deploy:${TOKEN}", "deploy:$token", "deploy:<password>", "deploy:***" or "%s:%s" as its userinfo
+- WHEN the connection-string detector runs
+- THEN no finding is produced
+
+#### Scenario: user without a password
+
+- GIVEN text containing "ssh://git@git.exampleco.nl/example-org/payments-api.git" or "https://deploy@git.exampleco.nl/repo.git"
+- WHEN the connection-string detector runs
+- THEN no finding is produced
+
+#### Scenario: a link is not a host finding
+
+- GIVEN text containing "https://build.corp.exampleco.internal/job/42"
+- WHEN the connection-string detector runs
+- THEN no finding is produced
+
+#### Scenario: scheme outside the vocabulary
+
+- GIVEN text containing "exampleproto://deploy:Zr7SchemeSynth7x@git.exampleco.nl/path"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding with confidence 0.85 and metadata {"scheme": "other"} is produced
+
 #### Boundary: scheme coverage
 
-- True positive: each of postgres, postgresql, mongodb, mongodb+srv, mysql, redis, rediss, amqp, amqps, mssql, ldap, ldaps, smtp, ftp, sftp with embedded password
-- True negative: http://, https://, file:// -- not database/service schemes
+- True positive: each of postgres, postgresql, mongodb, mongodb+srv, mysql, redis, rediss, amqp, amqps, mssql, ldap, ldaps, smtp, ftp, sftp with embedded password, at 0.90
+- True positive: http, https, ssh, git+https, ftps, smb, imaps, socks5, rtsp, s3a, clickhouse, postgresql+psycopg2 and an unknown scheme with embedded password, at 0.85
+- True negative: any URI without a password (http://example.com/page, file:///srv/data)
 
 #### Known tradeoff: no password validation beyond placeholder suppression
 
 The detector cannot verify whether a password is active or valid. It relies on placeholder suppression and entropy is not used (connection string passwords are often low-entropy but real). A false positive on a password like "admin" on a remote host is preferable to a false negative.
+
+#### Known tradeoff: weak passwords outside the database/service schemes
+
+On any other scheme a password from the placeholder blocklist or a word for a credential is not reported: `http://admin:admin@10.20.30.40/` and `https://deploy:deploy-key@host/` are missed, where `postgres://root:password@prod-db.corp/` is reported. Without a scheme that expects a login, these cannot be told from `https://user:password@host` in documentation, which is far more common. A password that consists of `$` and an identifier (`$ummer2024`) is read as a shell variable.
+
+#### Known tradeoff: documentation examples with an invented password
+
+`https://alice:Zq8Invented7x@docs.exampleco.nl/` in a README is reported: nothing in the text says the password is invented. The host being an IETF documentation name (example.com) is not used as evidence, as for the database/service schemes.
+
+#### Known gap: a token in the user position
+
+`https://<token>@host/` carries a credential and no password. It is not reported by this detector (a token with a known prefix is reported by its own detector or by gitleaks); `https://<token>:x-oauth-basic@host/` is.
 
 ### Requirement: url-userinfo-parsing
 
@@ -155,6 +216,12 @@ The system SHALL take as the userinfo of a URI the text between `://` and the la
 - GIVEN a line "URLS=postgres://svc_a:Zq8FirstSynth7x@db-01.corp.exampleco.internal/app,redis://:Zq8SecondSynth7x@cache-01.corp.exampleco.internal:6379/0"
 - WHEN the connection-string detector runs
 - THEN two SECRET findings and two INFRASTRUCTURE findings are produced, one pair per URI
+
+#### Scenario: reference or scoped package after a credentialed URI
+
+- GIVEN text containing "git+https://deploy:Zr7RefSynth7x@git.exampleco.nl/example-org/lib.git@v1.2.3" or "https://deploy:Zr7ScopeSynth7x@npm.exampleco.nl/@exampleco/pkg/-/pkg-1.0.0.tgz"
+- WHEN the connection-string detector runs
+- THEN the INFRASTRUCTURE finding's match is "git.exampleco.nl" (respectively "npm.exampleco.nl")
 
 #### Scenario: e-mail address in the query of a credentialed URI
 
@@ -634,7 +701,7 @@ Finding metadata is printed in reports, where the match is masked. The connectio
 
 For a URI connection string:
 
-- The SECRET finding's metadata SHALL be `scheme` and nothing else.
+- The SECRET finding's metadata SHALL be `scheme` and nothing else. `scheme` is a word from the vocabulary of `connection-string-detection`, never text from the line.
 - The INFRASTRUCTURE finding's metadata SHALL be `scheme`, and — when the host is certain — `host_class`.
 - The INFRASTRUCTURE finding SHALL be emitted whether or not the host is certain. When it is not, the finding's match may not be the host the credential belongs to, and its metadata SHALL be `scheme` only: no class for a guessed host.
 - The host is certain only if a single `@` can end the userinfo: it SHALL be treated as uncertain whenever more than one `@` of the URL is followed by a host (`url-userinfo-parsing`), and whenever an `@` occurs anywhere after the host — in the path, query or fragment, or in the rest of the line after the URL (searched for 4096 characters). The first covers a password with `@`, a host-shaped piece and then a character that ends an authority or a URL token: the host reported is the one behind the last such `@`, never the piece of the password. The second is conservative on purpose: an e-mail address or a second URL later on the line also makes the host uncertain.

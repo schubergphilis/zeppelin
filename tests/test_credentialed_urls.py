@@ -9,6 +9,7 @@ Every credential, host and name in this file is synthetic.
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -432,3 +433,342 @@ class TestRunningTime:
         with _time_limit(5.0):
             _scan(line + "\n")
         assert time.perf_counter() - start < 1.0
+
+
+# ---------------------------------------------------------------------------
+# http(s) and other general-purpose schemes
+# ---------------------------------------------------------------------------
+
+_GIT_CLONE = f"git clone https://deploy:Zr7HttpsHeadSynthHttpsTailSynth7x@{GIT}/example-org/payments-api.git"
+_NPM_REGISTRY = "registry=https://deploy:Zr7NpmHeadSynthNpmTailSynth7x@npm.exampleco.nl/"
+
+
+class TestGeneralSchemes:
+    """Any scheme carries credentials the same way; only the evidence differs.
+
+    SPEC: plugins-secrets-regex/connection-string-detection
+    """
+
+    def test_reported_git_clone_line(self):
+        """Was scanned AMBER, with no secret."""
+        findings = _scan(_GIT_CLONE + "\n", filename="deploy.sh")
+        (secret,) = _secrets(findings)
+        assert secret.rule_id == "connection-string"
+        assert (secret.match, secret.confidence) == (_GIT_CLONE.removeprefix("git clone "), 0.85)
+        assert secret.metadata == {"scheme": "https"}
+        assert _hosts(findings) == [GIT]
+
+    def test_reported_npmrc_line(self):
+        findings = _scan(_NPM_REGISTRY + "\n", filename=".npmrc")
+        assert [f.match for f in _secrets(findings)] == [_NPM_REGISTRY.removeprefix("registry=")]
+        assert _hosts(findings) == ["npm.exampleco.nl"]
+
+    @pytest.mark.parametrize(
+        ("scheme", "label"),
+        [
+            ("http", "http"),
+            ("https", "https"),
+            ("HTTPS", "https"),
+            ("wss", "wss"),
+            ("ssh", "ssh"),
+            ("svn+ssh", "ssh"),
+            ("git+https", "https"),
+            ("ftps", "ftps"),
+            ("smb", "smb"),
+            ("imaps", "imaps"),
+            ("socks5", "socks5"),
+            ("rtsp", "rtsp"),
+            ("s3a", "s3a"),
+            ("clickhouse", "clickhouse"),
+            ("postgresql+psycopg2", "postgresql"),
+            ("exampleproto", "other"),
+        ],
+    )
+    def test_password_detected_whatever_the_scheme(self, scheme, label):
+        url = f"{scheme}://deploy:Zr7SchemeSynth7x@{GIT}/path"
+        findings = _scan(f"endpoint: {url}\n", filename="config.yaml")
+        (secret,) = _secrets(findings)
+        assert (secret.match, secret.confidence) == (url, 0.85)
+        assert secret.metadata == {"scheme": label}
+        assert _hosts(findings) == [GIT]
+
+    @pytest.mark.parametrize("password", _UNUSUAL_PASSWORDS.values(), ids=_UNUSUAL_PASSWORDS)
+    def test_unusual_passwords(self, password):
+        url = f"https://deploy:{password}@{GIT}/example-org/payments-api.git"
+        findings = _scan(f"git clone {url}\n")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [GIT]
+
+    def test_scheme_in_metadata_is_never_text_from_the_line(self):
+        findings = _scan(f"x: zq8schemesynth://deploy:Zr7SchemeSynth7x@{GIT}/path\n")
+        assert {f.metadata["scheme"] for f in findings} == {"other"}
+
+    def test_driver_suffix_on_a_service_scheme_keeps_its_match(self):
+        """``mysql://`` inside ``mysql+pymysql://`` is what has always matched."""
+        findings = _scan(f"DSN=mysql+pymysql://app:Zq8DriverSynth7x@{HOST}/app\n")
+        (secret,) = _secrets(findings)
+        assert secret.match == f"mysql://app:Zq8DriverSynth7x@{HOST}/app"
+        assert (secret.confidence, secret.metadata) == (0.90, {"scheme": "mysql"})
+
+    def test_localhost_with_a_real_password(self):
+        findings = _scan("URL=http://admin:Zr7LocalSynth7x@localhost:8080/api\n")
+        assert [f.confidence for f in _secrets(findings)] == [0.75]
+        assert _hosts(findings) == []
+
+    def test_ipv6_loopback_and_ipv6_host(self):
+        findings = _scan(
+            "A=https://admin:Zr7V6Synth7x@[::1]:8443/api\n"
+            "B=https://admin:Zr7V6Synth7x@[fd00:10::5]:8443/api\n"
+        )
+        assert [f.confidence for f in _secrets(findings)] == [0.75, 0.85]
+        assert _hosts(findings) == ["fd00:10::5"]
+
+    def test_private_and_public_hosts_keep_their_confidence(self):
+        findings = _scan(
+            "CAM=rtsp://admin:Zr7CamSynth7x@10.20.30.40:554/stream\n"
+            f"GIT=https://deploy:Zr7GitSynth7x@{GIT}/repo.git\n"
+        )
+        hosts = {f.match: f for f in findings if f.rule_id == "connection-string-host"}
+        assert hosts["10.20.30.40"].confidence == 0.90
+        assert hosts["10.20.30.40"].metadata == {"scheme": "rtsp", "host_class": "private"}
+        assert hosts[GIT].confidence == 0.70
+        assert hosts[GIT].metadata == {"scheme": "https", "host_class": "public"}
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"https://{GIT}/example-org/payments-api.git",
+            "https://build.corp.exampleco.internal/job/42",
+            "https://deploy@build.corp.exampleco.internal/job/42",
+            "https://deploy:${TOKEN}@build.corp.exampleco.internal/job/42",
+            "http://10.20.30.40:8080/health",
+        ],
+    )
+    def test_no_host_finding_without_a_password(self, url):
+        """A host finding for every link in a repository would be noise."""
+        assert _scan(f"see {url}\n") == []
+
+    def test_service_scheme_still_reports_its_host_without_a_password(self):
+        assert _hosts(_scan(f"URL=postgres://{HOST}:5432/app\n")) == [HOST]
+
+    def test_url_inside_a_query_string_is_its_own_url(self):
+        inner = f"https://deploy:Zr7InnerSynth7x@{GIT}/cb"
+        findings = _scan(f"https://sso.exampleco.nl/login?next={inner}\n")
+        assert [f.match for f in _secrets(findings)] == [inner]
+        assert _hosts(findings) == [GIT]
+
+    def test_html_attribute(self):
+        url = f"https://deploy:Zr7HtmlSynth7x@{GIT}/repo"
+        findings = _scan(f'<a href="{url}">ops@exampleco.nl</a>\n', filename="index.html")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == [GIT]
+
+    def test_ref_after_a_credentialed_git_url_is_not_the_host(self):
+        url = f"https://deploy:Zr7RefSynth7x@{GIT}/example-org/lib.git@v1.2.3"
+        assert _hosts(_scan(f"pip install git+{url}\n")) == [GIT]
+
+    def test_scoped_package_after_a_credentialed_registry_url_is_not_the_host(self):
+        url = "https://deploy:Zr7ScopeSynth7x@npm.exampleco.nl/@exampleco/pkg/-/pkg-1.0.0.tgz"
+        findings = _scan(f'"resolved": "{url}",\n', filename="package-lock.json")
+        assert [f.match for f in _secrets(findings)] == [url]
+        assert _hosts(findings) == ["npm.exampleco.nl"]
+
+
+_PLACEHOLDER_USERINFO = [
+    "user:password",
+    "username:password",
+    "user:pass",
+    "USER:PASSWORD",
+    "user:Password",
+    "user:token",
+    "user:pwd",
+    "user:apikey",
+    "user:api_key",
+    "user:your-token",
+    "user:your_password_here",
+    "user:github_token",
+    "access_key_id:secret_access_key",
+    "oauth2:TOKEN",
+    "deploy:changeme",
+    "deploy:<password>",
+    "deploy:[REDACTED]",
+    "deploy:***",
+    "deploy:xxxxxxxx",
+    "deploy:...",
+    "deploy:${TOKEN}",
+    "deploy:$TOKEN",
+    "deploy:$token",
+    "deploy:$(TOKEN)",
+    "deploy:%TOKEN%",
+    "deploy:%s",
+    "deploy:{}",
+    "deploy:{0}",
+    "deploy:{password}",
+    "deploy:{{token}}",
+    "deploy:#{token}",
+    "deploy:%(password)s",
+    "x-access-token:$GITHUB_TOKEN",
+    "x-access-token:${GITHUB_TOKEN}",
+    "gitlab-ci-token:${CI_JOB_TOKEN}",
+    "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD",
+    "${USER}:${TOKEN}",
+    "<user>:<password>",
+    "%s:%s",
+]
+
+_TEMPLATES_WITH_BLANKS = [
+    "${{ secrets.GH_PAT }}",
+    "{{ registry_password }}",
+    "<%= token %>",
+    "$(cat token)",
+]
+
+_REAL_PASSWORDS = [
+    "Zr7RealSynth7x",
+    "x-oauth-basic",
+    "Summer-2024-key",
+    "correct-horse",
+    "pa55w0rd",
+    "$3cr3t!x",
+]
+
+
+class TestPlaceholderPasswords:
+    """What documentation and templates put where a password goes.
+
+    SPEC: plugins-secrets-regex/connection-string-detection
+    """
+
+    @pytest.mark.parametrize("userinfo", [*_PLACEHOLDER_USERINFO, *_TEMPLATES_WITH_BLANKS])
+    def test_nothing_is_reported(self, userinfo):
+        url = f"https://{userinfo}@{GIT}/example-org/payments-api.git"
+        assert _scan(f"run: git clone {url}\n", filename="ci.yml") == []
+
+    @pytest.mark.parametrize("password", _REAL_PASSWORDS)
+    def test_anything_else_is_a_password(self, password):
+        findings = _scan(f"git clone https://deploy:{password}@{GIT}/repo.git\n")
+        assert len(_secrets(findings)) == 1
+
+    def test_token_as_user_name_with_a_fixed_password(self):
+        url = f"https://Zr7TokenAsUserSynth7x:x-oauth-basic@{GIT}/repo.git"
+        assert [f.match for f in _secrets(_scan(f"git clone {url}\n"))] == [url]
+
+    def test_weak_password_on_a_service_scheme_is_still_reported(self):
+        """Unchanged: there the scheme says a login is expected."""
+        findings = _scan("DATABASE_URL=postgres://root:password@prod-db.corp:5432/app\n")
+        assert [f.confidence for f in _secrets(findings)] == [0.90]
+
+    def test_known_gap_weak_password_on_a_general_scheme(self):
+        """``admin:admin`` on a router is a real credential; without a scheme
+        that expects a login it cannot be told from documentation."""
+        assert _secrets(_scan("URL=http://admin:admin@10.20.30.40/\n")) == []
+
+    def test_known_gap_token_in_the_user_position(self):
+        assert _scan(f"git clone https://Zr7TokenAsUserSynth7x@{GIT}/repo.git\n") == []
+
+
+# ---------------------------------------------------------------------------
+# Realistic files
+# ---------------------------------------------------------------------------
+
+_TOKEN = "Zr7FileSynthHeadFileSynthTail7x"
+_REGISTRY = "registry.exampleco.nl"
+
+_DOCKER_CONFIG = {
+    "auths": {
+        f"https://deploy:{_TOKEN}@{_REGISTRY}/v2/": {"email": "ops@exampleco.nl"},
+        "https://index.exampleco.nl/v1/": {"email": "ops@exampleco.nl"},
+    }
+}
+
+# name -> (text, lines with a secret, hosts, e-mail addresses)
+_FILES: dict[str, tuple[str, list[int], list[str], list[str]]] = {
+    "deploy.sh": (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        f"git clone https://x-access-token:${{GITHUB_TOKEN}}@{GIT}/example-org/batch-scheduler.git\n"
+        f"git clone https://deploy:{_TOKEN}@{GIT}/example-org/payments-api.git\n"
+        f'curl -fsS "https://ci:{_TOKEN}@artifacts.exampleco.nl/api/v1/builds?branch=main"\n'
+        f"export HTTPS_PROXY=http://proxy:{_TOKEN}@proxy.corp.exampleco.internal:3128\n"
+        'curl -u "$USER:$PASS" https://artifacts.exampleco.nl/api/v1/health\n'
+        f"git remote add backup git@{GIT}:example-org/payments-api.git\n",
+        [4, 5, 6],
+        [GIT, "artifacts.exampleco.nl", "proxy.corp.exampleco.internal"],
+        [f"git@{GIT}"],
+    ),
+    "docker-compose.yml": (
+        "services:\n"
+        "  api:\n"
+        "    environment:\n"
+        f"      WEBHOOK_URL: https://hooks:{_TOKEN}@hooks.exampleco.nl/services/deploy\n"
+        f'      CACHE_URL: "redis://:{_TOKEN}@cache-01.corp.exampleco.internal:6379/0"\n'
+        "      DOCS_URL: https://docs.exampleco.nl/guide\n"
+        "      REGISTRY: https://${REGISTRY_USER}:${REGISTRY_PASSWORD}@registry.exampleco.nl\n"
+        "    contact: ops@exampleco.nl\n",
+        [4, 5],
+        ["hooks.exampleco.nl", "cache-01.corp.exampleco.internal"],
+        ["ops@exampleco.nl"],
+    ),
+    ".npmrc": (
+        f"registry=https://deploy:{_TOKEN}@npm.exampleco.nl/\n"
+        f"@exampleco:registry=https://deploy:{_TOKEN}@npm.exampleco.nl/@exampleco/\n"
+        "//npm.exampleco.nl/:always-auth=true\n"
+        "email=ops@exampleco.nl\n",
+        [1, 2],
+        ["npm.exampleco.nl", "npm.exampleco.nl"],
+        ["ops@exampleco.nl"],
+    ),
+    "gitconfig": (
+        '[remote "origin"]\n'
+        f"\turl = https://deploy:{_TOKEN}@{GIT}/example-org/payments-api.git\n"
+        "\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+        '[remote "mirror"]\n'
+        f"\turl = ssh://git@{GIT}/example-org/payments-api.git\n"
+        "[user]\n"
+        "\temail = jan.devries@exampleco.nl\n",
+        [2],
+        [GIT],
+        [f"git@{GIT}", "jan.devries@exampleco.nl"],
+    ),
+    ".docker/config.json": (
+        json.dumps(_DOCKER_CONFIG, indent=2) + "\n",
+        [3],
+        [_REGISTRY],
+        ["ops@exampleco.nl", "ops@exampleco.nl"],
+    ),
+    "minified/config.json": (
+        json.dumps(_DOCKER_CONFIG, separators=(",", ":")) + "\n",
+        [1],
+        [_REGISTRY],
+        ["ops@exampleco.nl", "ops@exampleco.nl"],
+    ),
+    "requirements.txt": (
+        "requests==2.32.3\n"
+        f"exampleco-lib @ git+https://deploy:{_TOKEN}@{GIT}/example-org/lib.git@v1.2.3\n"
+        f"--index-url https://ci:{_TOKEN}@pypi.exampleco.nl/simple\n"
+        f"other-lib @ git+https://{GIT}/example-org/other.git@main\n",
+        [2, 3],
+        [GIT, "pypi.exampleco.nl"],
+        [],
+    ),
+}
+
+
+class TestRealisticFiles:
+    """Shell, YAML, .npmrc, git config, Docker config, pip requirements.
+
+    SPEC: plugins-secrets-regex/connection-string-detection
+    """
+
+    @pytest.mark.parametrize("name", _FILES)
+    def test_secrets_and_hosts(self, name):
+        text, secret_lines, hosts, _emails = _FILES[name]
+        findings = _scan(text, filename=name)
+        assert [f.line_number for f in _secrets(findings)] == secret_lines
+        assert _hosts(findings) == hosts
+
+    def test_docker_auths_key_is_the_whole_match(self):
+        findings = _scan(_FILES[".docker/config.json"][0], filename=".docker/config.json")
+        assert [f.match for f in _secrets(findings)] == [
+            f"https://deploy:{_TOKEN}@{_REGISTRY}/v2/"
+        ]

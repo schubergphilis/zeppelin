@@ -13,8 +13,17 @@ Connection string (URI)
   0.90 — Database/service scheme, userinfo found, password present, not a
          placeholder, not a variable reference.  The scheme narrows false
          positives dramatically: such a URL exists to carry a login.
-  0.75 — Localhost with a real password.  The password is real, but
-         localhost context reduces leak severity.
+  0.85 — Any other scheme (``https://``, ``ssh://``, ``s3a://``, ...) with
+         a password.  Same structural evidence, but the scheme says nothing
+         about a login being expected, and ``https://user:password@host`` is
+         how documentation spells the syntax.  Hence one notch lower, and a
+         stricter placeholder test on every host: the full placeholder
+         list, printf/shell/format templates, and words that name a
+         credential (``token``, ``pwd``, ``secret_access_key``).  A weak but
+         real password such as ``admin:admin`` or ``deploy-key`` is missed on
+         these schemes; on a database/service scheme it is reported.
+  0.75 — Localhost with a real password, any scheme.  The password is
+         real, but localhost context reduces leak severity.
   Which ``@`` ends the userinfo, and what is not read as credentials at
   all, is decided in ``zeppelin.url_credentials``.
 
@@ -322,6 +331,8 @@ class _Detector:
 # Connection string schemes
 # ---------------------------------------------------------------------------
 
+# Database and service schemes: a URL with one of these exists to carry a
+# login, so its host is reported with or without a password.
 _URI_SCHEMES = (
     "postgres",
     "postgresql",
@@ -341,6 +352,83 @@ _URI_SCHEMES = (
 )
 _URI_SCHEMES_LONGEST_FIRST = tuple(sorted(_URI_SCHEMES, key=len, reverse=True))
 
+# Every other scheme is detected too, when it carries a password: the userinfo
+# syntax is the same for all of them. These are the ones named in reports;
+# anything else is reported as "other", so that ``scheme`` stays a vocabulary.
+_GENERAL_SCHEMES = frozenset(
+    {
+        # web, APIs, git remotes over HTTP, package registries, webhooks, proxies
+        "http",
+        "https",
+        "ws",
+        "wss",
+        "socks",
+        "socks4",
+        "socks4a",
+        "socks5",
+        "socks5h",
+        # version control and remote shells
+        "git",
+        "ssh",
+        "svn",
+        # file transfer, shares, object stores
+        "ftps",
+        "scp",
+        "rsync",
+        "smb",
+        "cifs",
+        "dav",
+        "davs",
+        "s3",
+        "s3a",
+        "s3n",
+        # mail
+        "smtps",
+        "imap",
+        "imaps",
+        "pop3",
+        "pop3s",
+        # messaging, streaming, cameras
+        "mqtt",
+        "mqtts",
+        "nats",
+        "stomp",
+        "kafka",
+        "rtsp",
+        "rtsps",
+        "rtmp",
+        # databases outside the service list
+        "mariadb",
+        "oracle",
+        "sqlserver",
+        "cockroachdb",
+        "clickhouse",
+        "cassandra",
+        "couchbase",
+        "neo4j",
+        "bolt",
+        "snowflake",
+        "redshift",
+        "db2",
+        "influxdb",
+        "memcached",
+    }
+)
+
+# A password that is a template for one: printf verbs, "{}" / "{0}", a
+# lower-case "$var", "$(VAR)", "%VAR%".
+_TEMPLATE_PASSWORD = re.compile(r"%[sdvq]|%\d+\$s|\{\w*\}|\$\w+|\$\(.+\)|%\w+%")
+
+# A password that is a word for one: "token", "apikey", "github_token",
+# "secret_access_key", "your-password-here". Lower case only: an upper-case
+# one is a structural placeholder already, and mixed case is a password.
+_CREDENTIAL_LABEL = re.compile(
+    r"(?:[a-z]+[_\-. ])*"
+    r"(?:your|my|the|api|app|auth|access|secret|private|master)*"
+    r"(?:password|passwd|passphrase|pass|pwd|pw|secret|token|pat|apikey|key|credentials?)"
+    r"(?:[_\-. ]?(?:id|here|value))?"
+)
+
 
 # ---------------------------------------------------------------------------
 # Connection string emitter
@@ -356,17 +444,38 @@ def _service_scheme(scheme: str) -> str | None:
     return next((name for name in _URI_SCHEMES_LONGEST_FIRST if scheme.endswith(name)), None)
 
 
-def _is_real_password(password: str, *, is_local: bool) -> bool:
+def _scheme_label(scheme: str) -> str:
+    """``scheme`` as a word from a fixed vocabulary (it is printed in reports)."""
+    for name in (scheme, scheme.rpartition("+")[2], scheme.partition("+")[0]):
+        if name in _GENERAL_SCHEMES or name in _URI_SCHEMES:
+            return name
+    return "other"
+
+
+def _names_a_credential(password: str) -> bool:
+    """Whether ``password`` is a word for a credential rather than one."""
+    return _CREDENTIAL_LABEL.fullmatch(password[:1].lower() + password[1:]) is not None
+
+
+def _is_real_password(password: str, *, service: bool, is_local: bool) -> bool:
     """Whether a URL password is reported, per the model in the module docstring."""
     if not password or _is_variable_reference(password):
         return False
-    # On a remote host only structural placeholders are suppressed: weak
-    # passwords like "password" or "admin" ARE real credentials there.
-    return not (_is_placeholder(password) if is_local else _is_structural_placeholder(password))
+    if service:
+        # On a remote host only structural placeholders are suppressed: weak
+        # passwords like "password" or "admin" ARE real credentials there.
+        return not (
+            _is_placeholder(password) if is_local else _is_structural_placeholder(password)
+        )
+    return not (
+        _is_placeholder(password)
+        or _TEMPLATE_PASSWORD.fullmatch(password)
+        or _names_a_credential(password)
+    )
 
 
 def _connection_findings(
-    url: UrlCredentials, full_text: str, start: int, *, scheme: str
+    url: UrlCredentials, full_text: str, start: int, *, scheme: str, service: bool
 ) -> list[dict[str, Any]]:
     """SECRET + INFRASTRUCTURE finding kwargs for one parsed URL.
 
@@ -375,24 +484,37 @@ def _connection_findings(
     therefore masked. That finding's metadata is the scheme and, for a
     certain host, its class — no source URL and no port, so nothing in it is
     text from the scanned line.
+
+    A database/service URL reports its host with or without a password. Any
+    other URL reports it only next to a password: a host finding for every
+    ``https://`` link would be noise.
     """
     findings: list[dict[str, Any]] = []
     classes = [(host, classify_host(host)) for host in url.hosts if host]
     is_local = bool(classes) and classes[0][1] == HostClass.LOCALHOST
 
-    if _is_real_password(url.password, is_local=is_local):
+    reported = _is_real_password(url.password, service=service, is_local=is_local)
+    if reported:
+        confidence = 0.75 if is_local else (0.90 if service else 0.85)
         findings.append(
             {
                 "rule_id": "connection-string",
                 "category": Category.SECRET,
                 "severity": Severity.CRITICAL,
-                "confidence": 0.75 if is_local else 0.90,
+                "confidence": confidence,
                 "match": full_text[start : url.end],
-                "description": "Database/service connection string with embedded password",
+                "description": (
+                    "Database/service connection string with embedded password"
+                    if service
+                    else "URL with embedded password"
+                ),
                 # No host, no host class: see the docstring.
                 "metadata": {"scheme": scheme},
             }
         )
+
+    if not (service or reported):
+        return findings
 
     certain = host_is_certain(full_text, url)
     for host, host_class in classes:
@@ -406,7 +528,11 @@ def _connection_findings(
                 "severity": Severity.LOW,
                 "confidence": 0.70 if host_class == HostClass.PUBLIC else 0.90,
                 "match": host,
-                "description": f"Host in connection string ({host_class})",
+                "description": (
+                    f"Host in connection string ({host_class})"
+                    if service
+                    else f"Host in URL with embedded password ({host_class})"
+                ),
                 "metadata": {"scheme": scheme, **host_metadata},
             }
         )
@@ -427,13 +553,19 @@ def _emit_connection_string(
     url = parse_url(full_text, match.start())
     if url is None:
         return []
-    scheme = _service_scheme(url.scheme)
-    if scheme is None:
-        return []
-    start = match.start() - len(scheme)
-    if full_text[max(0, start - 5) : start].lower() == "jdbc:":
-        start -= 5
-    return _connection_findings(url, full_text, start, scheme=scheme)
+    service = _service_scheme(url.scheme)
+    start = url.start
+    if service is not None:
+        start = match.start() - len(service)
+        if full_text[max(0, start - 5) : start].lower() == "jdbc:":
+            start -= 5
+    return _connection_findings(
+        url,
+        full_text,
+        start,
+        scheme=service or _scheme_label(url.scheme),
+        service=service is not None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1144,10 +1276,11 @@ def _build_detectors() -> list[_Detector]:
 class SecretsRegexPlugin:
     """Internal secret detection plugin using regex, entropy, and structural validation.
 
-    Detects connection strings (URI and ODBC), hardcoded secrets
-    (keyword + entropy), private keys (PEM), JWTs, AWS access keys, and
-    GitHub PATs.  Emits dual findings for connection strings: SECRET for
-    embedded passwords and INFRASTRUCTURE for private/internal hosts.
+    Detects connection strings (URI and ODBC), passwords in URLs of any
+    other scheme, hardcoded secrets (keyword + entropy), private keys (PEM),
+    JWTs, AWS access keys, and GitHub PATs.  Emits dual findings for
+    connection strings: SECRET for embedded passwords and INFRASTRUCTURE for
+    private/internal hosts.
 
     Configuration (all optional)::
 
