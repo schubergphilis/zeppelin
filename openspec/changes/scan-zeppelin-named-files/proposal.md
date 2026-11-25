@@ -38,10 +38,10 @@ None.
 ### Modified Capabilities
 
 - `pipeline-scanning`: the default exclude globs no longer name the allow and cache files; a new requirement says when a file with one of those names is skipped, in which scan modes, and for history findings.
-- `pipeline-allow-list`: a new requirement defines what an allow file is, as the single authority for the scan and all loaders; `directory-scoped-files` refers to it.
+- `pipeline-allow-list`: a new requirement defines what an allow file is, as the single authority for the scan and all loaders, and the CLI warning; `directory-scoped-files` refers to it; `file-writing` says that a table after the entries is now met only when it appears after loading.
 - `pipeline-cache`: `cache-file-excluded` skips only a valid cache in the current format and defines that.
-- `cli-interface`: `default-excludes` and `allowlist-parse-error-warnings` follow the rule; the warning text changes.
-- `pipeline-allow-cleanup`: `cleanup-org-subsumption` uses an org allow file's entries only when it is an allow file.
+- `cli-interface`: `default-excludes` follows the rule.
+- `pipeline-allow-cleanup`: `cleanup-org-subsumption` uses an org allow file's entries only when it is an allow file; `cleanup-file-preservation` reports a file that holds another table when it is read as not an allow file.
 - `shared-gitutil`: a helper that reads a file's content at a commit, for judging history findings.
 
 ## Impact
