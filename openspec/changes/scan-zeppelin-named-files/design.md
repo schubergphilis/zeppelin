@@ -77,13 +77,17 @@ The whole decision is wrapped the way the loader is today: any exception while d
 
 Repeated keys must be refused: `{"version": 2, "entries": {<anything>}, "entries": {}}` otherwise parses to an empty, valid cache while the first `entries` holds arbitrary text. `json.loads` gets an `object_pairs_hook` that raises on a repeat. Trailing data, a byte-order mark and invalid UTF-8 already fail to parse.
 
+Both functions judge entries against the plugin registry (`declared_public_keys`), exactly as the loader does today, so they must be called after plugins are registered. The scanner calls them inside `Scanner.scan`, where the registry is the one the scan runs with (the CLI and the TUI call `discover_plugins()` before they build a scanner); the docstring of `is_cache_file` says so. Checked on a cache written by the CLI: fewer entries validate before `discover_plugins()` than after.
+
+The loader's own messages change level. Today it warns for an unreadable file and for rejected entries and logs a version mismatch at info level. The scan now warns once for every file of this name that is not a valid cache, so the loader logs all three at info level; otherwise a root cache that is not valid would get two warning lines. The loader's warnings about a path that is not a regular file (`cache-file-safety`) are a different case and stay.
+
 The loader stays tolerant of rejected entries (`json-persistence`: "one corrupt entry does not discard others"), so three outcomes exist:
 
 | File | Scan | Loader |
 |---|---|---|
 | Valid cache | skipped | all entries loaded |
-| Current format, some entries rejected | scanned, one warning | valid entries loaded, rejected ones rescanned (as today) |
-| Not a cache in the current format | scanned, one warning | empty cache (as today, now also for extra top-level keys) |
+| Current format, some entries rejected | scanned, one warning | valid entries loaded, rejected ones rescanned (as today; logged at info level) |
+| Not a cache in the current format | scanned, one warning | empty cache (as today, now also for extra top-level keys; logged at info level) |
 
 The scan and the loader cannot disagree in the way that matters: a file is never skipped unless the loader would accept every byte of it. Alternative considered: make the loader discard the whole cache on one rejected entry, giving two outcomes instead of three. Rejected: it reverses a requirement of the recent cache hardening for no security gain, since the file is scanned either way.
 
@@ -141,7 +145,7 @@ The check reads and parses a file only when its name is one of the two, so a nor
 ### 7. User-visible output
 
 - Allow file that is not one: `Warning: <path> is not a Zeppelin allow file, so its entries are not used: <reason>` on stderr.
-- Cache file that is not a valid cache: one logger warning, `<path> is not a valid Zeppelin cache file; scanning it as an ordinary file`.
+- Cache file that is not a valid cache: one logger warning, `<path> is not a valid Zeppelin cache file; scanning it as an ordinary file`, and no second warning from the loader. In the modes that do not judge the root cache (a named file, `--no-default-excludes`) the loader's message is visible with `--verbose` only; the cache is rebuilt either way.
 - Nothing for real files. Exit codes come from the findings only.
 
 ## Risks / Trade-offs

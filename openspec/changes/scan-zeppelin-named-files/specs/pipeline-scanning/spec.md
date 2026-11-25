@@ -20,11 +20,11 @@ A finding from git history (one with a commit) in a file with one of the two nam
 
 #### Rule: cache file that is not a valid cache
 
-When a file named `.zeppelin-cache.json` is scanned as ordinary content, the system SHALL log one warning that names the file and says it is not a valid Zeppelin cache and is scanned as an ordinary file. The warning for an allow file is specified in `allow-file-recognition`.
+When a file named `.zeppelin-cache.json` is scanned as ordinary content, the system SHALL log one warning that names the file and says it is not a valid Zeppelin cache and is scanned as an ordinary file. It is the only warning about that file's validity: the cache loader reports the same file at informational level (`cache-file-excluded`). The warning for an allow file is specified in `allow-file-recognition`.
 
 #### Rule: no stale cached result
 
-A file's place in or out of the scanned file set SHALL depend only on its current content and the Zeppelin version. A skipped file SHALL NOT be looked up in the scan cache, so a result stored while it was scanned is never replayed after it becomes an allow file or a valid cache.
+A file's place in or out of the scanned file set SHALL depend only on its current content, the Zeppelin version and, for a cache file, the plugins registered for the scan (`cache-entry-validation` checks a finding's metadata against what its plugin declares). The decision SHALL be made with the same registered plugins the scan runs with. A skipped file SHALL NOT be looked up in the scan cache, so a result stored while it was scanned is never replayed after it becomes an allow file or a valid cache.
 
 #### Scenario: valid TOML that is not an allow file is scanned
 
