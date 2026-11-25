@@ -52,7 +52,8 @@ ALLOW_NOT_AN_ARRAY = "'allow' is not an array of tables — write [[allow]], not
 
 ALLOW_FILENAME = ".zeppelin-allow"
 
-# Completed with the file and the reason ``parse_allow_file`` gives.
+# Completed with the file and the reason ``parse_allow_file`` gives. Loaders log
+# it at info level: each command reports the file once, in its own output.
 NOT_AN_ALLOW_FILE = "%s is not a Zeppelin allow file, so its entries are not used: %s"
 
 _TOML_ERROR_POSITION = re.compile(r"\(at (line \d+, column \d+)\)\Z")
@@ -274,7 +275,7 @@ def _load_allow_files(root: Path) -> tuple[dict[Path, list[dict]], list[tuple[Pa
     for allow_file in sorted(root.rglob(ALLOW_FILENAME)):
         raw, problem = read_allow_file(allow_file)
         if problem is not None:
-            logger.warning(NOT_AN_ALLOW_FILE, allow_file, problem)
+            logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
             errors.append((allow_file, problem))
             continue
         entries[allow_file.parent.relative_to(root)] = _validate_entries(raw, allow_file)
@@ -296,7 +297,7 @@ def load_org_allow_file(
 
     raw, problem = read_allow_file(allow_file)
     if problem is not None:
-        logger.warning(NOT_AN_ALLOW_FILE, allow_file, problem)
+        logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
         return [], [(allow_file, problem)]
     return _validate_entries(raw, allow_file), []
 

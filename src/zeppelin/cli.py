@@ -106,6 +106,12 @@ def _exit_config_error(e: ZeppelinConfigError) -> NoReturn:
     raise SystemExit(255) from None
 
 
+def _warn_allow_errors(result: ScanResult) -> None:
+    """Name each ``.zeppelin-allow`` whose entries the scan did not use, on stderr."""
+    for path, reason in result.allow_errors:
+        click.echo(f"Warning: {NOT_AN_ALLOW_FILE % (printable_path(path), reason)}", err=True)
+
+
 def _preflight_summary_json_out(path: Path) -> None:
     """Reject an unusable --summary-json-out destination before scanning.
 
@@ -577,11 +583,7 @@ def scan(
         # error, and must not be dressed up as one.
         raise click.UsageError(str(e)) from None
 
-    if result.allow_errors:
-        for err_path, err_msg in result.allow_errors:
-            click.echo(
-                f"Warning: {NOT_AN_ALLOW_FILE % (printable_path(err_path), err_msg)}", err=True
-            )
+    _warn_allow_errors(result)
 
     # One stderr line covers every output format — keeps stdout (JSON) parseable.
     if result.plugins_skipped:
@@ -1266,6 +1268,7 @@ def baseline(
         _exit_fatal_plugin_error(e)
     except SymlinkRefusedError as e:
         _exit_symlink_refused(e)
+    _warn_allow_errors(result)
 
     min_conf = min_confidence if min_confidence is not None else config.thresholds.low
     candidates = [f for f in result.findings if not f.allowed and f.confidence >= min_conf]

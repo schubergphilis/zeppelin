@@ -542,15 +542,11 @@ class TestLoadersUseTheSameDefinition:
         assert finding.allowed
         assert errors == []
 
-    def test_baseline_reads_no_existing_entry_from_it(self, tmp_path, caplog):
+    def test_baseline_reads_no_existing_entry_from_it(self, tmp_path):
         """Scenario: baseline reads no existing entry from a file that is not an allow file."""
         allow_file = _write(tmp_path, ALLOW, self._STRAY)
 
-        with caplog.at_level(logging.WARNING):
-            keys = read_existing_keys(allow_file)
-
-        assert keys == set()
-        assert "is not a Zeppelin allow file, so its entries are not used" in caplog.text
+        assert read_existing_keys(allow_file) == set()
         assert read_existing_keys(_write(tmp_path, f"ok/{ALLOW}", _REAL_ALLOW)) == {
             ("hardcoded-secret", _APP_LINE)
         }
@@ -614,8 +610,7 @@ class TestCommandLine:
 
         result = self._scan(tmp_path, "--format", "json")
 
-        warnings = [line for line in result.stderr.splitlines() if "allow file" in line]
-        assert [line for line in warnings if line.startswith("Warning: ")] == [
+        assert [line for line in result.stderr.splitlines() if "allow file" in line] == [
             f"Warning: {allow_file} is not a Zeppelin allow file, so its entries are not used: "
             "1 top-level key other than 'allow' (db_p*******); "
             "an allow file holds only [[allow]] entries"
@@ -643,7 +638,7 @@ class TestCommandLine:
         with caplog.at_level(logging.DEBUG):
             result = self._scan(tmp_path)
 
-        assert result.stderr.count("is not a Zeppelin allow file") >= 2
+        assert result.stderr.count("is not a Zeppelin allow file") == 2
         assert "ghp_" + "*" * 36 in result.stderr
         assert "invalid TOML at line 2, column" in result.stderr
         assert token not in result.stderr
@@ -679,12 +674,13 @@ class TestCommandLine:
 
         assert result.exit_code == 0
         assert "1 file is not a Zeppelin allow file — left unchanged:" in result.stdout
-        assert "1 top-level key other than 'allow' (titl*)" in result.stdout
+        assert result.stdout.count("1 top-level key other than 'allow' (titl*)") == 1
+        assert "allow file" not in result.stderr
         assert allow_file.read_bytes() == before
 
     def test_baseline_does_not_count_its_entries_as_already_covered(self, tmp_path):
         """Scenario: baseline reads no existing entry from a file that is not an allow file."""
-        _write(tmp_path, ALLOW, "title = 1\n\n" + _REAL_ALLOW)
+        allow_file = _write(tmp_path, ALLOW, "title = 1\n\n" + _REAL_ALLOW)
         _write(tmp_path, "app.toml", _APP_LINE + "\n")
 
         result = CliRunner().invoke(
@@ -695,6 +691,11 @@ class TestCommandLine:
         assert result.exit_code == 0
         assert "already covered" not in result.stdout
         assert "app.toml:1" in result.stdout
+        assert [line for line in result.stderr.splitlines() if "allow file" in line] == [
+            f"Warning: {allow_file} is not a Zeppelin allow file, so its entries are not used: "
+            "1 top-level key other than 'allow' (titl*); "
+            "an allow file holds only [[allow]] entries"
+        ]
 
 
 # ---------------------------------------------------------------------------

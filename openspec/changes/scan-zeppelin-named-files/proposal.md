@@ -1,7 +1,5 @@
 # Proposal
 
-Issue: https://github.com/schubergphilis/zeppelin/issues/102
-
 ## Why
 
 A file named `.zeppelin-allow` or `.zeppelin-cache.json` is left out of every scan by name, in any directory, whatever it holds. Content can therefore be hidden from a scan, or simply missed, by giving a file one of these names.

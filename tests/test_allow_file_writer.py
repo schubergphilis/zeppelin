@@ -366,13 +366,12 @@ class TestReadExistingKeys:
 
         assert read_existing_keys(tmp_path / ".zeppelin-allow") == set()
 
-    def test_unparseable_file_warns_and_is_empty(self, tmp_path, caplog):
+    def test_unparseable_file_is_empty(self, tmp_path):
         from zeppelin.allow_entries import read_existing_keys
 
         allow_file = tmp_path / ".zeppelin-allow"
         allow_file.write_text('[[allow]]\nmatch = "unterminated\n', encoding="utf-8")
         assert read_existing_keys(allow_file) == set()
-        assert "is not a Zeppelin allow file, so its entries are not used" in caplog.text
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,7 @@ Wherever a requirement says that a `.zeppelin-allow` file "cannot be parsed", "f
 
 #### Rule: the CLI warning
 
-During a scan the CLI SHALL print, for each such file, one line on stderr in every output format: `Warning: <path> is not a Zeppelin allow file, so its entries are not used: <reason>`. The warning SHALL NOT change the exit code, which stays that of the scan's TLP level, and SHALL NOT change standard output, so JSON output stays parseable; the JSON report does not carry the warning.
+`zeppelin scan` and `zeppelin baseline` SHALL print, for each such file, exactly one line on stderr in every output format, and no second line for it from a log: `Warning: <path> is not a Zeppelin allow file, so its entries are not used: <reason>`. The warning SHALL NOT change the exit code, which stays that of the scan's TLP level, and SHALL NOT change standard output, so JSON output stays parseable; the JSON report does not carry the warning.
 
 #### Rule: an allow file is trusted content
 

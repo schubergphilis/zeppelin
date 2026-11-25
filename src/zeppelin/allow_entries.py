@@ -110,7 +110,7 @@ def load_allow_entries_with_errors(
     for allow_file in iter_allow_files(root, exclude_patterns):
         allow_list, problem = read_allow_file(allow_file)
         if problem is not None:
-            logger.warning(NOT_AN_ALLOW_FILE, allow_file, problem)
+            logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
             errors.append((allow_file, problem))
             continue
 
@@ -388,14 +388,14 @@ def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
     Used to avoid appending an entry that is already there. Only entries the
     scanner would apply are returned (see :func:`entry_validity_error`); a
     malformed entry does not make a finding "already covered". A missing file
-    yields an empty set; one that is not an allow file is logged and also
-    yields an empty set, so the caller appends rather than fails.
+    yields an empty set, and so does one that is not an allow file, so the
+    caller appends rather than fails.
     """
     if not allow_file.is_file():
         return set()
     allow_list, problem = read_allow_file(allow_file)
     if problem is not None:
-        logger.warning(NOT_AN_ALLOW_FILE, allow_file, problem)
+        logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
         return set()
     keys: set[tuple[str, str]] = set()
     for e in allow_list:
