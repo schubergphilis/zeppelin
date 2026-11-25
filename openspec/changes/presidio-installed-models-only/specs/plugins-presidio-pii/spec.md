@@ -129,9 +129,10 @@ When the plugin is in the enabled set (default-enabled or explicit), any failure
 
 #### Scenario: spaCy model missing
 
-- GIVEN presidio-analyzer is importable but the configured spaCy model is not an installed package
+- GIVEN presidio-analyzer is importable but a configured spaCy model is not an installed package
 - WHEN scan() is called
-- THEN PluginInitError is raised with plugin_name == "presidio_pii" and a message instructing the user to run `python -m spacy download en_core_web_lg`
+- THEN PluginInitError is raised with plugin_name == "presidio_pii" and the message of `installed-models-only`: it names the missing model and instructs the user to run `python -m spacy download <model>` for it (`python -m spacy download en_core_web_lg` for the default configuration)
+- AND the message is the check's own, not wrapped in the text of another init failure
 - AND the NLP engine is not built
 
 #### Scenario: spaCy auto-download fails with SystemExit

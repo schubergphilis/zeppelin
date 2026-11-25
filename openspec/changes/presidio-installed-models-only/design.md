@@ -49,7 +49,7 @@ and `spacy.load(name)` tries, in order: the `blank:` prefix, `is_package(name)` 
 2. Every entry is a language code: `^[a-z]{2,3}$`, matched against the whole entry.
 3. Every resolved model name is an installed package.
 
-Each failure raises `PluginInitError` from `_init_analyzer`, before `_shared_nlp_engine` is called. The check lives in the plugin, not in the configuration loader, so it covers every way configuration reaches the plugin: `.zeppelin.toml`, the org config, the TUI settings screen and a caller using `Scanner` as a library. The maintainer's comment names the plugin error (exit 255) as the outcome; a configuration error would have had the same exit code but would not cover the library path.
+Each failure raises `PluginInitError` from `_init_analyzer`, before `_shared_nlp_engine` is called. `PluginInitError` is an `Exception`, and the existing `except Exception` handler around the engine build would wrap it as "Presidio NLP engine failed to initialize: …"; the checks' errors therefore pass through that block unchanged, and the tests assert the start of the message, not only that it contains the command. The check lives in the plugin, not in the configuration loader, so it covers every way configuration reaches the plugin: `.zeppelin.toml`, the org config, the TUI settings screen and a caller using `Scanner` as a library. The maintainer's comment names the plugin error (exit 255) as the outcome; a configuration error would have had the same exit code but would not cover the library path.
 
 *Why a shape check, not a list of known languages.* spaCy's language codes are ISO 639-1 or 639-3: two or three lowercase letters (`en`, `nl`, `xx`, `grc`, `dsb`). The fallback `<code>_core_news_lg` is a real package for many of them, and a fixed list would turn "spaCy published a model for another language" into a Zeppelin release. The shape is what matters for safety: with only lowercase letters in the code, the derived model name is `[a-z_]+` and cannot contain `/`, `\`, `.`, `:` or the `blank:` prefix, so nothing a configuration can write names a path. A well-formed code with no such model (`zz`) fails check 3 like any other missing model.
 
@@ -122,7 +122,9 @@ Unchanged and stated in the spec as a boundary: a scan in which every file is a 
 
 ### 6. Tests hide the model by patching `spacy.util.is_package`
 
-Returning False for the model under test hides it from the plugin's check, from Presidio's download condition and from `spacy.load` at once, without uninstalling anything. On the base this makes Presidio call `spacy.cli.download` (replaced by a recorder), so the regression tests fail there and pass here.
+Returning False for the model under test hides it from the plugin's check, from Presidio's download condition and from `spacy.load` at once, without uninstalling anything. On the base this makes Presidio call `spacy.cli.download`, so the regression tests fail there and pass here.
+
+Because of that, no test of the new file may reach the real downloader: an autouse fixture replaces `spacy.cli.download` with a recorder in every test of the file, whether or not the test asserts on it. Run against the base, or against a later regression, a test then records a call instead of installing a package into the environment it runs in. For the same reason the base reproduction of the download is not repeated by hand with a real installer: the issue records it, and the base run made here uses the recorder.
 
 Tests that need a second, installed model build a small model package (a blank pipeline, or one with an entity ruler) in a temporary directory with its `dist-info` and put that directory on `sys.path`: a real installed package as far as spaCy is concerned, without the 400 MB download. The same builder provides the planted directory and a package that cannot be loaded.
 
