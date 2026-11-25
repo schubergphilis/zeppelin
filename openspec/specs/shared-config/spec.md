@@ -77,6 +77,12 @@ The org layer's `.zeppelin.toml` is exempt: the `--org-config` directory is the 
 - WHEN configuration is loaded
 - THEN the configuration error names no line or column
 
+#### Scenario: a FIFO or socket at the path does not block
+
+- GIVEN a `.zeppelin.toml` path, of the repository or of the org layer, that is a FIFO without a writer or a socket
+- WHEN the user runs `zeppelin scan`
+- THEN the process exits at once with code 255 and a configuration error naming the path
+
 #### Scenario: symlinked org file is followed
 
 - GIVEN an `--org-config` directory whose `.zeppelin.toml` is a symlink to a file holding `exclude_paths = ["vendor/**"]`

@@ -695,7 +695,7 @@ def _load_toml_file(
     if not os.path.lexists(path):
         return None
     try:
-        data = path.read_bytes() if follow_symlinks else read_regular(path)
+        data = read_regular(path, follow_symlinks=follow_symlinks)
         return tomllib.loads(data.decode("utf-8"))
     except tomllib.TOMLDecodeError as e:
         raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e

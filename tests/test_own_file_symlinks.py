@@ -10,6 +10,8 @@ Every credential here is synthetic.
 
 import asyncio
 import os
+import signal
+import socket
 import stat
 from pathlib import Path
 from unittest.mock import patch
@@ -101,6 +103,53 @@ def _link(kind: str, link: Path, tmp_path: Path, content: str) -> Path | None:
     return target
 
 
+SPECIAL_KINDS = ["fifo", "socket", "directory"]
+any_special = pytest.mark.parametrize("kind", SPECIAL_KINDS)
+_NOT_A_FILE = {
+    "fifo": "Not a regular file",
+    "socket": os.strerror(6),
+    "directory": "Is a directory",
+}
+
+
+def _special(kind: str, path: Path) -> None:
+    """Put a FIFO, a socket or a directory at *path*."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "directory":
+        path.mkdir()
+    else:
+        # A socket address holds about 100 bytes: bind by the bare name.
+        cwd = os.getcwd()
+        os.chdir(path.parent)
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(path.name)
+        finally:
+            os.chdir(cwd)
+
+
+class _Blocked(BaseException):
+    """Not an ``Exception``: no handler in the code under test may swallow it."""
+
+
+@pytest.fixture
+def no_hang():
+    """Fail a test that blocks, as an open of a FIFO without a writer does."""
+
+    def _blocked(signum, frame):
+        raise _Blocked("blocked instead of refusing a file that is not regular")
+
+    previous = signal.signal(signal.SIGALRM, _blocked)
+    signal.setitimer(signal.ITIMER_REAL, 20, 1)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def _names(directory: Path) -> list[str]:
     return sorted(p.name for p in directory.iterdir())
 
@@ -146,15 +195,27 @@ class TestReadRegular:
             fileutil.read_regular(link)
         assert str(exc_info.value) == _REFUSED
 
-    def test_missing_file_directory_and_fifo(self, tmp_path):
+    def test_missing_file(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             fileutil.read_regular(tmp_path / "missing")
-        with pytest.raises(IsADirectoryError):
-            fileutil.read_regular(tmp_path)
-        fifo = tmp_path / "fifo"
-        os.mkfifo(fifo)
+
+    @any_special
+    @pytest.mark.parametrize("follow", [False, True], ids=["no-follow", "follow"])
+    def test_fifo_socket_and_directory_are_refused_at_once(self, tmp_path, no_hang, kind, follow):
+        _special(kind, tmp_path / "f")
+        with pytest.raises(OSError) as exc_info:
+            fileutil.read_regular(tmp_path / "f", follow_symlinks=follow)
+        assert exc_info.value.strerror == _NOT_A_FILE[kind]
+
+    def test_follow_symlinks_reads_through_a_link_to_a_regular_file_only(self, tmp_path, no_hang):
+        (tmp_path / "target").write_bytes(b"content")
+        (tmp_path / "link").symlink_to(tmp_path / "target")
+        os.mkfifo(tmp_path / "fifo")
+        (tmp_path / "to-fifo").symlink_to(tmp_path / "fifo")
+
+        assert fileutil.read_regular(tmp_path / "link", follow_symlinks=True) == b"content"
         with pytest.raises(OSError, match="Not a regular file"):
-            fileutil.read_regular(fifo)
+            fileutil.read_regular(tmp_path / "to-fifo", follow_symlinks=True)
 
     def test_link_put_in_place_after_the_type_check_is_refused_by_the_open(self, tmp_path):
         """No check-then-open race: the open itself does not follow a link."""
@@ -217,6 +278,19 @@ class TestWriteRegular:
             assert target.read_text() == "old"
         assert _names(tmp_path / "outside") == outside_before, "nothing created at the target"
         assert _names(tmp_path / "repo") == repo_before, "no temporary file left"
+
+    @any_special
+    def test_fifo_socket_and_directory_are_refused_and_left_in_place(
+        self, tmp_path, no_hang, kind
+    ):
+        path = tmp_path / "f"
+        _special(kind, path)
+        before = path.lstat().st_mode
+        with pytest.raises(OSError) as exc_info:
+            fileutil.write_regular(path, b"new")
+        assert exc_info.value.strerror in ("Not a regular file", "Is a directory")
+        assert path.lstat().st_mode == before
+        assert _names(tmp_path) == ["f"]
 
     def test_link_put_in_place_after_the_check_is_replaced_not_written_through(self, tmp_path):
         outside = tmp_path / "outside.txt"
@@ -572,6 +646,97 @@ class TestScanWithALinkedAllowFile:
         assert result.exit_code == 0
         assert "allow file" not in result.stderr
         assert "symbolic link" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# A FIFO, a socket or a directory with one of the two names
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("no_hang")
+class TestNamesThatAreNotFiles:
+    """Neither file is ever opened in a way that can block or read a non-file."""
+
+    @any_special
+    @pytest.mark.parametrize("where", [ALLOW, f"real/{ALLOW}"], ids=["root", "nested"])
+    def test_allow_file_name_is_reported_and_the_scan_completes(self, tmp_path, kind, where):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        _special(kind, repo / where)
+
+        result = _scan_cli(repo)
+
+        assert result.exit_code == 2
+        assert [line for line in result.stderr.splitlines() if "allow file" in line] == [
+            f"Warning: {repo / where} is not a Zeppelin allow file, "
+            f"so its entries are not used: cannot be read: {_NOT_A_FILE[kind]}"
+        ]
+
+    @any_special
+    @pytest.mark.parametrize("where", [ALLOW, f"sub/{ALLOW}"], ids=["root", "nested"])
+    def test_allow_file_loaders_do_not_block(self, tmp_path, kind, where):
+        repo = _repo(tmp_path)
+        _special(kind, repo / where)
+        reason = f"cannot be read: {_NOT_A_FILE[kind]}"
+        finding = _finding()
+
+        assert read_allow_file(repo / where) == (None, reason)
+        assert apply_allow_list([finding], repo)[1] == [(repo / where, reason)]
+        assert load_allow_entries_with_errors(repo) == ([], [(repo / where, reason)])
+        assert read_existing_keys(repo / where) == set()
+        assert finding.allowed is False
+
+    @any_special
+    def test_org_allow_file_name_is_not_read(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        org = tmp_path / "org"
+        _special(kind, org / ALLOW)
+        finding = _finding()
+
+        apply_allow_list([finding], repo, org_config_dir=org)
+
+        assert finding.allowed is False
+
+    @any_special
+    @pytest.mark.parametrize("layer", ["repo", "org"])
+    def test_config_name_is_a_configuration_error(self, tmp_path, kind, layer):
+        repo = _repo(tmp_path)
+        org = tmp_path / "org"
+        org.mkdir()
+        path = (repo if layer == "repo" else org) / TOML
+        _special(kind, path)
+
+        with pytest.raises(ZeppelinConfigError) as exc_info:
+            load_config(repo, org_config_dir=org)
+
+        assert str(path) in str(exc_info.value)
+        assert _NOT_A_FILE[kind] in str(exc_info.value)
+
+    @any_special
+    def test_scan_with_such_a_config_exits_255(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        _special(kind, repo / TOML)
+
+        result = _scan_cli(repo)
+
+        assert result.exit_code == 255
+        assert result.stderr == (
+            f"Configuration error: Failed to read {repo / TOML}: {_NOT_A_FILE[kind]}\n"
+        )
+
+    @any_special
+    def test_clean_reports_the_name_and_leaves_it(self, tmp_path, kind):
+        repo = _repo(tmp_path)
+        (repo / TOML).write_text(_ONE_PLUGIN)
+        path = repo / "sub" / ALLOW
+        _special(kind, path)
+        before = path.lstat().st_mode
+
+        result = _cli("clean", str(repo), "--no-cache")
+
+        assert result.exit_code == 0
+        assert f"  - {path} — cannot be read: {_NOT_A_FILE[kind]}" in result.stdout
+        assert path.lstat().st_mode == before
 
 
 # ---------------------------------------------------------------------------

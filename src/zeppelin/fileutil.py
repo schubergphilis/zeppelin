@@ -90,30 +90,42 @@ def open_regular(path: Path) -> BinaryIO | None:
     return _open_no_follow(path)
 
 
-def read_regular(path: Path) -> bytes:
+def _require_regular(mode: int, path: Path) -> None:
+    """Raise the ``OSError`` for a *path* whose *mode* is not that of a regular file."""
+    if stat.S_ISDIR(mode):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    if not stat.S_ISREG(mode):
+        raise OSError(errno.EINVAL, "Not a regular file", str(path))
+
+
+def read_regular(path: Path, *, follow_symlinks: bool = False) -> bytes:
     """The bytes of the regular file at *path*, read without following a symlink.
 
     The raising counterpart of ``open_regular``, for ``.zeppelin.toml`` and
-    ``.zeppelin-allow`` in a scanned repository: the caller has to say why a
-    file was not used. Raises ``SymlinkedFileError`` when *path* is a symlink,
-    whatever it points to, and another ``OSError`` when it is missing,
-    unreadable or not a regular file.
+    ``.zeppelin-allow``: the caller has to say why a file was not used. Raises
+    ``SymlinkedFileError`` when *path* is a symlink, whatever it points to,
+    and another ``OSError`` when it is missing, unreadable or not a regular
+    file. The type is decided on the opened descriptor and the open never
+    blocks, so a FIFO with one of those names cannot hang a command.
+
+    *follow_symlinks* is for the two files of the org directory, a path the
+    operator names: a link there is followed, and its target has to be a
+    regular file all the same.
     """
-    if path.is_symlink():
+    flags = _OPEN_FLAGS
+    if follow_symlinks:
+        flags &= ~getattr(os, "O_NOFOLLOW", 0)
+    elif path.is_symlink():
         raise SymlinkedFileError
     try:
-        fd = os.open(path, _OPEN_FLAGS)
+        fd = os.open(path, flags)
     except OSError:
         # Replaced by a link after the check above: the open itself refused it.
-        if path.is_symlink():
+        if not follow_symlinks and path.is_symlink():
             raise SymlinkedFileError from None
         raise
     try:
-        mode = os.fstat(fd).st_mode
-        if stat.S_ISDIR(mode):
-            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
-        if not stat.S_ISREG(mode):
-            raise OSError(errno.EINVAL, "Not a regular file", str(path))
+        _require_regular(os.fstat(fd).st_mode, path)
         fh = os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)
@@ -139,7 +151,9 @@ def write_regular(path: Path, data: bytes) -> None:
     The one writer for ``.zeppelin.toml`` and ``.zeppelin-allow``.
 
     - A symlink at *path*, whatever it points to, is refused with
-      ``SymlinkedFileError`` and nothing is written.
+      ``SymlinkedFileError`` and nothing is written. Anything else there that
+      is not a regular file (a directory, a FIFO, a socket) is refused with
+      ``OSError`` and left in place.
     - An existing file that is not writable is refused with
       ``PermissionError``, as an in-place write would be.
     - A file with more than one hard link is written in place, so every
@@ -164,9 +178,10 @@ def write_regular(path: Path, data: bytes) -> None:
     if info is not None:
         if stat.S_ISLNK(info.st_mode):
             raise SymlinkedFileError
+        _require_regular(info.st_mode, path)
         if not os.access(path, os.W_OK):
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
-        if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+        if info.st_nlink > 1:
             old = read_regular(path)
             try:
                 _overwrite(path, data)

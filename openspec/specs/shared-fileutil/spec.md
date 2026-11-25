@@ -160,9 +160,11 @@ The system SHALL NOT read or write `.zeppelin.toml` or `.zeppelin-allow` of a sc
 
 The reader SHALL raise an error that identifies a symlink as such, so that each caller says why the file was not used (`toml-parsing` in `shared-config`, `allow-file-recognition` in `pipeline-allow-list`). It SHALL make the checks of `no-follow-reading`: the type without following links, the open refusing a link, and the type again on the opened descriptor, so a path replaced by a link after the first check is not read either. Every message about a refused link SHALL tell the user to replace the link with a regular file.
 
+The reader SHALL return the content of a regular file only. The open SHALL NOT block, and the type SHALL be decided on the opened descriptor, so a FIFO, a socket or a directory with one of the two names is refused at once with an error that says what it is; a command never waits on one. This holds where a link is followed as well (the org directory, below): the link's target has to be a regular file.
+
 #### Rule: writing
 
-The writer SHALL refuse a path that is a symlink and write nothing; no file is created where a dangling link points. Otherwise it SHALL write the complete content to a new file in the same directory, flush it to disk, give it the mode of the file it replaces and rename it over the path. A rename replaces the directory entry itself, so a link put at the path after the check is replaced, not written through. A write that fails SHALL leave the existing file unchanged and no temporary file behind. An existing file that is not writable SHALL be refused.
+The writer SHALL refuse a path that is a symlink and write nothing; no file is created where a dangling link points. It SHALL also refuse, and leave in place, anything else at the path that is not a regular file. Otherwise it SHALL write the complete content to a new file in the same directory, flush it to disk, give it the mode of the file it replaces and rename it over the path. A rename replaces the directory entry itself, so a link put at the path after the check is replaced, not written through. A write that fails SHALL leave the existing file unchanged and no temporary file behind. An existing file that is not writable SHALL be refused.
 
 #### Rule: the temporary file
 
@@ -191,6 +193,18 @@ The checks cover the last path component only. A directory inside the repository
 - GIVEN a regular file that is replaced by a symlink after the first type check and before it is opened
 - WHEN the reader is called on a platform with `O_NOFOLLOW`
 - THEN it raises the symlink error
+
+#### Scenario: FIFO, socket or directory is not read
+
+- GIVEN a path that is a FIFO without a writer, a socket or a directory
+- WHEN the reader is called, with or without following links
+- THEN it raises an error at once and does not block
+
+#### Scenario: FIFO, socket or directory is not replaced
+
+- GIVEN a path that is a FIFO, a socket or a directory
+- WHEN the writer is called
+- THEN it raises an error, the path is what it was and no temporary file is left
 
 #### Scenario: symlink is not written through
 

@@ -909,6 +909,13 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 - THEN the finding is active and the exit code is that of the findings
 - AND stderr holds one line `Warning: <path> is not a Zeppelin allow file, so its entries are not used: it is a symbolic link, which is not followed; replace the link with a regular file`
 
+#### Scenario: a FIFO, socket or directory named like an allow file
+
+- GIVEN a repository with a finding, whose root `.zeppelin-allow` or nested `sub/.zeppelin-allow` is a FIFO without a writer, a socket or a directory
+- WHEN the user runs `zeppelin scan --non-interactive` or `zeppelin clean`
+- THEN the command completes without waiting on it, with the exit code it would have without it
+- AND the path is reported as not a Zeppelin allow file with a reason starting `cannot be read:`
+
 #### Scenario: any kind of link is not an allow file
 
 - GIVEN a `.zeppelin-allow` that is a symlink to an allow file inside the repository, a dangling symlink, a symlink to a directory, or a symlink to another symlink

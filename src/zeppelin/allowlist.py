@@ -125,7 +125,7 @@ def read_allow_file(
     alone, whose path the operator names on the command line.
     """
     try:
-        data = path.read_bytes() if follow_symlinks else read_regular(path)
+        data = read_regular(path, follow_symlinks=follow_symlinks)
     except SymlinkedFileError as exc:
         return None, str(exc)
     except OSError as exc:
