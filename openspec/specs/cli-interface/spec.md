@@ -351,7 +351,7 @@ The baseline command SHALL produce valid TOML in `.zeppelin-allow`. Each written
 
 #### Rule: a symlinked allow file is not written
 
-When the root `.zeppelin-allow` is a symbolic link the command SHALL exit 255 before scanning, with one line on stderr and nothing written (`file-writing` in `pipeline-allow-list`). 255, not 0, because no entry was added, and not 1 or 2, which read as a TLP level.
+A root `.zeppelin-allow` that is a symbolic link, whatever it points to, is not an allow file: the command SHALL refuse before scanning as it does for any file that is not one, with the same line and exit code and nothing written (`file-writing` in `pipeline-allow-list`).
 
 #### Scenario: reason is required
 

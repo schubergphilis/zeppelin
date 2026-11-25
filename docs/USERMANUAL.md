@@ -197,7 +197,7 @@ Zeppelin does not read or write its own files in a repository through a link eit
   Warning: /repo/sub/.zeppelin-allow is not a Zeppelin allow file, so its entries are not used: it is a symbolic link, which is not followed; replace the link with a regular file
   ```
 
-- **Writing**: `zeppelin baseline` exits **255** before it scans when the root `.zeppelin-allow` is a link, and adds no entry. Adding an entry in the TUI and saving the settings screen show an error instead of writing. Nothing is written to, or created at, the link's target.
+- **Writing**: `zeppelin baseline` stops before it scans when the root `.zeppelin-allow` is a link, as for any file that is [not an allow file](#mechanism-2-zeppelin-allow-files) (exit 1, no entry added). Adding an entry in the TUI and saving the settings screen show an error instead of writing. Nothing is written to, or created at, the link's target.
 
 To fix it, replace the link with a regular file, for example a copy of the file it points to. To share one configuration or allow list between repositories, keep it in a directory of its own and pass that with `--org-config` (see [§12.2](#122-organization-wide)): that directory is yours, not the scanned repository's, so its two files may be links.
 
@@ -1210,7 +1210,7 @@ Place `.zeppelin-allow` files close to the code they apply to. A root-level `.ze
 Warning: sub/.zeppelin-allow is not a Zeppelin allow file, so its entries are not used: 1 top-level key other than 'allow' (titl*); an allow file holds only [[allow]] entries
 ```
 
-The reason never repeats the file's text: other keys are counted and shown masked, and invalid TOML is reported by line and column. The warning does not change the exit code. An entry that `zeppelin baseline` or the TUI adds to such a file is written but not used either, so fix the file first. A real allow file is trusted, reviewed content: its `match` values, reasons and comments are not scanned. One invalid entry (see below) does not change that; it is reported on its own and the rest of the file applies.
+The reason never repeats the file's text: other keys are counted and shown masked, and invalid TOML is reported by line and column. The warning does not change the exit code. `zeppelin baseline` and the TUI refuse to add an entry to such a file, since it would not be used: fix or remove the file first. A real allow file is trusted, reviewed content: its `match` values, reasons and comments are not scanned. One invalid entry (see below) does not change that; it is reported on its own and the rest of the file applies.
 
 **Rule fields:**
 
@@ -1350,6 +1350,14 @@ zeppelin baseline . --reason "Initial baseline — reviewed 2026-03-13 by team"
 5. Reports how many entries were added and how many were already covered.
 
 The command is idempotent: running it a second time does not create duplicate entries.
+
+If `<root>/.zeppelin-allow` exists and is [not an allow file](#mechanism-2-zeppelin-allow-files), the command stops before it scans, writes nothing and exits 1, also with `--dry-run`:
+
+```
+Error: .zeppelin-allow is not a Zeppelin allow file, so no entry can be added to it: 1 top-level key other than 'allow' (titl*); an allow file holds only [[allow]] entries. Fix or remove the file, then run baseline again.
+```
+
+Entries added to such a file would not be used, and since the file is scanned they would themselves be reported.
 
 ### Example output
 
@@ -1874,7 +1882,7 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), `baseline` would have to write a `.zeppelin-allow` that is a symbolic link, the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
 
@@ -2493,7 +2501,15 @@ A file with one of these names that is anything else is scanned as ordinary cont
 
 The rule applies wherever a directory is walked and to `--changed-since`. A file you name on the command line is always scanned, `--no-default-excludes` scans real allow files and caches as well, and an `exclude_paths` pattern that names such a file still excludes it. A symlink with one of these names is never scanned, like any symlink, and a `.zeppelin-allow` that is a symlink is never used as an allow file (see [Symbolic links](#zeppelintoml-and-zeppelin-allow-as-links)).
 
-**When `.zeppelin-cache.json` shows up in your findings**, the file is not a valid cache for this version of Zeppelin, and the raw matches it holds are being reported:
+**When `.zeppelin-cache.json` shows up in your findings**, the file is not a valid cache for this version of Zeppelin, and the raw matches it holds are being reported. The scan says so once, with the reason and what happens next:
+
+```
+Warning: .zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: older cache format; this scan rewrites it, and the findings in it are gone on the next scan
+Warning: .zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: older cache format; delete it
+Warning: sub/.zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: not a Zeppelin cache; delete it if it is a leftover of an earlier scan
+```
+
+The first line is what you see once after upgrading Zeppelin to a version with a new cache format; the second when nothing rewrites the cache (`--no-cache`, `--cache-readonly`); the third for a file in another directory. The cases:
 
 - a cache written in an older format. The cache at the scan root is rewritten by the next scan that writes the cache, so it is reported once; with `--no-cache` or `--cache-readonly` nothing rewrites it, so delete it;
 - a leftover from an earlier `zeppelin scan sub/`, which wrote `sub/.zeppelin-cache.json`. Scans of the repository root never rewrite it: delete it;

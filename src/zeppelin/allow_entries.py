@@ -26,6 +26,7 @@ rather than what it intended.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import tomllib
 from collections.abc import Iterable, Iterator, Sequence
@@ -344,6 +345,26 @@ def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
     return newline.join(lines) + newline
 
 
+class NotAnAllowFileError(ValueError):
+    """Raised instead of appending to an existing file that is not an allow file."""
+
+
+def append_refusal(allow_file: Path) -> str | None:
+    """Why no entry may be appended to *allow_file*, or ``None`` when one may.
+
+    An existing file that is not an allow file takes no entry: none of its
+    entries is used, and the file is scanned, so an appended entry would
+    suppress nothing and its ``match`` would be reported as a new finding.
+
+    Existing is judged without following a link, so a symlink is refused
+    whatever it points to, a dangling one included: appending through it
+    would put match values in a file of the link's choosing.
+    """
+    if not os.path.lexists(allow_file):
+        return None
+    return read_allow_file(allow_file)[1]
+
+
 def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> None:
     """Append ``[[allow]]`` entries to *allow_file*, creating it if absent.
 
@@ -358,13 +379,15 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     replaced atomically (see ``fileutil.write_regular``), so a value that
     cannot be encoded or a failed write leaves no partial entry behind.
 
-    Raises ``fileutil.SymlinkedFileError`` with nothing written when
-    *allow_file* is a symlink: appending through one would put match values
-    in a file of the link's choosing.
+    Raises :class:`NotAnAllowFileError`, writing nothing, when *allow_file*
+    exists and is not an allow file (see :func:`append_refusal`).
     """
     entries = list(entries)
     if not entries:
         return
+    problem = append_refusal(allow_file)
+    if problem is not None:
+        raise NotAnAllowFileError(f"{allow_file} is not a Zeppelin allow file: {problem}")
 
     try:
         existing = read_regular(allow_file)

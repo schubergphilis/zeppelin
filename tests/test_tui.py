@@ -2178,6 +2178,42 @@ class TestFindingInspectorAllowListRefresh:
 
         _run(_test())
 
+    @pytest.mark.parametrize("from_inspector", [True, False], ids=["inspector", "results"])
+    def test_allow_write_to_a_file_that_is_not_an_allow_file_is_refused(
+        self, tmp_path, from_inspector
+    ):
+        """SPEC allow-file-recognition: the TUI adds no entry to a file that is not one."""
+
+        async def _test():
+            from zeppelin.tui.dialogs import AllowListDialog
+
+            (tmp_path / "config.py").write_text("# inspector source context placeholder\n")
+            allow_file = tmp_path / ".zeppelin-allow"
+            allow_file.write_text('title = "accepted"\n')
+            f = _finding(file_path="config.py", line_number=1, match="f4k3_s3cr3t_v4lu3")
+            app = self._make_app(tmp_path, [f])
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                if from_inspector:
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    app.screen.action_allow_list()
+                else:
+                    await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("test fixture", tmp_path, None))
+                await pilot.pause()
+
+                [notice] = app._notifications
+                assert notice.severity == "error"
+                assert "is not a Zeppelin allow file, so no entry can be added" in notice.message
+                assert "(titl*)" in notice.message
+                assert allow_file.read_text() == 'title = "accepted"\n'
+                assert f.allowed is False
+
+        _run(_test())
+
     def test_parent_results_screen_refreshes_after_inspector_allow_write(self, tmp_path):
         """After allow-listing from the inspector, the ResultsScreen behind it
         must also re-resolve so popping back shows the updated state — fixes

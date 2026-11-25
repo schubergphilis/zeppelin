@@ -398,8 +398,15 @@ A valid cache is not proof that the scanner wrote it (`untrusted-cache`). Its fi
 
 - GIVEN a root `.zeppelin-cache.json` with `"version": 1` holding a raw match a detector reports
 - WHEN a scan runs in `auto` mode, and then a second time
-- THEN the first scan reports the match in `.zeppelin-cache.json` and writes a cache in the current format
-- AND the second scan does not
+- THEN the first scan reports the match in `.zeppelin-cache.json`, warns that the file is in an older cache format and that this scan rewrites it, and writes a cache in the current format
+- AND the second scan reports nothing in that file and prints no warning
+
+#### Scenario: cache in an old format is reported until deleted when nothing rewrites it
+
+- GIVEN a root `.zeppelin-cache.json` that is a cache of the previous format version
+- WHEN `zeppelin scan --no-cache` or `zeppelin scan --cache-readonly` runs twice
+- THEN both runs report its stored matches and print one warning that says to delete it
+- AND a run after the file is deleted reports nothing for it and prints no warning
 
 #### Scenario: extra content next to a valid cache makes it not a cache
 

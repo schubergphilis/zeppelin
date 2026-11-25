@@ -23,6 +23,7 @@ from zeppelin import fileutil
 from zeppelin.allow_entries import (
     ApplyOutcome,
     NewAllowEntry,
+    NotAnAllowFileError,
     append_allow_entries,
     apply_removals,
     edit_entry_reason,
@@ -58,6 +59,7 @@ _EXCLUDE_REAL = 'exclude_paths = ["real/**"]\n' + _ONE_PLUGIN
 _EXCLUDE_SHARED = 'exclude_paths = ["shared/**"]\n' + _ONE_PLUGIN
 
 _REFUSED = "it is a symbolic link, which is not followed; replace the link with a regular file"
+_NO_ENTRY = "is not a Zeppelin allow file, so no entry can be added to it"
 
 LINK_KINDS = ["outside", "inside", "dangling", "directory", "chain"]
 any_link = pytest.mark.parametrize("kind", LINK_KINDS)
@@ -752,10 +754,9 @@ class TestAllowFileIsNotWrittenThroughALink:
         outside_before = _names(tmp_path / "outside")
         repo_before = _names(repo)
 
-        with pytest.raises(OSError, match="symbolic link") as exc_info:
+        with pytest.raises(NotAnAllowFileError, match="it is a symbolic link"):
             append_allow_entries(repo / ALLOW, [NewAllowEntry(_RULE, _KEY, "Test fixture")])
 
-        assert isinstance(exc_info.value, fileutil.SymlinkedFileError)
         assert (repo / ALLOW).is_symlink()
         if target is not None:
             assert target.read_text() == "# notes\n"
@@ -889,9 +890,10 @@ class TestBaselineCommand:
 
         result = _cli("baseline", str(repo), "--reason", "Test fixture", *dry_run)
 
-        assert result.exit_code == 255
+        assert result.exit_code == 1
         assert result.stderr == (
-            f"Error: not writing {repo / ALLOW}: {_REFUSED}. No entry was added.\n"
+            f"Error: {repo / ALLOW} {_NO_ENTRY}: {_REFUSED}. "
+            "Fix or remove the file, then run baseline again.\n"
         )
         assert result.stdout == ""
         assert _KEY not in result.output
@@ -900,7 +902,7 @@ class TestBaselineCommand:
         assert _names(tmp_path / "outside") == outside_before
         assert _names(repo) == repo_before
 
-    def test_link_that_appears_during_the_scan_is_refused_at_the_write(self, tmp_path, repo):
+    def test_link_that_appears_during_the_scan_is_not_written_through(self, tmp_path, repo):
         outside = tmp_path / "outside.txt"
         outside.write_text("# notes\n")
         real_scan = Scanner.scan
@@ -913,9 +915,24 @@ class TestBaselineCommand:
         with patch.object(Scanner, "scan", _scan_then_link):
             result = _cli("baseline", str(repo), "--reason", "Test fixture")
 
-        assert result.exit_code == 255
-        assert "No entry was added." in result.stderr
+        assert result.exit_code != 0
+        assert isinstance(result.exception, NotAnAllowFileError)
+        assert "Added" not in result.output
         assert outside.read_text() == "# notes\n"
+
+    @any_special
+    def test_fifo_socket_or_directory_is_refused_at_once(self, repo, no_hang, kind):
+        _special(kind, repo / ALLOW)
+        before = (repo / ALLOW).lstat().st_mode
+
+        result = _cli("baseline", str(repo), "--reason", "Test fixture")
+
+        assert result.exit_code == 1
+        assert result.stderr == (
+            f"Error: {repo / ALLOW} {_NO_ENTRY}: cannot be read: {_NOT_A_FILE[kind]}. "
+            "Fix or remove the file, then run baseline again.\n"
+        )
+        assert (repo / ALLOW).lstat().st_mode == before
 
     def test_regular_file_is_appended_to_as_before(self, repo):
         (repo / ALLOW).write_text(_STALE)
@@ -1013,7 +1030,9 @@ class TestTuiAllowListWrite:
 
         notes = self._allow_from_results(repo, finding, bulk=bulk)
 
-        assert notes == [("error", f"Not allow-listed: {repo / ALLOW}: {_REFUSED}")]
+        assert notes == [
+            ("error", f"{repo / ALLOW} {_NO_ENTRY}: {_REFUSED}. Fix or remove the file first.")
+        ]
         assert finding.allowed is False
         assert target is None or target.read_text() == "# notes\n"
         assert _names(tmp_path / "outside") == outside_before
@@ -1051,7 +1070,9 @@ class TestTuiAllowListWrite:
 
         asyncio.run(_test())
 
-        assert notes == [("error", f"Not allow-listed: {repo / ALLOW}: {_REFUSED}")]
+        assert notes == [
+            ("error", f"{repo / ALLOW} {_NO_ENTRY}: {_REFUSED}. Fix or remove the file first.")
+        ]
         assert finding.allowed is False
         assert target.read_text() == "# notes\n"
 
