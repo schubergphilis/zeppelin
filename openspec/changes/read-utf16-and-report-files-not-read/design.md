@@ -33,15 +33,15 @@ See `proposal.md` for the problem. What shapes the approach:
 
 Implemented as one function in `fileutil` that takes the head of the file and returns the codec name, or `None` for binary. The rules, in order:
 
-1. Starts with a UTF-32 or UTF-16 byte order mark → `utf-32` / `utf-16` (Python's codecs read the mark and take the byte order from it). UTF-32 is tested first because the UTF-32 LE mark `FF FE 00 00` starts with the UTF-16 LE mark; `json.detect_encoding` in the standard library uses the same order.
+1. Starts with a byte order mark → `utf-32`, `utf-16` or `utf-8-sig` (Python's codecs read the mark, take the byte order from it and leave it out of the text). UTF-32 is tested before UTF-16 because the UTF-32 LE mark `FF FE 00 00` starts with the UTF-16 LE mark; `json.detect_encoding` in the standard library uses the same order.
 2. No NUL among the first 512 bytes → UTF-8.
 3. The first 8192 bytes have the UTF-16 shape → `utf-16-le` / `utf-16-be`.
 4. At most 8 NUL bytes in the first 8192 bytes → UTF-8.
 5. Binary.
 
-A UTF-8 byte order mark selects `utf-8-sig` instead of `utf-8` in rules 2 and 4, which leaves the mark out of the text; it does not make a file text on its own, because the mark says nothing about NUL bytes in a byte-oriented encoding. Today the mark stays in the text as U+FEFF, in front of the first key of a `.env` file or the first CSV header.
+A UTF-8 byte order mark makes a file text on its own, as the issue decided for all three marks. Today the mark stays in the text as U+FEFF, in front of the first key of a `.env` file or the first CSV header.
 
-After decoding (always with `errors="replace"`), U+0000 is removed from the text.
+After decoding (always with `errors="replace"`), every U+0000 in the text becomes a space. The issue says the NUL bytes are dropped; deleting them without a replacement joins the words on either side, and a NUL is most often a separator or a terminator. Measured on the unmodified code: 600 bytes of text followed by `id<NUL>AKIA…<NUL>name<NUL>123456782<NUL>` gives two findings today (the file has no NUL in its first 512 bytes, the NUL characters stay in the text, and `\b` matches next to them). With the NULs deleted both are gone (`idAKIA…name123456782`); with a space both are kept. A space rather than leaving the NUL in the text, so that no NUL character reaches a match, a JSON or CSV parser, or an output. This applies to every file that is read, so a file read before this change differs in exactly two ways: NUL characters are spaces, and a UTF-8 mark is gone.
 
 **Why rule 2 stays (512 bytes).** It is today's rule, kept as the first gate so that the set of files that are read can only grow. The alternative, one window of 8192 bytes for everything, would turn files that are text today into binary: most PDF files have no NUL in their first 512 bytes and several within 8 KB, and today their uncompressed parts (metadata with names and e-mail addresses) are scanned. Whether a PDF should be read as text belongs to the binary-content issue; this change must not drop findings.
 
@@ -49,18 +49,19 @@ After decoding (always with `errors="replace"`), U+0000 is removed from the text
 
 **Why 8 for "a few".** One NUL per KB of the window. With 32 expected NULs in a compressed stream, the chance of 8 or fewer is below one in a million. Measured on about 8,350 files of this machine that are binary today (`/usr`, `/opt`, `/etc`, the Python environment, the private corpus): 77 become text under rule 4, all smaller than 1.7 KB (tiny gzip files, loose git objects, two 258-byte `.npy` files), together 43 KB. Reading those costs nothing and they hold no text to match; a lower limit (1 or 2) only moves that number to 26 or 43 while refusing text with a handful of NUL-terminated strings. A ratio instead of a count was considered and dropped: the issue's own example is a 143-byte file with one NUL (0.7%), more NUL-dense than a compressed stream (0.4%).
 
-**The UTF-16 shape.** "A NUL in every second byte" holds exactly only for ASCII text. The rule tolerates other scripts by asking for evidence instead of purity. Let `high` be the number of 16-bit units with a NUL high byte in the byte order where that number is larger, `low` the number with a NUL low byte, `units` the number of units in the window:
+**The UTF-16 shape.** "A NUL in every second byte" holds exactly only for ASCII text. The rule tolerates other scripts by asking for evidence instead of purity. The byte order tried is the one in which more 16-bit units have a NUL high byte; `high` is that number. Three tests, cheapest first:
 
-- `high > 8`: otherwise the NULs are "a few" and rule 4 decides. For a short Latin text both rules give the same text, since dropping the NULs of ASCII UTF-16 leaves the ASCII.
-- `high * 10 >= units`: at least one character in ten is below U+0100. Measured on sample prose: Russian 24%, Greek 23%, Arabic 26%, Hindi 25%, Korean 36%, Thai 12%; Chinese and Japanese 4%. Structured files (CSV, SQL, `.reg`, JSON) are far above the threshold in any script, because their delimiters, digits and keywords are ASCII.
-- `low * 3 <= high`: NULs sit on one side. Text has a few characters with a NUL low byte (U+2500 in directory listings, U+3000, U+4E00); NUL-separated ASCII strings have as many on either side and fail here.
-- The window decodes strictly as UTF-16 in that byte order (incremental decoder, so a surrogate pair cut by the window end is not an error), and the decoded text has no control character other than tab, LF, FF, CR. This is what rejects 16-bit binary data: compiled terminfo files (arrays of 16-bit numbers) passed a NUL-count-only rule in the measurement (206 files) and none pass with this check.
+- The window decodes strictly as UTF-16 in that byte order (incremental decoder, so a surrogate pair cut by the window end is not an error).
+- The decoded text has no control character other than tab, LF, FF, CR. This is what rejects 16-bit binary data: compiled terminfo files (arrays of 16-bit numbers) passed a NUL-count-only rule in the measurement (206 files) and none pass with this check. It also rejects everything with a run of NULs, which is most binary formats.
+- `high` is larger than the number of units made of two printable ASCII bytes. 8-bit text read two bytes at a time consists almost entirely of such units, so text with a stray NUL (`abc<NUL>defgh…`: one unit with a NUL high byte, the rest ASCII pairs) and NUL-separated strings are not UTF-16, wherever their NULs happen to sit. In real UTF-16 text such units are rare outside Chinese and Japanese: Cyrillic, Greek, Arabic, Hebrew, Devanagari, Thai and Hangul have a high byte outside 0x20–0x7E.
 
-Chinese or Japanese prose without a byte order mark fails the one-in-ten test and becomes binary. That is deliberate: in such text the NUL low bytes of U+3000 and U+4E00 outnumber the NUL high bytes of the line ends, so a count cannot even tell the byte order (measured: the rule without the threshold picked the wrong order and decoded noise). Binary is the honest outcome, because the file is then listed as not read. With a byte order mark the same text is read.
+Measured on sample prose saved as UTF-16 without a mark, both byte orders: English, Dutch, Russian, Greek, Arabic, Hindi, Thai, Korean, text with emoji, a directory listing with U+2500 box characters, and CSV rows of Chinese and of Japanese names and addresses with ASCII delimiters are recognised. A count-only rule accepted NUL-separated `KEY=value` strings whose NULs all fell on odd positions and decoded them to noise; this rule calls them binary.
+
+Chinese or Japanese prose without a byte order mark is not recognised and becomes binary. That is deliberate: about a fifth of its characters look like two ASCII bytes, and the NUL low bytes of U+3000 and U+4E00 outnumber the NUL high bytes of its line ends, so a count cannot even tell the byte order (measured: a rule without the third test picked the wrong order and decoded noise). Binary is the honest outcome, because the file is then listed as not read. With a byte order mark the same text is read.
 
 **UTF-32 without a byte order mark** is not recognised and is binary (three NULs in four bytes). No common tool writes it; it is listed as not read.
 
-**A byte order mark in front of binary data** is decoded as text. Nothing was found that starts with `FF FE` or `FE FF` and is not UTF-16; the cost would be one file of decoded noise.
+**A byte order mark in front of binary data** is decoded as text. Among the 46,000 files of the measurement none starts with a UTF-16 or UTF-32 mark, and the 560 that start with a UTF-8 mark are text; the cost would be one file of decoded noise.
 
 Alternatives not chosen: libmagic (ruled out in the issue); a share of non-text bytes instead of NULs (the issue chose the NUL test); charset-normalizer or chardet (a dependency for a guess that the mark and the shape answer exactly).
 
@@ -68,7 +69,7 @@ Alternatives not chosen: libmagic (ruled out in the issue); a share of non-text 
 
 Plugins compute line numbers and matches on the returned `str`, so they already refer to the decoded text: a line is a text line and `len(match)` counts characters. Nothing changes in the plugins. A UTF-16 file with CR LF line ends gives the line numbers an editor shows.
 
-To keep later re-reads on the same line, `fileutil` gets `decode(data: bytes) -> str`, which applies the same rule to the whole content and falls back to UTF-8 where the rule says binary (a gitleaks finding can sit in a binary file). The inline-allow check and the TUI source view call it instead of decoding as UTF-8 themselves. CSV column assignment and context adjustment already go through `read_text`.
+To keep later re-reads on the same line, `fileutil` gets `decode(data: bytes) -> str`, which applies the same rule to the whole content and falls back to UTF-8 where the rule says binary (a gitleaks finding can sit in a binary file). A space for a NUL does not move a line. The inline-allow check and the TUI source view call it instead of decoding as UTF-8 themselves. CSV column assignment and context adjustment already go through `read_text`.
 
 gitleaks counts lines in raw bytes. For UTF-16 it reports nothing, so no line number of its own can disagree.
 
@@ -106,7 +107,7 @@ class FileNotRead:
     plugins: tuple[str, ...]  # plugins that did not read it, in execution order
 ```
 
-`ScanResult.files_not_read: list[FileNotRead]`, default empty, ordered by path. The reason codes are constants in `fileutil`; `models` holds the labels and `format_files_not_read()`, next to `format_skipped_plugins()`, so the CLI and the TUI print the same sentence.
+`ScanResult.files_not_read: list[FileNotRead]`, default empty, ordered by path. The requirement lives in `shared-data-models`, next to the other diagnostic fields of the result, because that is where a consumer reads what tells it whether the findings are complete. The reason codes are constants in `fileutil`; `models` holds the labels and `format_files_not_read()`, next to `format_skipped_plugins()`, so the CLI and the TUI print the same sentence.
 
 ### 5. Output
 
@@ -155,7 +156,8 @@ Patch bumps for the six plugins that read through `read_text`: `secrets_regex` 0
 - [Every cache is rebuilt once] → One slower scan per repository; `auto` mode writes the new file.
 - [A UTF-16 file without a mark in Chinese or Japanese prose is binary] → Listed as not read. A threshold low enough to accept it cannot tell its byte order.
 - [NUL-separated text (`/proc/*/environ` dumps, `find -print0` output) with more than 8 NULs is binary] → Listed as not read; reading it belongs to the binary-content issue.
-- [Fixed-length even-sized records ending in NUL can pass the UTF-16 shape and decode to noise] → Not seen in the measurement; cost is one file scanned without result.
+- [A NUL inside a value (`AKIA<NUL>…`) splits it, where deleting the NUL would join it] → A NUL between values is the common case and the one that works today; see decision 1.
+- [16-bit data whose values are all printable characters passes the UTF-16 shape] → It then is UTF-16 text, whatever its file name says.
 - [The line appears in almost every scan, because almost every repository has an image] → Decided in the issue: one informational line.
 - [Tools that parse the terminal output] → The TLP line is unchanged and stays last; one line is added above it.
 - [A plugin that does not read through `read_text`] → Its skips are not recorded. All six built-in content plugins do; the architecture document tells plugin authors to.

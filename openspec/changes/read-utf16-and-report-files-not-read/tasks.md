@@ -7,7 +7,7 @@
 
 ## 2. Reader (`shared-fileutil`, `performance`)
 
-- [ ] 2.1 (engine) In `fileutil`: the function that maps a file head to a codec or binary (design decision 1), `decode(data)`, and `read_text` using them with an 8192-byte sniff window, `errors="replace"`, and U+0000 removed. Verify: new tests in `tests/test_fileutil.py` cover every scenario of `utf8-text-reading` and `binary-detection` (real encodings, real binary formats built in the test, the 8/9-NUL and 511/512 boundaries, each script, 16-bit data, NUL-separated strings) and fail on the unmodified code.
+- [ ] 2.1 (engine) In `fileutil`: the function that maps a file head to a codec or binary (design decision 1), `decode(data)`, and `read_text` using them with an 8192-byte sniff window, `errors="replace"`, and a space in place of U+0000. Verify: new tests in `tests/test_fileutil.py` cover every scenario of `utf8-text-reading` and `binary-detection` (real encodings, real binary formats built in the test, the 8/9-NUL and 511/512 boundaries, each script, 16-bit data, NUL-separated strings) and fail on the unmodified code.
 - [ ] 2.2 (engine) Keep the read bound: a binary file is read for at most the sniff window. Verify: a test reads a 16 MB binary through a counting file object and asserts at most 8192 bytes were read; the existing bounded-read tests are adapted to the new window.
 - [ ] 2.3 (engine) Use `fileutil.decode` in the inline-allow comment check and the TUI source view. Verify: tests for an inline `zeppelin:allow` comment in a UTF-16 file and for the source view of a UTF-16 file.
 - [ ] 2.4 (pii-expert) Review the rule against false "text" and false "binary": run the measurement script over the binary files of this machine and the sample prose per script with the final function. Verify: the numbers in `design.md` decision 1 are the measured ones; correct them if they differ.
@@ -17,12 +17,12 @@
 - [ ] 3.1 (plugins) Bump the version of `secrets_regex`, `regex_pii`, `infrastructure`, `structured_pii`, `presidio_pii` and `credential_files` (design decision 6); remove the dead NUL check in `structured_pii._scan_csv`. Verify: `tests/test_plugins.py` and the version assertions pass.
 - [ ] 3.2 (quality) Per plugin: replace the three-byte "binary" test content with a real binary, and add tests that the three-byte case and a UTF-16 file (CSV for `structured_pii`, a `.netrc`-style file for `credential_files`) give the findings of the plain text, with the same line numbers and match lengths. Verify: the tests fail on the unmodified code and pass now.
 
-## 4. Record of files not read (`pipeline-scanning`, `pipeline-cache`)
+## 4. Record of files not read (`shared-data-models`, `pipeline-cache`)
 
 - [ ] 4.1 (engine) `fileutil.record_unread()` and the reason constants; `read_text` notes the reason while a record is active. Verify: unit tests for the three reasons, for no record outside the context manager, and for nesting/reset.
-- [ ] 4.2 (engine) `FileNotRead`, `ScanResult.files_not_read` and `format_files_not_read()` in `models`. Verify: `tests/test_models.py` covers defaults, ordering, singular/plural and the omitted zero reasons.
-- [ ] 4.3 (engine) `Scanner._run_plugins` records per plugin, merges per file with the reason precedence, drops the notes of a plugin that raised, and fills the result in every scan mode. Verify: `tests/test_scanner.py` covers every scenario of `files-not-read`.
-- [ ] 4.4 (engine) Cache: `CacheEntry.not_read`, stored and replayed, validated on load, not stored for `unreadable`; file format version 3. Verify: `tests/test_cache.py`, `tests/test_cache_hardening.py` and `tests/test_scanner_cache.py` cover every scenario of `not-read-reason-cached` and the changed `json-persistence` scenario, including a version 2 cache written by hand.
+- [ ] 4.2 (engine) `FileNotRead`, `ScanResult.files_not_read` and `format_files_not_read()` in `models`. Verify: `tests/test_models.py` covers the default, immutability, singular/plural and the omitted zero reasons.
+- [ ] 4.3 (engine) `Scanner._run_plugins` records per plugin, merges per file with the reason precedence, drops the notes of a plugin that raised, and fills the result in every scan mode. Verify: `tests/test_scanner.py` covers the scan scenarios of `scan-result-files-not-read`.
+- [ ] 4.4 (engine) Cache: `CacheEntry.not_read`, stored and replayed, validated on load, not stored for `unreadable`; file format version 3. Verify: `tests/test_cache.py`, `tests/test_cache_hardening.py` and `tests/test_scanner_cache.py` cover the added and changed scenarios of `json-persistence`, including a version 2 cache written by hand.
 
 ## 5. Outputs (`cli-interface`, `tui`)
 

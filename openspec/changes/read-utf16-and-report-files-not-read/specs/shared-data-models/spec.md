@@ -1,8 +1,12 @@
 ## ADDED Requirements
 
-### Requirement: files-not-read
+### Requirement: scan-result-files-not-read
 
-The scan result SHALL list every scanned file whose content at least one plugin that ran asked the shared reader for and did not get, with one reason per file (`binary`, `too_large` or `unreadable`) and the names of those plugins, ordered by path. The list is diagnostic only: it SHALL NOT affect the TLP level, the findings, the counts or the exit code.
+`ScanResult` SHALL carry `files_not_read`, a list of `FileNotRead` that defaults to empty and is ordered by path: every scanned file whose content at least one plugin that ran asked the shared reader for and did not get. It is diagnostic only: it MUST NOT affect the TLP level, the findings, `counts` or the exit code. A consumer that needs to know whether a scan's findings are complete SHALL consult it next to `plugins_skipped` and `plugin_errors`.
+
+#### Rule: FileNotRead
+
+`FileNotRead` is a frozen dataclass with `path` (relative path, in the operating-system spelling of `Finding.file_path`), `reason` (one of the codes below) and `plugins` (the names of the plugins that did not read the file, in execution order).
 
 #### Rule: reasons
 
@@ -22,11 +26,23 @@ The list covers the files of the scan at hand: a full scan, a `changed_files` sc
 
 #### Rule: same list from the cache
 
-A scan served from the cache SHALL give the same list as a scan without the cache (see `not-read-reason-cached` in `pipeline-cache`).
+A scan served from the cache SHALL give the same list as a scan without the cache (see `json-persistence` in `pipeline-cache`).
 
 #### Rule: a plugin that raised
 
 A plugin that raised a non-fatal exception contributes nothing to the list, as it contributes no findings; `plugin_errors` reports it.
+
+#### Scenario: default is empty
+
+- GIVEN a `ScanResult` constructed with only `tlp_level`
+- WHEN `files_not_read` is inspected
+- THEN it is an empty list
+
+#### Scenario: FileNotRead is immutable
+
+- GIVEN a `FileNotRead` instance
+- WHEN an attempt is made to modify a field
+- THEN the modification is rejected (frozen dataclass)
 
 #### Scenario: binary file is listed
 
@@ -77,6 +93,12 @@ A plugin that raised a non-fatal exception contributes nothing to the list, as i
 - GIVEN a repository with two binary files, of which one is in the changed-file set
 - WHEN a `changed_files` scan runs
 - THEN the list holds that one file
+
+#### Scenario: a plugin that raised adds nothing
+
+- GIVEN a plugin that asks for a binary file and then raises a non-fatal exception, and no other plugin that asks for the file
+- WHEN the scan completes
+- THEN the list is empty and `plugin_errors` names the plugin
 
 #### Scenario: the list does not change the classification
 

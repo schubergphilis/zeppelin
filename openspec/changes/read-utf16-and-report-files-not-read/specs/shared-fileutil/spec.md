@@ -6,7 +6,7 @@ The system SHALL read a file and return its contents as text, decoded with the e
 
 The system SHALL replace any bytes that are not valid in that encoding with the Unicode replacement character (U+FFFD) rather than raising an error.
 
-The system SHALL leave a byte order mark and every NUL character (U+0000) out of the returned text.
+The system SHALL leave a byte order mark out of the returned text, and SHALL return a space in place of every NUL character (U+0000): the NUL is dropped, and the words on either side of it stay apart.
 
 #### Rule: positions refer to the decoded text
 
@@ -58,17 +58,23 @@ Every component that turns a finding's line number back into a line of the file 
 - WHEN the file is read
 - THEN the returned text starts with `key`
 
-#### Scenario: stray NUL bytes are dropped
+#### Scenario: a stray NUL byte becomes a space
 
 - GIVEN a UTF-8 file `ab<NUL>cd`
 - WHEN the file is read
-- THEN the returned text is `abcd`
+- THEN the returned text is `ab cd`
 
-#### Scenario: NUL bytes beyond the sniffed bytes are dropped
+#### Scenario: values separated by NUL bytes stay apart
+
+- GIVEN a file of 600 bytes of text followed by `id<NUL>AKIAQ4XZ7MHTE2RWLPNS<NUL>name`
+- WHEN the file is read and scanned with the default plugins
+- THEN the access key is reported, as it is when the two NUL bytes are spaces
+
+#### Scenario: NUL bytes beyond the sniffed bytes become spaces
 
 - GIVEN a UTF-8 text file whose only NUL byte is at byte position 20000
 - WHEN the file is read
-- THEN the text is returned without that NUL character
+- THEN the returned text has a space at that position and no NUL character
 
 #### Scenario: characters outside the basic plane count once
 
@@ -92,13 +98,11 @@ Every component that turns a finding's line number back into a line of the file 
 
 The system SHALL decide from the first bytes of a file whether it is text, and in which encoding, by the first of these rules that applies:
 
-1. It starts with a UTF-32 or UTF-16 byte order mark (UTF-32 is tested first): text in that encoding.
+1. It starts with a byte order mark for UTF-32, UTF-16 or UTF-8 (UTF-32 is tested before UTF-16): text in that encoding.
 2. None of its first 512 bytes is NUL: text, UTF-8.
 3. Its first 8192 bytes have the UTF-16 shape (see the rule below): text, UTF-16 in that byte order.
 4. Its first 8192 bytes hold at most 8 NUL bytes: text, UTF-8.
 5. Otherwise: binary.
-
-A UTF-8 byte order mark names UTF-8 and has no part in these rules.
 
 The system SHALL return None for any file identified as binary.
 
@@ -106,12 +110,11 @@ The system SHALL return None for any file identified as binary.
 
 The first 8192 bytes, cut to an even length, have the UTF-16 shape when, read as 16-bit units in the byte order in which more units have a NUL high byte, all of this holds:
 
-- more than 8 units, and at least one unit in ten, have a NUL high byte (a character below U+0100: in text these are the spaces, digits, punctuation, line ends and Latin letters);
-- at most a third as many units have a NUL low byte (characters such as U+2500 or U+3000);
 - the bytes are well-formed UTF-16 (a surrogate pair cut in two by the end of the window does not count against it);
-- the decoded text holds no control character (U+0000 to U+001F, U+007F to U+009F) other than tab, line feed, form feed and carriage return.
+- the decoded text holds no control character (U+0000 to U+001F, U+007F to U+009F) other than tab, line feed, form feed and carriage return;
+- the units with a NUL high byte (a character below U+0100: in text these are the spaces, digits, punctuation, line ends and Latin letters) outnumber the units made of two printable ASCII bytes (0x20 to 0x7E), which is what 8-bit text looks like when it is read two bytes at a time.
 
-Text without a byte order mark in which fewer than one character in ten is below U+0100 (Chinese or Japanese prose, for example) is not recognised and falls to rules 4 and 5.
+Text without a byte order mark that fails the last test (Chinese or Japanese prose, in which few characters are below U+0100 and many look like two ASCII bytes) is not recognised and falls to rules 4 and 5.
 
 #### Rule: a file that was read before is still read
 
@@ -125,7 +128,7 @@ UTF-32 text without a byte order mark is not recognised: three of every four byt
 
 - GIVEN a UTF-8 text file with the bytes 0x00 0x01 0x02 in front
 - WHEN the file is read
-- THEN the text is returned, without the NUL character
+- THEN the text is returned, with a space in place of the NUL character
 
 #### Scenario: null byte at position 511
 
@@ -183,6 +186,24 @@ UTF-32 text without a byte order mark is not recognised: three of every four byt
 - THEN None is returned
 - AND with a byte order mark the original text is returned
 
+#### Scenario: Chinese text with ASCII structure is recognised
+
+- GIVEN CSV rows of Chinese names and addresses with ASCII commas, digits and e-mail addresses, saved as UTF-16 without a byte order mark in both byte orders
+- WHEN each file is read
+- THEN the original text is returned
+
+#### Scenario: UTF-8 byte order mark makes a file text
+
+- GIVEN a file that starts with a UTF-8 byte order mark and holds text with 20 NUL bytes in its first 512 bytes
+- WHEN the file is read
+- THEN the text is returned, with spaces in place of the NUL characters
+
+#### Scenario: text with a stray NUL at an odd position is not UTF-16
+
+- GIVEN the 15 bytes `abc<NUL>defghijklmn`
+- WHEN the file is read
+- THEN `abc defghijklmn` is returned
+
 #### Scenario: 16-bit binary data is not UTF-16
 
 - GIVEN a file of 16-bit little-endian numbers below 256 that include values below 32
@@ -191,7 +212,7 @@ UTF-32 text without a byte order mark is not recognised: three of every four byt
 
 #### Scenario: NUL-separated strings are not UTF-16
 
-- GIVEN 40 strings of the form `KEY=value` separated by NUL bytes
+- GIVEN 40 strings of the form `KEY=value` separated by NUL bytes, with every NUL byte at an odd position
 - WHEN the file is read
 - THEN None is returned
 
