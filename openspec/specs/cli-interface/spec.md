@@ -349,6 +349,10 @@ The baseline command SHALL skip findings already covered by existing entries in 
 
 The baseline command SHALL produce valid TOML in `.zeppelin-allow`. Each written entry SHALL round-trip: `rule_id`, `match` and `reason` read back exactly as written for any value, including multi-line matches and values containing control characters (see `pipeline-allow-list` file-writing). Entries written by baseline carry no `path`, so they apply repository-wide.
 
+#### Rule: a symlinked allow file is not written
+
+When the root `.zeppelin-allow` is a symbolic link the command SHALL exit 255 before scanning, with one line on stderr and nothing written (`file-writing` in `pipeline-allow-list`). 255, not 0, because no entry was added, and not 1 or 2, which read as a TLP level.
+
 #### Scenario: reason is required
 
 - GIVEN the user runs `zeppelin baseline` without `--reason`

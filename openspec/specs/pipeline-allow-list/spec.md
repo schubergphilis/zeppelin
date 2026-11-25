@@ -514,6 +514,12 @@ A parser does not see comments, so that comparison cannot tell whether part of a
 
 Appending SHALL NOT modify existing content: new entries are added after a blank line, using CRLF line endings if the file already contains CRLF and LF otherwise.
 
+Every write of a `.zeppelin-allow` file (appending, editing a reason, removing entries) SHALL go through the writer of `own-file-no-follow` in `shared-fileutil`, and every read that precedes one through its reader. A `.zeppelin-allow` that is a symbolic link SHALL NOT be written, whatever it points to: nothing is appended to, rewritten at, created at or deleted at the link's target, and the link is kept. Appending through a link would put unmasked `match` values in a file of the link's choosing. Any other file SHALL be replaced atomically with its mode kept, so a failed write leaves it as it was; the checks that precede a rewrite are unchanged. The commands report a refused link as follows:
+
+- `zeppelin baseline` SHALL check the root `.zeppelin-allow` before it scans, also with `--dry-run`, and SHALL exit 255 with one line on stderr, `Error: not writing <path>: it is a symbolic link, which is not followed; replace the link with a regular file. No entry was added.`, and nothing on standard output. It SHALL exit the same way when the link appears during the scan.
+- The TUI SHALL show an error notification `Not allow-listed: <path>: it is a symbolic link, which is not followed; replace the link with a regular file` and SHALL leave the findings not allow-listed.
+- Editing or removing an entry of a file that became a link after it was loaded SHALL be refused as for any file that can no longer be read, with the file named and the reason given.
+
 The system SHALL write `.zeppelin-allow` files with explicit UTF-8 encoding.
 
 When appending entries the system SHALL inspect the existing `.zeppelin-allow` content without decoding it, so that a file with encoding errors does not prevent adding new entries.
@@ -525,6 +531,33 @@ All predefined allow-list reason suggestions SHALL contain only ASCII characters
 The allow-list dialog and edit-reason dialog SHALL validate that custom reason input contains only ASCII characters. Non-ASCII input SHALL be rejected with a visible error message.
 
 The system SHALL raise an error if `append_allow_entry` is called with a non-ASCII reason string (defense in depth).
+
+#### Scenario: baseline does not append through a symbolic link
+
+- **GIVEN** a repository with a finding whose root `.zeppelin-allow` is a symlink to a file outside the repository
+- **WHEN** the user runs `zeppelin baseline --reason "Initial baseline"`, with or without `--dry-run`
+- **THEN** the command exits 255 with the one-line error on stderr and prints no entry
+- **AND** the outside file is byte-for-byte unchanged and the link is kept
+
+#### Scenario: baseline does not create the target of a dangling link
+
+- **GIVEN** a repository with a finding whose root `.zeppelin-allow` is a symlink to a path that does not exist
+- **WHEN** the user runs `zeppelin baseline --reason "Initial baseline"`
+- **THEN** the command exits 255 and no file exists at that path
+
+#### Scenario: the TUI does not append through a symbolic link
+
+- **GIVEN** a results screen for a repository whose root `.zeppelin-allow` is a symlink
+- **WHEN** the user allow-lists a finding, or a selection of findings, into that file
+- **THEN** an error notification names the file and says it is a symbolic link
+- **AND** the link's target is unchanged and the findings stay not allow-listed
+
+#### Scenario: an append replaces the file atomically
+
+- **GIVEN** a `.zeppelin-allow` with CRLF line endings and mode 0640
+- **WHEN** an entry is appended
+- **THEN** the file starts with its previous bytes, holds the new entry, has mode 0640, and no temporary file is left
+- **AND** when the write fails, the file holds its previous bytes and no temporary file is left
 
 #### Scenario: written values round-trip
 
@@ -784,6 +817,16 @@ Org-level allow entries with `path` scoping SHALL resolve paths relative to the 
 
 When `--org-config` is not provided, org-level allow-list loading is skipped.
 
+#### Rule: the org allow file may be a symbolic link
+
+The org config directory is the operator's own path, outside the scanned repository. Its `.zeppelin-allow` MAY be a symlink and is followed; the rule against links (`allow-file-recognition`) is for allow files in the scanned repository.
+
+#### Scenario: symlinked org allow file is used
+
+- GIVEN an org config directory whose `.zeppelin-allow` is a symlink to an allow file with an entry that covers a finding
+- WHEN a repository is scanned with that org config
+- THEN the finding is marked as allowed and no error is reported for the org file
+
 #### Scenario: org allow entry suppresses repo finding
 
 - GIVEN an org `.zeppelin-allow` with an entry for rule "aws-account-id" and match "123456789012"
@@ -839,6 +882,7 @@ The system SHALL define an **allow file** as UTF-8 TOML whose top level has no k
 - An empty file, a file holding only comments or whitespace, `allow = []`, and an `allow` written as an inline array are allow files.
 - Entries are not judged here. An allow file with invalid entries, including an array member that is not a table, stays an allow file; each invalid entry is reported by `entry-validity` and by nothing else.
 - Not an allow file: invalid TOML, including content the parser cannot finish (nesting too deep to parse); bytes that are not UTF-8; any top-level key other than `allow`, compared exactly (`Allow`, `title = "..."`, a `[settings]` table); an `allow` that is a table or a scalar; a path that cannot be read as a file.
+- Not an allow file either: a `.zeppelin-allow` in the scanned repository, at the root or nested, that is a symbolic link, whatever it points to (a file outside or inside the repository, a missing target, a directory, another link). It is not opened (`own-file-no-follow` in `shared-fileutil`); its reason is `it is a symbolic link, which is not followed; replace the link with a regular file`. The link is repository content and its target is not: entries read through it were reviewed by nobody who reviewed the repository. The link is not scanned as content either (`symlinks-not-followed` in `pipeline-scanning`); a target inside the repository is scanned under its own path like any file.
 - There is no size limit, as for the loaders before this requirement.
 - No content SHALL make the decision raise: whatever the parser cannot handle is "not an allow file", with a reason.
 
@@ -857,6 +901,19 @@ Wherever a requirement says that a `.zeppelin-allow` file "cannot be parsed", "f
 #### Rule: an allow file is trusted content
 
 An allow file is committed and reviewed. Its content, including `match` values, `reason` texts and comments, SHALL NOT be scanned and SHALL NOT produce a warning by itself.
+
+#### Scenario: a symlinked allow file is not used
+
+- GIVEN a repository with a finding, whose root `.zeppelin-allow` or nested `sub/.zeppelin-allow` is a symlink to a file outside the repository holding an entry that covers the finding
+- WHEN the user runs `zeppelin scan --non-interactive`
+- THEN the finding is active and the exit code is that of the findings
+- AND stderr holds one line `Warning: <path> is not a Zeppelin allow file, so its entries are not used: it is a symbolic link, which is not followed; replace the link with a regular file`
+
+#### Scenario: any kind of link is not an allow file
+
+- GIVEN a `.zeppelin-allow` that is a symlink to an allow file inside the repository, a dangling symlink, a symlink to a directory, or a symlink to another symlink
+- WHEN allow-list resolution, `baseline`, `clean` or the TUI allow-list screen loads allow files
+- THEN no entry is loaded from it and it is reported with the symbolic-link reason
 
 #### Scenario: a file with no entries is an allow file
 

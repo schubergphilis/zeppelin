@@ -151,3 +151,73 @@ Every component that re-reads a scanned file by its path after discovery (plugin
 - GIVEN a FIFO
 - WHEN it is read
 - THEN None is returned at once
+
+### Requirement: own-file-no-follow
+
+The system SHALL NOT read or write `.zeppelin.toml` or `.zeppelin-allow` of a scanned repository, at its root or nested, through a symbolic link, whatever the link points to: a file outside or inside the repository, a missing target, a directory or another link. One reader and one writer SHALL serve every command that reads or writes these two files.
+
+#### Rule: reading
+
+The reader SHALL raise an error that identifies a symlink as such, so that each caller says why the file was not used (`toml-parsing` in `shared-config`, `allow-file-recognition` in `pipeline-allow-list`). It SHALL make the checks of `no-follow-reading`: the type without following links, the open refusing a link, and the type again on the opened descriptor, so a path replaced by a link after the first check is not read either. Every message about a refused link SHALL tell the user to replace the link with a regular file.
+
+#### Rule: writing
+
+The writer SHALL refuse a path that is a symlink and write nothing; no file is created where a dangling link points. Otherwise it SHALL write the complete content to a new file in the same directory, flush it to disk, give it the mode of the file it replaces and rename it over the path. A rename replaces the directory entry itself, so a link put at the path after the check is replaced, not written through. A write that fails SHALL leave the existing file unchanged and no temporary file behind. An existing file that is not writable SHALL be refused.
+
+#### Rule: the temporary file
+
+The temporary file is named `<file name>.<random>.tmp`. Only a process killed between creating and renaming it leaves one behind. Such a file is then scanned like any other, as a leftover of a cache write is (`cache-file-safety` in `pipeline-cache`): a name alone hides nothing from a scan. `.zeppelin.toml.*.tmp` and `.zeppelin-allow.*.tmp` belong in `.gitignore`.
+
+#### Rule: hard links
+
+A hard link cannot be told from the file it names and is read like any regular file. A file with more than one hard link SHALL be written in place, so every name sees the new content, and the old bytes SHALL be written back (best effort) if that write fails part-way. Git does not record hard links, so a checkout never holds one to a file outside the repository: a hard link there was made by the operator of the machine.
+
+#### Rule: what is the operator's own
+
+The directory given with `--org-config` is named by the operator and lies outside the scanned repository: its `.zeppelin.toml` and `.zeppelin-allow` MAY be symlinks (a mounted or shared configuration) and are followed. So is a symlink in a directory above the scan root (`symlink-path-arguments` in `cli-interface`).
+
+#### Rule: known limits
+
+The checks cover the last path component only. A directory inside the repository that is replaced by a symlink while a command runs is not detected, as for scanned files (`no-follow-reading`): closing that needs a descriptor-relative open per directory level, and it takes write access to the working tree during the run. On a platform without `O_NOFOLLOW` the first type check still applies, with the window between check and open that implies.
+
+#### Scenario: symlink is not read
+
+- GIVEN a path that is a symlink to a regular file, a dangling symlink, a symlink to a directory, or a symlink to another symlink
+- WHEN the reader is called
+- THEN it raises the symlink error and reads nothing
+
+#### Scenario: path replaced by a symlink after the type check is not read
+
+- GIVEN a regular file that is replaced by a symlink after the first type check and before it is opened
+- WHEN the reader is called on a platform with `O_NOFOLLOW`
+- THEN it raises the symlink error
+
+#### Scenario: symlink is not written through
+
+- GIVEN a path that is a symlink to a file outside the repository, or a dangling symlink
+- WHEN the writer is called
+- THEN it raises the symlink error, the target is unchanged or still missing, the link is kept and no temporary file is left
+
+#### Scenario: regular file is replaced atomically
+
+- GIVEN an existing regular file with mode 0600
+- WHEN the writer is called
+- THEN the path holds the new content in a new file with mode 0600 and the directory holds no other new file
+
+#### Scenario: symlink put at the path during the write
+
+- GIVEN a regular file that is replaced by a symlink to a file outside the repository after the writer checked it
+- WHEN the write completes
+- THEN the path is a regular file with the new content and the outside file is unchanged
+
+#### Scenario: failed write
+
+- GIVEN an existing regular file
+- WHEN the write fails at flushing to disk, at setting the mode or at the rename
+- THEN the error is raised, the file holds its old bytes and no temporary file is left
+
+#### Scenario: hard-linked file
+
+- GIVEN a file with a second hard link
+- WHEN the writer is called
+- THEN both names hold the new content

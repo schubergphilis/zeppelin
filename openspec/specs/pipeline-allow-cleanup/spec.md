@@ -573,6 +573,8 @@ Duplicates share coverage exactly, so an entry can only be a stale duplicate whe
 
 The system SHALL skip any `.zeppelin-allow` file it cannot parse, SHALL NOT rewrite or delete such a file, and SHALL report the file path and the parse error. Rewriting a file whose contents could not be read risks destroying entries the system never saw.
 
+A `.zeppelin-allow` that is a symbolic link is such a file (`allow-file-recognition` in `pipeline-allow-list`), whether it points inside the root or outside it: the system SHALL NOT read, rewrite or delete the link or its target, and SHALL report the link's path with the reason. A file that becomes a link between the scan and the rewrite SHALL be reported as failed and left alone; a rewrite never goes through a link (`own-file-no-follow` in `shared-fileutil`).
+
 The system SHALL remove entries the allow-list engine rejects as structurally invalid (see the `entry-validity` requirement of the allow-list capability) — those with a key that is not part of the entry format, a `rule_id`, `match`, `path` or `reason` that is not a string, no `rule_id` or `reason` or a blank one, or neither `match` nor `path` — and report each with the reason it is invalid. Such entries suppress nothing, so removing them cannot re-expose a finding. The report SHALL redact a non-string `match` like a string one, and an invalid entry SHALL NOT make cleanup raise.
 
 Entry validity SHALL be decided by the same predicate the allow-list engine applies when loading entries, not by a second copy of the rule. If the two ever diverge, an entry the engine rejects but cleanup considers valid is instead judged as covering nothing and reported as stale — which means it survives every run where stale removal is refused, and is reported under the wrong reason when it does not.
@@ -583,6 +585,13 @@ Entry validity SHALL be decided by the same predicate the allow-list engine appl
 - WHEN cleanup runs
 - THEN the file is byte-for-byte unchanged
 - AND the report names the file and the parse error
+
+#### Scenario: symlinked allow file is left untouched
+
+- GIVEN `sub/.zeppelin-allow`, a symlink to a file inside or outside the root that holds a stale entry
+- WHEN cleanup runs, with or without `--dry-run`
+- THEN the link is kept and its target is byte-for-byte unchanged
+- AND the report names `sub/.zeppelin-allow` under the files that are not Zeppelin allow files, with the reason that it is a symbolic link
 
 #### Scenario: entry without a reason is removed as invalid
 
