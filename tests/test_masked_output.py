@@ -886,6 +886,83 @@ class TestCredentialedUrlInEveryFormat:
 
 
 # ---------------------------------------------------------------------------
+# .netrc and .authinfo: password, account and host
+# ---------------------------------------------------------------------------
+
+NETRC_NEEDLES = ["Xk9", "Hj4", "Wm3", "Kx7", "Rb4", "Yt6", "midsynth", "vaul", "db-0", "mq-0"]
+NETRC_NEEDLES += ["smtp"]
+
+
+@pytest.fixture
+def netrc_repo(tmp_path) -> Path:
+    root = tmp_path / "repo"
+    (root / "multi").mkdir(parents=True)
+    (root / ".zeppelin.toml").write_text(
+        "[plugins]\n"
+        'enabled = ["secrets_regex", "regex_pii", "infrastructure", "credential_files"]\n'
+    )
+    (root / ".netrc").write_text(
+        "machine db-01.corp.exampleco.internal login svc password Xk9q7 account Hj4wTacct9\n"
+        "machine mq-01.corp.exampleco.internal login svc"
+        " password Wm3rT@corp.midsynth.internal\n"
+    )
+    (root / ".authinfo").write_text(
+        "machine smtp.corp.exampleco.internal login jan port 587 password Kx7Lm2pw\n"
+    )
+    (root / "multi" / ".netrc").write_text(
+        "machine files.corp.exampleco.internal\n"
+        "  login deploy\n"
+        "  password Rb4sGpLw@vault.corp.exampleco.internal\n"
+        "  account Yt6mNcHdacct\n"
+    )
+    return root
+
+
+class TestNetrcInEveryFormat:
+    """SPEC shared-data-models/redacted-match-display — credential files."""
+
+    @pytest.mark.parametrize("fmt", sorted(FORMAT_ARGS))
+    def test_no_character_of_a_password_an_account_or_their_line(self, netrc_repo, tmp_path, fmt):
+        result, everything = _scan(netrc_repo, tmp_path, *FORMAT_ARGS[fmt])
+        assert result.exit_code == EXIT_CODES[TLPLevel.RED], result.output
+        found = [needle for needle in NETRC_NEEDLES if needle.lower() in everything.lower()]
+        assert not found, f"{fmt} shows part of a credential or of its line: {found}"
+
+    def test_the_fixture_is_detected_as_intended(self, netrc_repo, tmp_path):
+        result, _ = _scan(netrc_repo, tmp_path, *FORMAT_ARGS["json"])
+        got = {
+            (f["file_path"], f["line_number"], f["rule_id"], f["match_length"]): (
+                f["category"],
+                f["match_redacted"],
+            )
+            for f in _flat_findings(result.stdout)
+        }
+        all_stars = {
+            # A five-character password, and the account next to it.
+            (".netrc", 1, "netrc-password", 5): "secret",
+            (".netrc", 1, "netrc-account", 10): "secret",
+            # The host is on the line of its password.
+            (".netrc", 1, "netrc-host", 29): "infrastructure",
+            (".netrc", 2, "netrc-password", 28): "secret",
+            (".netrc", 2, "netrc-host", 29): "infrastructure",
+            # The host-shaped piece of the password, reported by another plugin.
+            (".netrc", 2, "internal-hostname", 22): "infrastructure",
+            (".authinfo", 1, "netrc-password", 8): "secret",
+            (".authinfo", 1, "netrc-host", 28): "infrastructure",
+            ("multi/.netrc", 3, "netrc-password", 38): "secret",
+            ("multi/.netrc", 3, "internal-hostname", 29): "infrastructure",
+            ("multi/.netrc", 4, "netrc-account", 12): "secret",
+        }
+        for key, category in all_stars.items():
+            assert got[key] == (category, "*" * key[3]), key
+        # Two lines above its password and no piece of it: the host keeps its prefix.
+        assert got["multi/.netrc", 1, "netrc-host", 29] == (
+            "infrastructure",
+            "file" + "*" * 25,
+        )
+
+
+# ---------------------------------------------------------------------------
 # A piece of a secret that another plugin reports under another line number
 # ---------------------------------------------------------------------------
 
