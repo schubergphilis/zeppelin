@@ -48,6 +48,8 @@ CHINESE_PROSE = (
 JAPANESE_PROSE = (
     "お客様各位　パスワードは３月１２日に変更されました。ご不明な点はサポートまで。\r\n"
 )
+# No character of it has a NUL byte in UTF-16, and it has no line end.
+NO_NUL_PROSE = "尊敬的用户您的密码已于三月十二日更改如有疑问请联系客服中心" * 12
 CHINESE_CSV = "张伟,北京市朝阳区建国路88号,13800138000,zhang.wei@example.com\r\n"
 JAPANESE_CSV = "山田太郎,東京都千代田区丸の内1-1,090-1234-5678,yamada@example.com\r\n"
 BYTE_ORDERS = ("utf-16-le", "utf-16-be")
@@ -239,6 +241,33 @@ class TestBinaryDetection:
         """Scenario: Chinese text with ASCII structure is recognised"""
         text = row * 50
         assert _read(tmp_path, text.encode(byte_order)) == text
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_utf16_whose_first_512_bytes_hold_no_nul(self, tmp_path, byte_order):
+        """Scenario: UTF-16 text whose first 512 bytes hold no NUL byte"""
+        text = NO_NUL_PROSE[:340] + "\r\ncontact=jan@devries.nl\r\nbsn=123456782\r\n" * 4
+        data = text.encode(byte_order)
+        assert 0 not in data[:512]
+        assert _read(tmp_path, data) == text
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_prose_whose_first_512_bytes_hold_no_nul_is_read_as_utf8(self, tmp_path, byte_order):
+        """Scenario: Chinese prose with no NUL byte among its first 512 bytes"""
+        text = NO_NUL_PROSE + "\n" + NO_NUL_PROSE
+        data = text.encode(byte_order)
+        assert 0 not in data[:512] and data.count(0) > 0
+        misread = _read(tmp_path, data)
+        assert misread is not None
+        assert misread != text
+
+    def test_utf8_text_before_16_bit_data_stays_utf8(self, tmp_path):
+        """Text read as UTF-8 before is not taken for UTF-16 because of what follows it."""
+        header = b"# format: counters\n" * 40
+        assert len(header) > 512
+        counters = struct.pack("<400H", *range(400))
+        text = _read(tmp_path, header + counters)
+        assert text is not None
+        assert text.startswith(header.decode())
 
     def test_utf8_byte_order_mark_makes_a_file_text(self, tmp_path):
         """Scenario: UTF-8 byte order mark makes a file text"""

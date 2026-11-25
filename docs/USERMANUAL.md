@@ -361,8 +361,8 @@ This is separate from the skipped-plugins warning: a plugin here was invoked and
 The built-in plugins read text. A file is text when one of these holds, tried in this order:
 
 1. It starts with a byte order mark for UTF-8, UTF-16 or UTF-32. It is decoded with that encoding.
-2. None of its first 512 bytes is a NUL byte. It is read as UTF-8.
-3. Its first 8 KB look like UTF-16 without a byte order mark: read two bytes at a time, in either byte order, they are valid UTF-16 without control characters, and more of the characters are spaces, digits, punctuation, line ends or Latin letters than pairs of ASCII bytes. It is decoded as UTF-16 in that byte order.
+2. Its first 8 KB look like UTF-16 without a byte order mark: read two bytes at a time, in either byte order, they are valid UTF-16 without control characters, and more of the characters are spaces, digits, punctuation, line ends or Latin letters than pairs of ASCII bytes. It is decoded as UTF-16 in that byte order.
+3. None of its first 512 bytes is a NUL byte. It is read as UTF-8.
 4. Its first 8 KB hold at most 8 NUL bytes. It is read as UTF-8.
 
 Anything else is binary and is not read. So the UTF-16 files that Windows PowerShell `>`, `reg export` and SQL Server write are scanned like any other text, and one stray NUL byte does not hide a file. Bytes that are not valid in the encoding become `�`, and a NUL character in text becomes a space, so the values on either side of it stay apart. Line numbers and match lengths count lines and characters of the decoded text, whatever the encoding.
@@ -371,9 +371,11 @@ Three kinds of file are not read, each by the plugin that asked for it:
 
 | Reason | In the output | What it means |
 |---|---|---|
-| `binary` | binary | The content is binary by the rules above: images, archives, executables, databases. Also UTF-32 without a byte order mark, UTF-16 without one in Chinese or Japanese prose (too few characters that look like text to tell the byte order), and NUL-separated data with more than 8 NUL bytes |
+| `binary` | binary | The content is binary by the rules above: images, archives, executables, databases. Also UTF-32 without a byte order mark, UTF-16 without one in Chinese or Japanese prose (too few characters that look like text to tell the byte order; see the note below the table), and NUL-separated data with more than 8 NUL bytes |
 | `too_large` | over the size limit | The file is larger than the plugin's `max_file_size` (see [Configuring a specific plugin](#configuring-a-specific-plugin)) |
 | `unreadable` | unreadable | The file could not be opened or read, for example because the scanning user has no permission |
+
+One case is neither read nor counted: Chinese or Japanese prose saved as UTF-16 without a byte order mark, with few ASCII characters in its first 8 KB, whose first 256 characters hold no line end, space, digit or other ASCII character. Such a file has no NUL among its first 512 bytes, so rule 3 reads it as UTF-8, which gives no usable text. Save such files with a byte order mark, or as UTF-8.
 
 When that happened to at least one file, the report says so on one line above the TLP line:
 

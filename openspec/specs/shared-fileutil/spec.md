@@ -111,8 +111,8 @@ The system SHALL return None for any file identified as binary.
 #### Rule: order
 
 1. It starts with a byte order mark for UTF-32, UTF-16 or UTF-8 (UTF-32 is tested before UTF-16): text in that encoding.
-2. None of its first 512 bytes is NUL: text, UTF-8.
-3. Its first 8192 bytes have the UTF-16 shape (see the rule below): text, UTF-16 in that byte order.
+2. Its first 8192 bytes have the UTF-16 shape (see the rule below): text, UTF-16 in that byte order.
+3. None of its first 512 bytes is NUL: text, UTF-8.
 4. Its first 8192 bytes hold at most 8 NUL bytes: text, UTF-8.
 5. Otherwise: binary.
 
@@ -126,11 +126,11 @@ The first 8192 bytes, cut to an even length, have the UTF-16 shape in a byte ord
 
 Both byte orders are tried. When both have the shape, the order with more spaces, tabs and line ends (U+0020, U+0009, U+000A, U+000D and no other character) is taken, then the order with more units with a NUL high byte; when they are still equal, the bytes do not have the UTF-16 shape.
 
-Text without a byte order mark that fails the last test in both orders (Chinese or Japanese prose, in which few characters are below U+0100 and many look like two ASCII bytes) is not recognised and falls to rules 4 and 5.
+Text without a byte order mark that fails the last test in both orders (Chinese or Japanese prose, in which few characters are below U+0100 and many look like two ASCII bytes) is not recognised and falls to rules 3 to 5. It is binary when a NUL byte is among its first 512 bytes, which a line end, a space, a digit or a character such as U+3000 among the first 256 characters gives. Without one, rule 3 reads it as UTF-8: the returned text is not the text of the file, and the file is not reported as binary.
 
 #### Rule: a file that was read before is still read
 
-Rule 2 keeps every file with no NUL among its first 512 bytes text, whatever follows: NUL bytes beyond the first 512 bytes are not evidence of a binary file.
+Rules 2 and 3 keep every file with no NUL among its first 512 bytes text, whatever follows: NUL bytes beyond the first 512 bytes are not evidence of a binary file. They can be evidence of UTF-16.
 
 #### Rule: UTF-32 without a byte order mark
 
@@ -197,9 +197,21 @@ UTF-32 text without a byte order mark is not recognised: three of every four byt
 - WHEN each file is read
 - THEN the original text is returned
 
+#### Scenario: UTF-16 text whose first 512 bytes hold no NUL byte
+
+- GIVEN 340 Chinese characters without a line end, none of which has a NUL byte, followed by lines of ASCII settings, saved as UTF-16 without a byte order mark in both byte orders
+- WHEN each file is read
+- THEN the original text is returned
+
+#### Scenario: Chinese prose with no NUL byte among its first 512 bytes
+
+- GIVEN Chinese prose whose first 256 characters hold no line end and no character with a NUL byte, and whose only characters below U+0100 are later line ends, saved as UTF-16 without a byte order mark
+- WHEN the file is read
+- THEN a text is returned that is not the text of the file (the file is read as UTF-8, not reported as binary)
+
 #### Scenario: Chinese prose without a byte order mark is binary
 
-- GIVEN Chinese prose whose only characters below U+0100 are its line ends, saved as UTF-16 without a byte order mark
+- GIVEN Chinese prose whose only characters below U+0100 are its line ends, with a line end among its first 256 characters, saved as UTF-16 without a byte order mark
 - WHEN the file is read
 - THEN None is returned
 - AND with a byte order mark the original text is returned

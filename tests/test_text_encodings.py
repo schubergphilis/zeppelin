@@ -117,6 +117,22 @@ class TestLeadingNulBytes:
         assert summary(hidden) == summary(plain)
         assert hidden.files_not_read == []
 
+    def test_utf16_that_starts_with_text_without_nul_bytes(self, tmp_path):
+        """UTF-16 without a mark whose first 512 bytes hold no NUL byte is still decoded."""
+        prose = "尊敬的用户您的密码已于三月十二日更改如有疑问请联系客服中心" * 12
+        text = prose[:340] + "\r\n" + self.TEXT.replace("\n", "\r\n")
+        data = text.encode("utf-16-le")
+        assert 0 not in data[:512]
+        plain = self._result(tmp_path / "plain", text.encode())
+        wide = self._result(tmp_path / "wide", data)
+
+        def summary(result):
+            return sorted((f.rule_id, f.line_number, f.plugin) for f in result.findings)
+
+        assert wide.tlp_level == TLPLevel.RED
+        assert summary(wide) == summary(plain)
+        assert wide.files_not_read == []
+
     def test_values_separated_by_nul_bytes_stay_apart(self, tmp_path):
         """A file read before: no NUL in its first 512 bytes, NUL-separated values after."""
         values = b"id\x00" + TOKEN.encode() + b"\x00name\x00123456782\x00"
