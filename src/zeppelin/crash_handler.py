@@ -10,6 +10,8 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
+from zeppelin.pathutil import terminal_safe
+
 
 def _crash_dir() -> Path:
     """Return the crash file directory.
@@ -33,6 +35,30 @@ def _get_version() -> str:
     return zeppelin.__version__
 
 
+def format_traceback(exc: BaseException, *, python_escapes: bool = False) -> str:
+    """The traceback of *exc*, with everything it quotes made terminal-safe.
+
+    An exception message quotes file names and scanned text. Every message and
+    every line of a stack frame stays on a line of its own, so a line break in
+    a message cannot start a line that reads as part of the report.
+    ``python_escapes`` keeps Python's ``\\udcNN`` for a name that is not valid
+    UTF-8 instead of the printable spelling.
+    """
+    chunks = traceback.format_exception(type(exc), exc, exc.__traceback__)
+    if python_escapes:
+        chunks = [c.encode("utf-8", "backslashreplace").decode("utf-8") for c in chunks]
+    return "".join(_safe_chunk(chunk) for chunk in chunks)
+
+
+def _safe_chunk(chunk: str) -> str:
+    # format_exception returns one string per header, stack frame and message.
+    if chunk.lstrip(" |").startswith('File "'):
+        return "\n".join(terminal_safe(line) for line in chunk.split("\n"))
+    body = chunk.strip("\n")
+    start = chunk.find(body)
+    return chunk[:start] + terminal_safe(body) + chunk[start + len(body) :]
+
+
 def write_crash_file(exc: BaseException, context: str) -> Path:
     """Serialize traceback + metadata to a timestamped crash file, return its path."""
     timestamp = datetime.now().isoformat(timespec="seconds")
@@ -42,7 +68,7 @@ def write_crash_file(exc: BaseException, context: str) -> Path:
     platform_info = (
         f"{platform.system()} {platform.release()} / Python {platform.python_version()}"
     )
-    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    tb = format_traceback(exc, python_escapes=True)
 
     content = (
         "Zeppelin Crash Report\n"
@@ -84,5 +110,5 @@ def handle_crash(exc: BaseException, context: str) -> None:
             file=sys.stderr,
         )
     except BaseException:
-        traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+        print(format_traceback(exc), end="", file=sys.stderr)
     raise SystemExit(1)

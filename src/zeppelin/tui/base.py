@@ -1,9 +1,23 @@
-"""Shared base class for non-modal Zeppelin TUI screens."""
+"""Shared base class for non-modal Zeppelin TUI screens, and how repository text is shown."""
 
 from typing import ClassVar
 
+from rich.text import Text
 from textual.binding import Binding, BindingType
 from textual.screen import Screen
+
+from zeppelin.pathutil import terminal_safe
+
+
+def literal(*lines: object, style: str = "") -> Text:
+    """Text from the scanned repository, for a widget, a table cell or a dialog.
+
+    Each line is made terminal-safe, and the result is a ``Text``, which is
+    shown as written. A ``str`` is read as markup instead, so a file name or a
+    matched value could restyle the view, add a link that runs an action, or
+    stop the screen from rendering.
+    """
+    return Text("\n".join(terminal_safe(str(line)) for line in lines), style=style)
 
 
 class ZeppelinScreen(Screen):

@@ -11,6 +11,7 @@ import copy
 from pathlib import Path
 from typing import Any, ClassVar
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalScroll
@@ -38,8 +39,9 @@ from zeppelin.config import (
     load_inherited_config,
     save_repo_config,
 )
+from zeppelin.pathutil import terminal_safe
 from zeppelin.plugins.base import ConfigOption, discover_plugins, registry
-from zeppelin.tui.base import ZeppelinScreen
+from zeppelin.tui.base import ZeppelinScreen, literal
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -154,7 +156,7 @@ class ListEditorModal(ModalScreen[list[str] | None]):
             yield Label(self._title, id="list-editor-title")
             list_items = []
             for item in self._items:
-                list_items.append(ListItem(Label(item)))
+                list_items.append(ListItem(Label(literal(item))))
             if not list_items:
                 list_items.append(ListItem(Label("[dim](empty)[/dim]")))
             yield ListView(*list_items, id="list-editor-items")
@@ -178,7 +180,7 @@ class ListEditorModal(ModalScreen[list[str] | None]):
             lv.append(ListItem(Label("[dim](empty)[/dim]")))
         else:
             for item in self._items:
-                lv.append(ListItem(Label(item)))
+                lv.append(ListItem(Label(literal(item))))
 
     def action_add_item(self) -> None:
         inp = self.query_one("#list-editor-input", Input)
@@ -200,7 +202,7 @@ class ListEditorModal(ModalScreen[list[str] | None]):
         idx = lv.index
         if idx is not None and 0 <= idx < len(self._items):
             inp = self.query_one("#list-editor-input", Input)
-            inp.value = self._items[idx]
+            inp.value = terminal_safe(self._items[idx])
             inp.display = True
             inp.placeholder = "Edit item (press Enter to confirm)"
             self._editing_index = idx
@@ -357,7 +359,7 @@ class ProvenanceListEditorModal(ListEditorModal):
             )
             repo_items: list[ListItem] = []
             for item in self._items:
-                repo_items.append(ListItem(Label(item)))
+                repo_items.append(ListItem(Label(literal(item))))
             if not repo_items:
                 repo_items.append(ListItem(Label("[dim](empty)[/dim]")))
             yield ListView(*repo_items, id="list-editor-items")
@@ -388,7 +390,7 @@ class ProvenanceListEditorModal(ListEditorModal):
         """Build read-only ListItems for a shipped/org section."""
         out: list[ListItem] = []
         for v in values:
-            out.append(ListItem(Label(v), disabled=True))
+            out.append(ListItem(Label(literal(v)), disabled=True))
         if not out:
             out.append(ListItem(Label("[dim](empty)[/dim]"), disabled=True))
         return out
@@ -870,7 +872,9 @@ class SettingsScreen(ZeppelinScreen):
                 label, value_display, item_id, is_default, desc = items[i]
                 suffix = " [dim](default)[/dim]" if is_default else ""
                 style = "dim" if is_default else "bold"
-                text = f"  {label}: [{style}]{value_display}[/{style}]{suffix}"
+                text = Text.assemble(
+                    f"  {label}: ", literal(value_display, style=style), Text.from_markup(suffix)
+                )
                 target.append(ListItem(Label(text), name=f"gs-{item_id}"))
                 target.append(ListItem(Label(f"[dim]    {desc}[/dim]"), disabled=True))
 
@@ -1151,7 +1155,13 @@ class SettingsScreen(ZeppelinScreen):
                         suffix += " [dim](org config or environment only)[/dim]"
                     list_items.append(
                         ListItem(
-                            Label(f"  {opt.key}: [{style}]{display_val}[/{style}]{suffix}"),
+                            Label(
+                                Text.assemble(
+                                    f"  {opt.key}: ",
+                                    literal(display_val, style=style),
+                                    Text.from_markup(suffix),
+                                )
+                            ),
                             name=f"pp::{plugin_name}::{opt.key}",
                             disabled=trusted_only,
                         )
@@ -1455,7 +1465,9 @@ class SettingsScreen(ZeppelinScreen):
         self._remove_inline_edit()
         panel = self.query_one("#settings-panel", VerticalScroll)
         inp = Input(
-            value=current, placeholder=_inline_placeholder(label, default), id="inline-edit-input"
+            value=terminal_safe(current),
+            placeholder=_inline_placeholder(label, default),
+            id="inline-edit-input",
         )
         panel.mount(inp)
         inp.focus()
@@ -1829,7 +1841,9 @@ class SettingsScreen(ZeppelinScreen):
         try:
             self.config.thresholds.validate()
         except Exception as exc:
-            self.notify(f"Invalid thresholds: {exc}", severity="error")
+            self.notify(
+                terminal_safe(f"Invalid thresholds: {exc}"), severity="error", markup=False
+            )
             return
 
         org_config_dir = getattr(self.app, "_org_config_dir", None)
@@ -1850,10 +1864,10 @@ class SettingsScreen(ZeppelinScreen):
             )
             return
         except ZeppelinConfigError as exc:
-            self.notify(f"Not saved: {exc}", severity="error")
+            self.notify(terminal_safe(f"Not saved: {exc}"), severity="error", markup=False)
             return
         except Exception as exc:
-            self.notify(f"Failed to save: {exc}", severity="error")
+            self.notify(terminal_safe(f"Failed to save: {exc}"), severity="error", markup=False)
             return
 
         # What a reload would record: an added entry an inherited layer already
@@ -1934,7 +1948,7 @@ class SettingsScreen(ZeppelinScreen):
             self.notify(lines[0])
             return
         self.notify(
-            "\n".join(lines),
+            "\n".join(terminal_safe(line) for line in lines),
             severity="warning" if warn else "information",
             timeout=_SAVE_DETAIL_TIMEOUT,
             markup=False,

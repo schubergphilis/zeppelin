@@ -1968,7 +1968,7 @@ The interactive finding inspector of the TUI SHALL use the same projection for t
 
 #### Boundary: out of scope
 
-Out of scope for this requirement, each with its own contract: the scan cache file, which stores raw matches so that they can be replayed (`pipeline-cache`); `.zeppelin-allow` entries, which identify a finding by its match (`pipeline-allow-list`); and the text of an exception raised by a plugin, which is free-form and reaches the log and the crash report as written (`crash-handler`).
+Out of scope for this requirement, each with its own contract: the scan cache file, which stores raw matches so that they can be replayed (`pipeline-cache`); `.zeppelin-allow` entries, which identify a finding by its match (`pipeline-allow-list`); and the text of an exception raised by a plugin, which is free-form and reaches the log and the crash report unredacted (`crash-handler`).
 
 #### Scenario: credentialed URL does not reach JSON output
 
@@ -2049,6 +2049,72 @@ Out of scope for this requirement, each with its own contract: the scan cache fi
 - GIVEN a `connection-string-host` finding replayed from a cache whose metadata still holds a `source_url` (the matched URL, or `scheme://host:port`)
 - WHEN the finding is rendered with `--format json`
 - THEN the entry is printed as "[redacted-key-1]": "[redacted]" and nothing of its value occurs in the output
+
+### Requirement: terminal-safe-output
+
+Text that comes from the scanned repository, its configuration, the command line or an external tool SHALL be written in the terminal-safe spelling (`shared-data-models` / `terminal-safe-spelling`) on every text surface a person reads: stdout and stderr of `scan` in the terminal format (rich and `--non-interactive`), of `baseline` and of `clean`, and every log record. A finding line, banner, warning, error and log record SHALL each occupy exactly one line, whatever the text they quote.
+
+#### Rule: what is covered
+
+File paths, rule ids, redacted matches, plugin names, the text of plugin and configuration errors, configuration values, allow entries (rule id, match, scope, source file), unparseable allow files, the `--changed-since` ref and git's answer to it, and the PATH arguments named in a warning or usage error.
+
+#### Rule: machine-readable formats keep the exact text
+
+`--format json`, `--format sarif`, `--format result-json` and `--summary-json-out` SHALL NOT use the terminal-safe spelling. Their encoder escapes every control and non-ASCII character, so the document holds no raw control character and a consumer reads back the exact file name and rule id.
+
+#### Rule: rich output is not markup
+
+In the rich terminal format a file path, rule id, redacted match or plugin name SHALL be shown as written and SHALL NOT be read as console markup: brackets in it neither style the report nor stop it.
+
+#### Rule: log records
+
+One formatter, installed by `scan`, `baseline` and `clean`, SHALL apply to the records of every logger, those of libraries included: the message is one line, and a traceback keeps one line per header, stack-frame line and exception message (`crash-handler`).
+
+#### Scenario: file name with an escape sequence and a newline
+
+- GIVEN a file named `conf`, ESC, `[2J`, newline, `TLP: GREEN (forged).env` that contains a detectable value
+- WHEN the user runs `zeppelin scan . --non-interactive`
+- THEN stdout contains no ESC byte
+- AND the finding is one line that names the file as `conf\x1b[2J\nTLP: GREEN (forged).env:1`
+- AND exactly one line of stdout starts with `TLP:`, the summary
+
+#### Scenario: one output line per finding over a hostile tree
+
+- GIVEN a repository with one detectable file per control, separator and bidirectional character a file name can hold
+- WHEN it is scanned in the terminal format, with and without `--non-interactive`, and with `--verbose`
+- THEN no line of stdout or stderr contains one of those characters
+- AND stdout has one line per finding and one summary line
+
+#### Scenario: rule id with control characters and markup
+
+- GIVEN a finding whose rule id is `rule`, ESC, `[2J`, newline, `[bold red]x[/]`
+- WHEN it is shown in the rich terminal format
+- THEN the Rule cell reads `rule\x1b[2J\n[bold red]x[/]` and no part of it is styled
+
+#### Scenario: path that reads as a closing markup tag
+
+- GIVEN a finding in the file `]tag.env` inside the directory `closing[`
+- WHEN the user runs `zeppelin scan` in the rich terminal format
+- THEN the finding is reported for `closing[/]tag.env` and the exit code is the one of its TLP level
+
+#### Scenario: verbose log record quoting a file name
+
+- GIVEN a symbolic link whose name contains ESC and a newline
+- WHEN the user runs `zeppelin scan --verbose`
+- THEN the `Skipping symbolic link` record is one line of stderr with both characters escaped
+
+#### Scenario: warning and error text
+
+- GIVEN an unparseable `.zeppelin-allow` in a directory whose name contains ESC and a newline, a configuration that enables a plugin name containing them, or a `--changed-since` ref containing them
+- WHEN the warning or error is printed
+- THEN it is one line of stderr with both characters escaped
+
+#### Scenario: JSON and SARIF keep the exact name
+
+- GIVEN a finding in a file whose name contains ESC, a newline and U+202E
+- WHEN the user runs `zeppelin scan --format json` or `--format sarif`
+- THEN the output contains none of those characters raw
+- AND `file_path` (JSON) and `artifactLocation.uri` (SARIF) decode to the exact file name
 
 ### Requirement: symlink-path-arguments
 

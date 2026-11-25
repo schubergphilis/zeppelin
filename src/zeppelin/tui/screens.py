@@ -25,11 +25,11 @@ from zeppelin.allow_entries import AllowEntry
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.config import ZeppelinConfig
 from zeppelin.models import Finding, ScanResult, TLPLevel, TrustLevel, format_skipped_plugins
-from zeppelin.pathutil import escape_undecodable, printable_path
+from zeppelin.pathutil import escape_undecodable, printable_path, terminal_safe
 from zeppelin.plugins.base import discover_plugins
 from zeppelin.scanner import FatalPluginError, Scanner, SymlinkRefusedError, is_red
 from zeppelin.tui.allowlist_ops import InlineAllowEntry, OrgAllowEntry
-from zeppelin.tui.base import ZeppelinScreen
+from zeppelin.tui.base import ZeppelinScreen, literal
 
 SortColumn = Literal["category", "rule", "file", "trust", "confidence", "match"]
 SortDirection = Literal["asc", "desc"]
@@ -202,7 +202,7 @@ class MainMenuScreen(ZeppelinScreen):
     def compose(self) -> ComposeResult:
         yield Container(
             Label("Zeppelin", id="menu-title"),
-            Label(f"Directory: {self.scan_path}", id="menu-directory"),
+            Label(literal(f"Directory: {self.scan_path}"), id="menu-directory"),
             ListView(
                 ListItem(Label("[b]1[/b]  Scan & Review"), id=self._MENU_SCAN),
                 ListItem(Label("[b]2[/b]  Manage Allow-list"), id=self._MENU_ALLOWLIST),
@@ -376,7 +376,7 @@ class ScanningScreen(ZeppelinScreen):
     def compose(self) -> ComposeResult:
         yield Container(
             Label("Scanning...", id="scanning-label"),
-            Label(str(self.scan_path), id="scanning-path"),
+            Label(literal(str(self.scan_path)), id="scanning-path"),
             Center(LoadingIndicator()),
             Label("Discovering files...", id="scanning-status"),
             id="scanning-box",
@@ -388,7 +388,7 @@ class ScanningScreen(ZeppelinScreen):
 
     def _update_status(self, message: str) -> None:
         """Update the progress status label (must be called from the main thread)."""
-        self.query_one("#scanning-status", Label).update(message)
+        self.query_one("#scanning-status", Label).update(literal(message))
 
     @work(thread=True)
     def _run_scan(self) -> None:
@@ -422,15 +422,22 @@ class ScanningScreen(ZeppelinScreen):
 
     def _on_fatal_plugin_error(self, exc: FatalPluginError) -> None:
         self.app.notify(
-            f"Plugin '{exc.plugin_name}' failed: {exc}",
+            terminal_safe(f"Plugin '{exc.plugin_name}' failed: {exc}"),
             title="Scan aborted",
             severity="error",
             timeout=10,
+            markup=False,
         )
         self.app.pop_screen()
 
     def _on_symlink_refused(self, exc: SymlinkRefusedError) -> None:
-        self.app.notify(str(exc), title="Scan aborted", severity="error", timeout=10)
+        self.app.notify(
+            terminal_safe(str(exc)),
+            title="Scan aborted",
+            severity="error",
+            timeout=10,
+            markup=False,
+        )
         self.app.pop_screen()
 
     def _on_scan_complete(self, result: ScanResult) -> None:
@@ -658,7 +665,7 @@ class ResultsScreen(ZeppelinScreen):
         # Status bar (2 lines: summary + selected file path)
         tlp_class = f"tlp-{self.result.tlp_level.value}"
         status_text = _summary_line(self.result) + "\n"
-        yield Static(status_text, id="status-bar", classes=tlp_class)
+        yield Static(literal(*status_text.split("\n")), id="status-bar", classes=tlp_class)
         yield Static("", id="allow-error-warning")
         yield Static("", id="skipped-plugins-warning")
 
@@ -680,7 +687,7 @@ class ResultsScreen(ZeppelinScreen):
 
         if self.result.plugins_skipped:
             banner = self.query_one("#skipped-plugins-warning", Static)
-            banner.update(f"⚠ {format_skipped_plugins(self.result.plugins_skipped)}")
+            banner.update(literal(f"⚠ {format_skipped_plugins(self.result.plugins_skipped)}"))
             banner.display = True
 
         if not self._sorted_findings:
@@ -715,8 +722,11 @@ class ResultsScreen(ZeppelinScreen):
                 table.move_cursor(row=visible_keys.index(cursor_row))
         self._refresh_status_bar(cursor_row)
 
-    def _row_values(self, idx: int, finding: Finding) -> tuple[str, ...]:
-        """Build the cell values for a single table row."""
+    def _row_values(self, idx: int, finding: Finding) -> tuple[str | Text, ...]:
+        """Build the cell values for a single table row.
+
+        Cells that quote the repository are ``literal``: shown as written.
+        """
         # Selection indicator — always-present column, no width changes
         sel = "*" if idx in self._selected_rows else ""
 
@@ -730,15 +740,16 @@ class ResultsScreen(ZeppelinScreen):
             cat = f"[yellow]{finding.category.value.upper()}[/yellow]"
 
         # Rule with optional flags
-        rule = finding.rule_id
+        flags = ""
         if finding.metadata.get("test_context"):
-            rule += " [dim]\\[test][/dim]"
+            flags += " [dim]\\[test][/dim]"
         if finding.metadata.get("pii_dataset"):
-            rule += " [dim]\\[pii-dataset][/dim]"
+            flags += " [dim]\\[pii-dataset][/dim]"
         if finding.metadata.get("file_attribution"):
-            rule += " [yellow]\\[ambiguous-file][/yellow]"
+            flags += " [yellow]\\[ambiguous-file][/yellow]"
         if finding.commit:
-            rule += " [yellow]\\[history][/yellow]"
+            flags += " [yellow]\\[history][/yellow]"
+        rule = Text.assemble(literal(finding.rule_id), Text.from_markup(flags))
 
         # File:Line — truncated or full
         if self._truncate_paths:
@@ -753,13 +764,9 @@ class ResultsScreen(ZeppelinScreen):
         confidence = f"{finding.confidence:.0%}"
 
         # Match — masked or revealed
-        match_text = (
-            escape_undecodable(finding.match)
-            if idx in self._unmasked_rows
-            else finding.redacted_match()
-        )
+        match_text = finding.match if idx in self._unmasked_rows else finding.redacted_match()
 
-        return (sel, cat, rule, file_loc, trust, confidence, match_text)
+        return (sel, cat, rule, literal(file_loc), trust, confidence, literal(match_text))
 
     _COL_KEYS: ClassVar[list[str]] = [
         "sel",
@@ -1106,7 +1113,7 @@ class ResultsScreen(ZeppelinScreen):
             summary = f"{summary} ({len(self._selected_rows)} selected)"
         if idx is not None and self._sorted_findings and 0 <= idx < len(self._sorted_findings):
             finding = self._sorted_findings[idx]
-            full_path = f"{finding.display_path}:{finding.line_number or '?'}"
+            full_path = terminal_safe(f"{finding.display_path}:{finding.line_number or '?'}")
             return f"{summary}\n{full_path}"
         return summary
 
@@ -1121,7 +1128,7 @@ class ResultsScreen(ZeppelinScreen):
         if idx is None:
             idx = self._current_cursor_idx()
         text = self._build_status_text(idx)
-        self.query_one("#status-bar", Static).update(text)
+        self.query_one("#status-bar", Static).update(literal(*text.split("\n")))
 
     def _current_cursor_idx(self) -> int | None:
         """Return the cursor row index, or ``None`` when unavailable."""
@@ -1287,7 +1294,7 @@ class ResultsScreen(ZeppelinScreen):
 
         if count == 1:
             f = findings_to_allow[0]
-            display = (
+            display = terminal_safe(
                 f"{f.rule_id} "
                 f'"{f.redacted_match()}" in '
                 f"{_truncate_path(f.file_path, f.line_number)}"
@@ -1315,9 +1322,10 @@ class ResultsScreen(ZeppelinScreen):
             # in-memory propagation.
             self._refresh_after_allowlist_write()
             self.notify(
-                f"Allow-listed: {findings_to_allow[0].rule_id}"
+                terminal_safe(f"Allow-listed: {findings_to_allow[0].rule_id}")
                 if count == 1
-                else f"Allow-listed {count} findings"
+                else f"Allow-listed {count} findings",
+                markup=False,
             )
 
         self.app.push_screen(
@@ -1838,9 +1846,12 @@ class AllowListManagementScreen(ZeppelinScreen):
             widget.remove()
 
         empty = Static(
-            f"No .zeppelin-allow files found in {self.scan_path}.\n"
-            "Use Scan & Review to allow-list findings.\n\n"
-            "Press Esc to go back.",
+            literal(
+                f"No .zeppelin-allow files found in {self.scan_path}.",
+                "Use Scan & Review to allow-list findings.",
+                "",
+                "Press Esc to go back.",
+            ),
             id="allowmgmt-empty",
         )
         self.mount(empty, before=self.query_one("#allowmgmt-detail"))
@@ -1931,7 +1942,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             chevron = "\u25b8" if collapsed else "\u25be"
             table.add_row(
                 "",
-                f"[dim bold]{chevron} {group_label}{group_suffix}[/dim bold]",
+                literal(f"{chevron} {group_label}{group_suffix}", style="dim bold"),
                 "",
                 "",
                 "",
@@ -1968,10 +1979,10 @@ class AllowListManagementScreen(ZeppelinScreen):
 
                 table.add_row(
                     status_icon,
-                    entry.rule_id,
-                    match_display,
-                    reason_display,
-                    scope_display,
+                    literal(entry.rule_id),
+                    literal(match_display),
+                    literal(reason_display),
+                    literal(scope_display),
                     source_display,
                     key=rkey,
                 )
@@ -2004,10 +2015,10 @@ class AllowListManagementScreen(ZeppelinScreen):
                 scope_display = _truncate_path(oentry.file_path, oentry.line_number)
                 table.add_row(
                     "",
-                    oentry.rule_id,
-                    match_display,
-                    reason_display,
-                    scope_display,
+                    literal(oentry.rule_id),
+                    literal(match_display),
+                    literal(reason_display),
+                    literal(scope_display),
                     "[dim]ORG[/dim]",
                     key=okey,
                 )
@@ -2042,10 +2053,10 @@ class AllowListManagementScreen(ZeppelinScreen):
                 scope_display = _truncate_path(ientry.file_path, ientry.line_number)
                 table.add_row(
                     "",
-                    ientry.rule_id,
-                    match_display,
-                    reason_display,
-                    scope_display,
+                    literal(ientry.rule_id),
+                    literal(match_display),
+                    literal(reason_display),
+                    literal(scope_display),
                     "[dim]INLINE[/dim]",
                     key=ikey,
                 )
@@ -2121,7 +2132,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                     f"Source: {escape_undecodable(inline_entry.file_path)}:{line_num}"
                     "  (read-only \u2014 edit in source code)"
                 )
-                detail.update(f"{line1}\n{line2}")
+                detail.update(literal(line1, line2))
                 return
 
             # Check org-level entries
@@ -2137,7 +2148,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                     f"Source: {escape_undecodable(org_entry.file_path)}:{line_num}"
                     "  (read-only \u2014 edit in the org config repo)"
                 )
-                detail.update(f"{line1}\n{line2}")
+                detail.update(literal(line1, line2))
                 return
             detail.update("")
             return
@@ -2158,7 +2169,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 f"Source: {source} (entry {entry.index_in_file + 1})"
                 f"  INVALID: has {entry.invalid} \u2014 suppresses nothing"
             )
-        detail.update(f"{line1}\n{line2}")
+        detail.update(literal(line1, line2))
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         """Update detail bar when the cursor moves to a new row.
@@ -2230,11 +2241,15 @@ class AllowListManagementScreen(ZeppelinScreen):
 
         refusal = reason_edit_refusal(entry)
         if refusal is not None:
-            self.notify(f"Cannot edit this reason: {refusal}", severity="warning")
+            self.notify(
+                terminal_safe(f"Cannot edit this reason: {refusal}"),
+                severity="warning",
+                markup=False,
+            )
             return
 
         match_display = _redact(entry.match)
-        summary = f'{entry.rule_id} "{match_display}"'
+        summary = terminal_safe(f'{entry.rule_id} "{match_display}"')
 
         def _on_result(new_reason: str | None) -> None:
             if new_reason is None:
@@ -2243,7 +2258,11 @@ class AllowListManagementScreen(ZeppelinScreen):
                 edit_entry_reason(entry, new_reason)
             except ValueError as exc:
                 # The file changed since the dialog opened.
-                self.notify(f"Cannot edit this reason: {exc}", severity="warning")
+                self.notify(
+                    terminal_safe(f"Cannot edit this reason: {exc}"),
+                    severity="warning",
+                    markup=False,
+                )
                 return
             # edit_entry_reason updated entry.reason and re-read its validity:
             # adding a missing reason can make an INVALID entry live, and its
@@ -2288,12 +2307,15 @@ class AllowListManagementScreen(ZeppelinScreen):
             return
 
         match_display = _redact(entry.match)
-        body = (
-            f"  Remove this allow entry?\n\n"
-            f'  {entry.rule_id} "{match_display}"\n'
-            f"  from {printable_path(entry.source_file_rel)}\n"
-            f"  Currently covers {entry.affected_count} finding"
-            f"{'s' if entry.affected_count != 1 else ''}."
+        body = "\n".join(
+            [
+                "  Remove this allow entry?",
+                "",
+                terminal_safe(f'  {entry.rule_id} "{match_display}"'),
+                terminal_safe(f"  from {entry.source_file_rel}"),
+                f"  Currently covers {entry.affected_count} finding"
+                f"{'s' if entry.affected_count != 1 else ''}.",
+            ]
         )
 
         def _on_result(confirmed: bool) -> None:
@@ -2348,7 +2370,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         for entry in selected_entries[:cap]:
             match_display = _redact(entry.match)
             lines.append(
-                f'    {entry.rule_id} "{match_display}" in {printable_path(entry.source_file_rel)}'
+                terminal_safe(f'    {entry.rule_id} "{match_display}" in {entry.source_file_rel}')
             )
         if n > cap:
             lines.append(f"    \u2026 and {n - cap} more")
@@ -2623,7 +2645,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         else:
             match_val = org_entry.match
         match_display = match_val if row_key in self._unmasked_rows else redact_match(match_val)
-        table.update_cell(row_key, "match", match_display)
+        table.update_cell(row_key, "match", literal(match_display))
 
     def action_rescan(self) -> None:
         """Pop this screen, run a new scan, and push a fresh management screen.
@@ -2785,7 +2807,7 @@ class _RescanThenManageScreen(ZeppelinScreen):
     def compose(self) -> ComposeResult:
         yield Container(
             Label("Re-scanning...", id="rescan-label"),
-            Label(str(self.scan_path), id="rescan-path"),
+            Label(literal(str(self.scan_path)), id="rescan-path"),
             Center(LoadingIndicator()),
             Label("Discovering files...", id="rescan-status"),
             id="rescan-box",
@@ -2796,7 +2818,7 @@ class _RescanThenManageScreen(ZeppelinScreen):
         self._run_scan()
 
     def _update_status(self, message: str) -> None:
-        self.query_one("#rescan-status", Label).update(message)
+        self.query_one("#rescan-status", Label).update(literal(message))
 
     @work(thread=True)
     def _run_scan(self) -> None:
@@ -2826,15 +2848,22 @@ class _RescanThenManageScreen(ZeppelinScreen):
 
     def _on_fatal_plugin_error(self, exc: FatalPluginError) -> None:
         self.app.notify(
-            f"Plugin '{exc.plugin_name}' failed: {exc}",
+            terminal_safe(f"Plugin '{exc.plugin_name}' failed: {exc}"),
             title="Rescan aborted",
             severity="error",
             timeout=10,
+            markup=False,
         )
         self.app.pop_screen()
 
     def _on_symlink_refused(self, exc: SymlinkRefusedError) -> None:
-        self.app.notify(str(exc), title="Rescan aborted", severity="error", timeout=10)
+        self.app.notify(
+            terminal_safe(str(exc)),
+            title="Rescan aborted",
+            severity="error",
+            timeout=10,
+            markup=False,
+        )
         self.app.pop_screen()
 
     def _on_scan_complete(self, result: ScanResult) -> None:

@@ -10,7 +10,9 @@ from typing import NoReturn
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from zeppelin import __version__, gitutil
 from zeppelin.allow_cleanup import (
@@ -44,6 +46,7 @@ from zeppelin.config import (
     resolve_scan_root,
     symlink_on_named_path,
 )
+from zeppelin.crash_handler import format_traceback
 from zeppelin.models import (
     Category,
     Finding,
@@ -55,7 +58,7 @@ from zeppelin.models import (
     format_plugin_errors,
     format_skipped_plugins,
 )
-from zeppelin.pathutil import STREAM_ERRORS, escape_undecodable, printable_path
+from zeppelin.pathutil import STREAM_ERRORS, escape_undecodable, printable_path, terminal_safe
 from zeppelin.plugins.base import discover_plugins
 from zeppelin.redaction import public_description, public_metadata
 from zeppelin.result_json import build_result_json, write_result_json
@@ -81,6 +84,38 @@ EXIT_CODES = {
 }
 
 
+def _print_line(line: str) -> None:
+    """Print one report line that quotes the scanned repository to stdout."""
+    print(terminal_safe(line))
+
+
+def _echo_err(line: str) -> None:
+    """Write one warning or error line that quotes the scanned repository to stderr."""
+    click.echo(terminal_safe(line), err=True)
+
+
+class _TerminalSafeFormatter(logging.Formatter):
+    """Makes every log record terminal-safe, whichever logger wrote it.
+
+    A record is one line: a file name or rule id in the message cannot start a
+    second one. A traceback follows on its own lines (see ``format_traceback``).
+    """
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        return terminal_safe(super().formatMessage(record))
+
+    def formatException(self, ei) -> str:
+        if ei[1] is None:
+            return super().formatException(ei)
+        return format_traceback(ei[1]).rstrip("\n")
+
+
+def _configure_logging(verbose: bool) -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(_TerminalSafeFormatter("%(name)s: %(message)s"))
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.WARNING, handlers=[handler])
+
+
 def _exit_fatal_plugin_error(e: FatalPluginError) -> NoReturn:
     """Format a FatalPluginError to stderr and exit 255. Never returns.
 
@@ -91,7 +126,7 @@ def _exit_fatal_plugin_error(e: FatalPluginError) -> NoReturn:
     gate configured to tolerate AMBER (exit 1) must not mistake "the scan
     aborted and a detector never ran" for "findings present but reviewed".
     """
-    click.echo(f"Error: plugin '{e.plugin_name}' failed: {e}", err=True)
+    _echo_err(f"Error: plugin '{e.plugin_name}' failed: {e}")
     raise SystemExit(255) from None
 
 
@@ -101,7 +136,7 @@ def _exit_config_error(e: ZeppelinConfigError) -> NoReturn:
     Nothing was scanned, so no TLP exit code (0/1/2) may be emitted: exit 1
     would read as AMBER to a CI gate that tolerates AMBER.
     """
-    click.echo(f"Configuration error: {e}", err=True)
+    _echo_err(f"Configuration error: {e}")
     raise SystemExit(255) from None
 
 
@@ -138,9 +173,7 @@ def _preflight_summary_json_out(path: Path) -> None:
         # encoding) makes stat raise instead of answering.
         reason = str(e)
 
-    click.echo(
-        f"Error: cannot write --summary-json-out {printable_path(path)}: {reason}", err=True
-    )
+    _echo_err(f"Error: cannot write --summary-json-out {printable_path(path)}: {reason}")
     raise SystemExit(255)
 
 
@@ -188,10 +221,9 @@ def _refused_path(path: Path) -> bool:
         if path.is_symlink()
         else f"the way to it goes through the symbolic link {printable_path(link)}"
     )
-    click.echo(
+    _echo_err(
         f"Warning: not scanning {named}: {reason}, and symbolic links are not followed. "
-        "Name the path it points to instead.",
-        err=True,
+        "Name the path it points to instead."
     )
     return True
 
@@ -201,7 +233,7 @@ def _exit_symlink_refused(e: SymlinkRefusedError) -> NoReturn:
 
     Reached when a path became a symlink after the CLI's own check.
     """
-    click.echo(f"Error: {e}", err=True)
+    _echo_err(f"Error: {e}")
     raise SystemExit(255)
 
 
@@ -470,7 +502,7 @@ def scan(
         if toplevel is not None and diff_path != Path(toplevel).resolve():
             raise click.UsageError(
                 f"--changed-since must run from the repository root, not a "
-                f"subdirectory ({printable_path(diff_path)}); the changed-file set is computed "
+                f"subdirectory ({terminal_safe(diff_path)}); the changed-file set is computed "
                 "relative to the repository root."
             )
 
@@ -492,17 +524,14 @@ def scan(
             # Exit 2 before load_config and before any scanning, so no cache
             # file is written into a directory the user never named and no
             # two-repository TLP verdict is ever produced.
-            raise click.UsageError(str(e)) from None
+            raise click.UsageError(terminal_safe(str(e))) from None
         config_root = scan_root
         targets = scan_paths
 
     if summary_json_out is not None:
         _preflight_summary_json_out(summary_json_out)
 
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.WARNING,
-        format="%(name)s: %(message)s",
-    )
+    _configure_logging(verbose)
 
     discover_plugins()
 
@@ -542,7 +571,7 @@ def scan(
         try:
             diff_files = gitutil.changed_files(scan_root, changed_since)
         except gitutil.GitDiffError as e:
-            click.echo(f"Error: {e}", err=True)
+            _echo_err(f"Error: {e}")
             raise SystemExit(255) from None
 
     scanner = Scanner(config, cache_mode=cache_mode, org_config_dir=org_config)
@@ -574,20 +603,20 @@ def scan(
         # nothing on disk. Deliberately narrower than `except ValueError`:
         # the scanner's unknown-category guard is a bug report, not a usage
         # error, and must not be dressed up as one.
-        raise click.UsageError(str(e)) from None
+        raise click.UsageError(terminal_safe(str(e))) from None
 
     if result.allow_errors:
         for err_path, err_msg in result.allow_errors:
-            click.echo(f"Warning: Failed to parse {printable_path(err_path)}: {err_msg}", err=True)
+            _echo_err(f"Warning: Failed to parse {printable_path(err_path)}: {err_msg}")
 
     # One stderr line covers every output format — keeps stdout (JSON) parseable.
     if result.plugins_skipped:
-        click.echo(f"Warning: {format_skipped_plugins(result.plugins_skipped)}", err=True)
+        _echo_err(f"Warning: {format_skipped_plugins(result.plugins_skipped)}")
 
     # Separate line from the one above: a plugin that raised did start (it is in
     # plugins_ran), a skipped one never did. Both can apply to the same run.
     if result.plugin_errors:
-        click.echo(f"Warning: {format_plugin_errors(result.plugin_errors)}", err=True)
+        _echo_err(f"Warning: {format_plugin_errors(result.plugin_errors)}")
 
     if group_by is not None and output_format != "json":
         click.echo(
@@ -684,10 +713,9 @@ def scan(
             with summary_json_out.open("w", encoding="utf-8") as fh:
                 write_result_json(summary_payload, fh)
         except OSError as e:
-            click.echo(
+            _echo_err(
                 "Error: failed to write --summary-json-out "
-                f"{printable_path(summary_json_out)}: {e}",
-                err=True,
+                f"{printable_path(summary_json_out)}: {e}"
             )
             raise SystemExit(255) from None
 
@@ -699,6 +727,7 @@ def _diff_banner_text(base_ref: str, scanned_count: int) -> str:
 
     Used by both the rich and plain renderers so the wording stays identical.
     """
+    base_ref = terminal_safe(base_ref)
     if scanned_count == 0:
         return (
             f"Diff scan — 0 changed files to scan since {base_ref}; this is NOT a full-repo scan."
@@ -756,7 +785,9 @@ def _output_rich(
     if diff_base_ref is not None:
         console.print()
         console.print(
-            f"  [bold yellow]{_diff_banner_text(diff_base_ref, result.scanned_file_count or 0)}[/]"
+            "  [bold yellow]"
+            f"{escape(_diff_banner_text(diff_base_ref, result.scanned_file_count or 0))}[/]",
+            emoji=False,
         )
 
     if partial_named_paths is not None:
@@ -806,16 +837,17 @@ def _output_rich(
                 flags += " [yellow]\\[ambiguous-file][/]"
             if finding.commit:
                 flags += " [yellow]\\[history][/]"
-            row = [
+            # Text cells: Rich reads a str cell as markup, and these quote the repository.
+            row: list[str | Text] = [
                 f"[{cat_style}]{finding.category.value.upper()}[/]",
-                f"{finding.rule_id}{flags}",
-                f"{finding.display_path}:{finding.line_number or '?'}",
+                Text.assemble(terminal_safe(finding.rule_id), Text.from_markup(flags)),
+                Text(terminal_safe(f"{finding.display_path}:{finding.line_number or '?'}")),
                 trust_label,
                 f"{finding.confidence:.0%}",
-                f"{finding.redacted_match()} (len={len(finding.match)})",
+                Text(terminal_safe(f"{finding.redacted_match()} (len={len(finding.match)})")),
             ]
             if verbose:
-                row.append(finding.plugin)
+                row.append(Text(terminal_safe(finding.plugin)))
             table.add_row(*row)
 
         console.print(table)
@@ -824,10 +856,11 @@ def _output_rich(
         console.print()
         console.print("  [dim]Suppressed findings (below confidence threshold):[/]")
         for finding in result.suppressed:
-            console.print(
-                f"    [dim]{finding.category.value.upper()} {finding.rule_id} "
-                f"({finding.confidence:.0%}) in {finding.display_path}[/]"
+            detail = (
+                f"{finding.category.value.upper()} {finding.rule_id} "
+                f"({finding.confidence:.0%}) in {finding.display_path}"
             )
+            console.print(f"    [dim]{escape(terminal_safe(detail))}[/]", emoji=False)
 
     # Summary at the bottom — last thing the user sees
     counts = result.counts
@@ -898,11 +931,11 @@ def _output_plain(
         )
         if verbose:
             line += f" [{finding.plugin}]"
-        print(line)
+        _print_line(line)
 
     if show_suppressed:
         for finding in result.suppressed:
-            print(
+            _print_line(
                 f"  [suppressed] {finding.category.value.upper()} {finding.rule_id} "
                 f"{finding.display_path}:{finding.line_number or '?'} ({finding.confidence:.0%})"
             )
@@ -1244,10 +1277,7 @@ def baseline(
     """
     if _refused_path(path):
         _exit_nothing_to_scan()
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.WARNING,
-        format="%(name)s: %(message)s",
-    )
+    _configure_logging(verbose)
 
     discover_plugins()
     try:
@@ -1287,7 +1317,7 @@ def baseline(
             print(f"  ({already_covered} already covered, skipped)")
         for f in new_entries:
             loc = f"{f.display_path}:{f.line_number or '?'}"
-            print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
+            _print_line(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
         sys.exit(0)
 
     append_allow_entries(
@@ -1302,7 +1332,7 @@ def baseline(
         print(f"  ({already_covered} already covered, skipped)")
     for f in new_entries:
         loc = f"{f.display_path}:{f.line_number or '?'}"
-        print(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
+        _print_line(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
 
     below = result.counts["suppressed"]
     if below:
@@ -1392,17 +1422,14 @@ def clean(
             f"Conflicting cache flags: {', '.join(cache_flags)} are mutually exclusive."
         )
 
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.WARNING,
-        format="%(name)s: %(message)s",
-    )
+    _configure_logging(verbose)
 
     if _refused_path(path):
         _exit_nothing_to_scan()
     root = resolve_clean_root(path)
     # Named before the scan, so the user sees which tree is at stake before any
     # write — PATH locates the repository, it does not bound the operation.
-    print(f"Root: {printable_path(root)}")
+    _print_line(f"Root: {printable_path(root)}")
 
     discover_plugins()
     try:
@@ -1636,10 +1663,10 @@ def _clean_report(
         print(f"{heading} ({len(group)}) — {_CLEAN_REASON_GLOSS[reason]}")
         for removal in group:
             detail = f" — has {removal.detail}" if removal.detail else ""
-            print(f"  - {_clean_entry_label(removal.entry)}{detail}")
+            _print_line(f"  - {_clean_entry_label(removal.entry)}{detail}")
             if removal.covered_by is not None:
                 label = "kept" if reason is RemovalReason.DUPLICATE else "covered by"
-                print(f"      {label}: {_clean_cover_label(removal.covered_by)}")
+                _print_line(f"      {label}: {_clean_cover_label(removal.covered_by)}")
         if reason is RemovalReason.ORG_SUBSUMED:
             for line in _CLEAN_ORG_SUBSUMED_CAVEAT:
                 print(f"  {line}")
@@ -1662,7 +1689,7 @@ def _clean_report(
         files = _plural(len(applied.deleted), "allow file", "allow files")
         print(f"Deleted {files} left with no entries:")
         for file in applied.deleted:
-            print(f"  - {printable_path(file.path)}")
+            _print_line(f"  - {printable_path(file.path)}")
 
     _clean_report_notices(plan, applied)
 
@@ -1675,18 +1702,18 @@ def _clean_report_refusals(plan: CleanupPlan) -> None:
         print(f"Stale removal skipped — {headline}:")
         if refusal is StaleRefusal.PLUGIN_ABSENT:
             for error in plan.blocking_plugin_errors:
-                print(f"  - {error.name} — failed during the scan: {error.message}")
+                _print_line(f"  - {error.name} — failed during the scan: {error.message}")
             for skip in plan.blocking_plugin_skips:
-                print(f"  - {skip.name} — {_clean_skip_label(skip)}")
+                _print_line(f"  - {skip.name} — {_clean_skip_label(skip)}")
         elif refusal is StaleRefusal.ORG_EXCLUDES_NARROWED:
             for pattern in plan.org_excluded_paths:
-                print(f"  - {pattern}")
+                _print_line(f"  - {pattern}")
         elif refusal is StaleRefusal.ORG_HINTS_NARROWED:
             for term in plan.org_hint_terms:
-                print(f"  - structured_pii — {term}")
+                _print_line(f"  - structured_pii — {term}")
         elif refusal is StaleRefusal.ORG_PLUGIN_CONFIG_NARROWED:
             for name in plan.org_narrowed_plugin_configs:
-                print(f"  - {name}")
+                _print_line(f"  - {name}")
         for line in advice:
             print(f"  {line}")
 
@@ -1717,7 +1744,7 @@ def _print_org_parse_error(plan: CleanupPlan) -> None:
     file, message = plan.org_parse_error
     print()
     print("Could not parse the org allow file — no org entry was used as a subsumer:")
-    print(f"  - {printable_path(file)} — {message}")
+    _print_line(f"  - {printable_path(file)} — {message}")
 
 
 def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> None:
@@ -1729,14 +1756,14 @@ def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> Non
     if plan.not_enabled_plugins and not plan.stale_removal_refused:
         names = ", ".join(skip.name for skip in plan.not_enabled_plugins)
         print()
-        print(f"Stale entries were judged without {names} — not enabled by configuration.")
+        _print_line(f"Stale entries were judged without {names} — not enabled by configuration.")
 
     if plan.parse_errors:
         print()
         errors = _plural(len(plan.parse_errors), "allow file", "allow files")
         print(f"Could not parse {errors} — left unchanged:")
         for file, message in plan.parse_errors:
-            print(f"  - {printable_path(file)} — {message}")
+            _print_line(f"  - {printable_path(file)} — {message}")
 
     _print_org_parse_error(plan)
 
@@ -1748,16 +1775,16 @@ def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> Non
         files = _plural(len(applied.skipped), "allow file", "allow files")
         print(f"Skipped {files} — edited since classification, nothing removed:")
         for file in applied.skipped:
-            print(f"  - {printable_path(file.path)} — {file.detail}")
+            _print_line(f"  - {printable_path(file.path)} — {file.detail}")
 
     if applied.failed:
         print()
         files = _plural(len(applied.failed), "allow file", "allow files")
         print(f"FAILED to update {files} — the entries below were NOT removed:")
         for file in applied.failed:
-            print(f"  - {printable_path(file.path)} — {file.detail}")
+            _print_line(f"  - {printable_path(file.path)} — {file.detail}")
             for entry in file.entries:
-                print(f"      still present: {_clean_entry_label(entry)}")
+                _print_line(f"      still present: {_clean_entry_label(entry)}")
 
 
 def _clean_entry_label(entry: AllowEntry) -> str:
