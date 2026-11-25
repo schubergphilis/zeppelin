@@ -6,6 +6,8 @@
 
 The system SHALL leave a file named `.zeppelin-cache.json`, in any directory, out of the scan only when it is a **valid cache**: a file the scanner could have written in the current format. Any other file with that name SHALL be scanned as ordinary content (`zeppelin-named-files` in `pipeline-scanning`).
 
+#### Rule: skipped in any directory
+
 A valid cache holds raw matched text, so scanning it would report every finding a second time. The cache is used only at the scan root, but an earlier scan of a subdirectory leaves one there, so a valid cache is skipped wherever it lies.
 
 #### Rule: valid cache

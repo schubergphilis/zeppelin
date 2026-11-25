@@ -6,7 +6,7 @@
 
 The system SHALL exclude `.git/`, `.venv/`, `venv/`, `node_modules/`, and `__pycache__/` from scanning by default.
 
-The system SHALL also leave a `.zeppelin-allow` file and a `.zeppelin-cache.json` file out of the scan by default, but only when the file is what its name says (`zeppelin-named-files` in `pipeline-scanning`). A file with one of those names that is not is scanned.
+The system SHALL also leave a `.zeppelin-allow` or `.zeppelin-cache.json` file out of the scan by default, but only when it is what its name says (`zeppelin-named-files` in `pipeline-scanning`); any other file with one of those names is scanned.
 
 The `--no-default-excludes` flag SHALL disable all default path exclusions, causing the scanner to process every file.
 
