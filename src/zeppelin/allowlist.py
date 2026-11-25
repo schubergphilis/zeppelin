@@ -28,7 +28,7 @@ import re
 import tomllib
 from pathlib import Path
 
-from zeppelin.fileutil import open_regular
+from zeppelin.fileutil import decode, open_regular
 from zeppelin.models import AllowSource, Finding
 from zeppelin.pathutil import escape_undecodable
 from zeppelin.redaction import mask
@@ -498,7 +498,7 @@ def _check_inline_comment(finding: Finding, root: Path) -> str | None:
 
     try:
         with fh:
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+            lines = decode(fh.read()).splitlines()
         if finding.line_number < 1 or finding.line_number > len(lines):
             return None
 

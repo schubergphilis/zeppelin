@@ -128,31 +128,66 @@ The ID SHALL differ when any single identity field differs (file_path, line_numb
 
 ### Requirement: redacted-match-display
 
-The system SHALL provide a method to return a redacted version of the matched text, showing only the first N characters (default 4) with the remainder replaced by asterisks.
+The system SHALL provide one function that returns matched text as reports print it: one asterisk per hidden character, after a visible prefix whose length is set by the rules below. `Finding.redacted_match`, the masking of log lines and the masking of allow entries SHALL all use that function. No caller SHALL be able to ask for more visible characters.
 
-When the match length is less than or equal to N, the entire match SHALL be replaced with asterisks (no characters revealed).
+#### Rule: a credential or a card number shows no character
 
-When the match is empty, the redacted result SHALL be an empty string.
+A finding whose natural TLP level is RED (`Category.SECRET`, or a cardholder-PAN rule id; see `pipeline-classification` / `category-determines-tlp`) SHALL be masked completely, whatever its length. So SHALL:
 
-When N is zero, the entire match SHALL be asterisks.
+- a finding the pipeline has flagged as a possible piece of a RED finding (`pipeline-classification` / `secret-line-masking`);
+- text that is not a finding's match: the match of an allow entry, which names a rule and not a category, and a candidate a plugin names in a log line, which is logged before the pipeline knows what else is on its line.
 
-#### Scenario: standard redaction with default visible chars
+Rationale: the masked form is published where the value itself must never be (a CI log, a dashboard). A prefix of a credential is part of the value it protects: four characters are most of a short password and shorten the search for a long one. A card number is RED for the same reason a credential is, and its first digits identify the issuer rather than the card, so they do not help to recognise it either. What identifies a RED finding to a reader is its rule, file, line and length.
 
-- GIVEN a Finding with match "AKIA1234567890EXAMPLE"
-- WHEN redacted_match is called with default visible_chars (4)
-- THEN the result is "AKIA*****************"
+#### Rule: any other match shows a quarter of itself, at most four characters
 
-#### Scenario: short match fully redacted
+For any other finding the visible prefix SHALL be a quarter of the match length, rounded down, at most four characters, and no character where that is fewer than two:
 
-- GIVEN a Finding with match "abc"
-- WHEN redacted_match is called with visible_chars=4
-- THEN the result is "***" (all asterisks, same length as input)
+| Match length | 1-7 | 8-11 | 12-15 | 16 and longer |
+|---|---|---|---|---|
+| Characters shown | 0 | 2 | 3 | 4 |
 
-#### Scenario: zero visible chars
+Rationale: the prefix has one purpose, which is that a person reading a report can tell which value a line is about without opening the file. Every character shown is also handed to everyone who can read that report, so the share is bounded as well as the count. Four is what was always shown of a long value; a quarter is the share four characters are of the shortest match that still shows four. One character recognises nothing and is a large part of a short value (the initial of a first name, the first digit of a four-digit code), so it is not shown.
 
-- GIVEN a Finding with match "abcdef"
-- WHEN redacted_match is called with visible_chars=0
-- THEN the result is "******"
+#### Rule: length of the masked text
+
+The masked text SHALL have exactly the length of the match in its printable spelling (`redacted-match-printable`): it is not capped or padded. The length is published in its own right (`match_length`). An empty match gives an empty string.
+
+#### Scenario: credential of any length
+
+- GIVEN Findings with category SECRET and matches "abc", "abcde" and "AKIA1234567890EXAMPLE"
+- WHEN redacted_match is called
+- THEN the results are "***", "*****" and "*********************"
+
+#### Scenario: card number
+
+- GIVEN a Finding with category PII, rule id "credit_card" and match "4111111111111111"
+- WHEN redacted_match is called
+- THEN the result is sixteen asterisks
+
+#### Scenario: short match of another category
+
+- GIVEN a Finding with category PII and match "abcdefg"
+- WHEN redacted_match is called
+- THEN the result is "*******" (a quarter of seven is one character, which is not shown)
+
+#### Scenario: prefix grows with the match
+
+- GIVEN Findings with category PII and matches "abcdefgh", "abcdefghijkl" and "abcdefghijklmnop"
+- WHEN redacted_match is called
+- THEN the results are "ab******", "abc*********" and "abcd************"
+
+#### Scenario: long match of another category
+
+- GIVEN a Finding with category INFRASTRUCTURE and match "db-01.corp.exampleco.internal"
+- WHEN redacted_match is called
+- THEN the result is "db-0*************************"
+
+#### Scenario: finding reported where a credential is
+
+- GIVEN a Finding with category INFRASTRUCTURE and match "db-01.corp.exampleco.internal" that the pipeline has flagged as reported on the line of a SECRET finding
+- WHEN redacted_match is called
+- THEN the result is twenty-nine asterisks
 
 #### Scenario: empty match
 
@@ -160,17 +195,11 @@ When N is zero, the entire match SHALL be asterisks.
 - WHEN redacted_match is called
 - THEN the result is an empty string
 
-#### Scenario: match length equals visible chars
+#### Scenario: text without a category
 
-- GIVEN a Finding with match "abcd"
-- WHEN redacted_match is called with visible_chars=4
-- THEN the result is "****" (all asterisks because length <= visible_chars)
-
-#### Scenario: match length is one more than visible chars
-
-- GIVEN a Finding with match "abcde"
-- WHEN redacted_match is called with visible_chars=4
-- THEN the result is "abcd*" (first 4 visible, one asterisk)
+- GIVEN the text "jan.devries@exampleco.nl" from an allow entry, or named in a log line
+- WHEN it is masked
+- THEN the result is twenty-four asterisks
 
 ### Requirement: finding-required-fields
 
@@ -194,7 +223,7 @@ The Finding dataclass has five required (non-defaulted) fields that every plugin
 
 ### Requirement: finding-defaults
 
-The system SHALL initialize Finding fields with sensible defaults: metadata as an empty dict, allowed as False, allow_reason as None, allow_source as None, trust_level as None, original_confidence as None, line_number as None, commit as None, csv_column_index as None, match as empty string, context as empty string, description as empty string, and plugin as empty string.
+The system SHALL initialize Finding fields with sensible defaults: metadata as an empty dict, allowed as False, allow_reason as None, allow_source as None, trust_level as None, original_confidence as None, on_secret_line as False, line_number as None, commit as None, csv_column_index as None, match as empty string, context as empty string, description as empty string, and plugin as empty string.
 
 Each Finding instance SHALL have an independent metadata dict (no shared mutable default).
 
@@ -486,7 +515,7 @@ The metadata projection SHALL be default-deny:
 
 The value of a declared key, and the description, SHALL additionally be scrubbed before printing:
 
-- every occurrence of the finding's own raw match SHALL be replaced by the redacted match, for a match of any length and a finding of any category;
+- every occurrence of the finding's own raw match SHALL be replaced by asterisks, one per character and no visible prefix, for a match of any length and a finding of any category. The prefix of a match is printed once, as the redacted match. The projection therefore depends on the finding alone, which the scan cache relies on: it stores the projection before the pipeline knows what else was found in the file (`pipeline-classification` / `secret-line-masking`);
 - in every URL-shaped token (`scheme://...`), the userinfo — everything between `://` and the last `@` of the token — and everything from the first `?` or `#` SHALL be replaced by `***`.
 
 Scrubbing SHALL recurse into lists and mappings (including mapping keys). Booleans, numbers and null under a declared key SHALL be emitted unchanged. A value that is not a JSON scalar or container SHALL be converted to text and scrubbed as a string.
@@ -549,7 +578,7 @@ The system SHALL provide two helpers for deciding whether a host taken from scan
 
 - GIVEN a finding with match "Zq8SyntheticPw3x" whose plugin declares the key "note" public, with metadata {"note": "Zq8SyntheticPw3x"}
 - WHEN the metadata projection is built
-- THEN the result is {"note": "Zq8S************"}
+- THEN the result is {"note": "****************"}
 
 #### Scenario: credentialed URL under a declared key is scrubbed
 
@@ -573,13 +602,13 @@ The system SHALL provide two helpers for deciding whether a host taken from scan
 
 - GIVEN a finding with match "Zq8SyntheticPw3x" and description "Found password Zq8SyntheticPw3x in config"
 - WHEN the description projection is built
-- THEN the result is "Found password Zq8S************ in config"
+- THEN the result is "Found password **************** in config"
 
 #### Scenario: nested values are scrubbed
 
 - GIVEN a declared key holding {"values": ["Zq8SyntheticPw3x", 3, true]} on a finding with match "Zq8SyntheticPw3x"
 - WHEN the metadata projection is built
-- THEN the value is {"values": ["Zq8S************", 3, true]}
+- THEN the value is {"values": ["****************", 3, true]}
 
 #### Scenario: the finding's own metadata is not modified
 
@@ -614,9 +643,9 @@ The redaction SHALL be applied to the printable spelling of the match (see `unde
 
 #### Scenario: match holding a surrogate escape
 
-- GIVEN a Finding whose match starts with the surrogate escape U+DCFC
+- GIVEN a Finding with category INFRASTRUCTURE whose match is the surrogate escape U+DCFC followed by twelve letters
 - WHEN the redacted match is computed
-- THEN it starts with `\xfc` and is valid UTF-8
+- THEN it is `\xfc` followed by twelve asterisks, and is valid UTF-8
 
 ### Requirement: undecodable-file-names
 
@@ -700,3 +729,158 @@ Two different names can share a printable spelling only when one of them literal
 - GIVEN a file named `a\xfc` (with a backslash) and a file named `a` plus the byte `0xfc`, each with the same finding
 - WHEN both are scanned
 - THEN both are reported, as `a\xfc`, with two different IDs
+
+### Requirement: terminal-safe-spelling
+
+The system SHALL define one terminal-safe spelling of any text (`zeppelin.pathutil.terminal_safe`), a superset of the printable spelling, in which nothing is left that a terminal or log viewer acts on instead of showing. The result is one line.
+
+#### Rule: what is escaped
+
+- tab, newline and carriage return become `\t`, `\n` and `\r`;
+- every other C0 control (U+0000..U+001F), DEL (U+007F) and every C1 control (U+0080..U+009F, which includes NEL, U+0085) becomes `\xNN`;
+- the line and paragraph separators U+2028 and U+2029 and the bidirectional controls U+061C, U+200E, U+200F, U+202A..U+202E and U+2066..U+206F become `\uNNNN`;
+- a surrogate is spelled as in the printable spelling.
+
+#### Rule: what is kept
+
+Every other character SHALL be kept: letters of any script, emoji and the joiners inside them, and a literal backslash. For text without one of the characters above, the terminal-safe spelling and the printable spelling are the same text.
+
+#### Scenario: escape sequence and newline in a file name
+
+- GIVEN a file named `conf`, ESC, `[2J`, newline, `TLP: GREEN (forged).env`
+- WHEN its terminal-safe spelling is computed
+- THEN it reads `conf\x1b[2J\nTLP: GREEN (forged).env`, on one line, in printable ASCII
+
+#### Scenario: bidirectional override
+
+- GIVEN a rule id containing U+202E (right-to-left override)
+- WHEN its terminal-safe spelling is computed
+- THEN the character reads `\u202e` and the text after it is not reordered
+
+#### Scenario: ordinary text is kept
+
+- GIVEN `docs/caf\u00e9/notes.md`, a CJK file name, an emoji built with zero-width joiners and `data\\export.csv`
+- WHEN their terminal-safe spelling is computed
+- THEN each is returned unchanged
+
+### Requirement: terminal-safe-spelling-is-display-only
+
+The terminal-safe spelling SHALL be used only where a person reads text on a terminal (`cli-interface` / `terminal-safe-output`, `tui` / `repository-text-shown-as-written`, `crash-handler`). It SHALL NOT change `Finding.file_path`, `Finding.display_path`, the finding ID, allow-list or exclude matching, or any machine-readable output: those keep the printable spelling.
+
+#### Known tradeoff: not reversible
+
+Like the printable spelling it is not reversible: a name that literally contains `\x1b` and a name that contains ESC read the same.
+
+#### Scenario: a name with a control character in JSON and on the terminal
+
+- GIVEN a finding in a file whose name contains ESC and a newline
+- WHEN it is reported with `--format json` and in the terminal format
+- THEN the JSON `file_path` decodes to the exact file name
+- AND the terminal shows the terminal-safe spelling
+- AND an allow entry or exclude pattern for the file is written with the exact name, for which the JSON string can be copied into a TOML basic string
+
+### Requirement: scan-result-files-not-read
+
+`ScanResult` SHALL carry `files_not_read`, a list of `FileNotRead` that defaults to empty and is ordered by path: every scanned file whose content at least one plugin that ran asked the shared reader for and did not get. It is diagnostic only: it MUST NOT affect the TLP level, the findings, `counts` or the exit code. It tells a consumer which files the findings do not cover, next to `plugins_skipped` and `plugin_errors`, which tell it which detectors they do not cover.
+
+#### Rule: FileNotRead
+
+`FileNotRead` is a frozen dataclass with `path` (relative path, in the operating-system spelling of `Finding.file_path`), `reason` (one of the codes below) and `plugins` (the names of the plugins that did not read the file, in execution order).
+
+#### Rule: reasons
+
+- `binary`: the content is binary (`binary-detection` in `shared-fileutil`).
+- `too_large`: the file is larger than the size limit of the plugin that asked.
+- `unreadable`: the file could not be opened or read (no permission, an I/O error, no longer a regular file).
+
+When plugins have different reasons for one file, the file gets the first of `binary`, `too_large`, `unreadable`.
+
+#### Rule: only what a plugin asked for
+
+A file that no plugin asked for is not listed: a plugin that reads only files with certain names does not ask for the others. A tool that reads files itself (gitleaks) is not covered. The pipeline's later re-reads of a file that plugins did read (CSV column assignment, context adjustment) are not covered either.
+
+#### Rule: every scan mode
+
+The list covers the files of the scan at hand: a full scan, a `changed_files` scan, an explicit-target scan and a single-file scan.
+
+#### Rule: same list from the cache
+
+A scan served from the cache SHALL give the same list as a scan without the cache (see `json-persistence` in `pipeline-cache`).
+
+#### Rule: a plugin that raised
+
+A plugin that raised a non-fatal exception contributes nothing to the list, as it contributes no findings; `plugin_errors` reports it.
+
+#### Scenario: default is empty
+
+- GIVEN a `ScanResult` constructed with only `tlp_level`
+- WHEN `files_not_read` is inspected
+- THEN it is an empty list
+
+#### Scenario: FileNotRead is immutable
+
+- GIVEN a `FileNotRead` instance
+- WHEN an attempt is made to modify a field
+- THEN the modification is rejected (frozen dataclass)
+
+#### Scenario: binary file is listed
+
+- GIVEN a repository with a text file and a PNG image, scanned with the default plugins
+- WHEN the scan completes
+- THEN the list holds the PNG with reason `binary` and the plugins that asked for it
+- AND the text file is not listed
+
+#### Scenario: file over one plugin's size limit is listed
+
+- GIVEN a text file of 200 bytes with an e-mail address and `max_file_size = 100` set for `regex_pii` only
+- WHEN the scan completes
+- THEN the file is listed with reason `too_large` and plugins `["regex_pii"]`
+- AND findings of the other plugins in that file are still reported
+
+#### Scenario: unreadable file is listed
+
+- GIVEN a file the scanning user has no permission to read
+- WHEN the scan completes
+- THEN the file is listed with reason `unreadable`
+
+#### Scenario: binary outranks too large
+
+- GIVEN a binary file that is over one plugin's size limit and within another's
+- WHEN the scan completes
+- THEN the file is listed once, with reason `binary`, and both plugins
+
+#### Scenario: nothing listed when every file was read
+
+- GIVEN a repository of text files within every size limit
+- WHEN the scan completes
+- THEN the list is empty
+
+#### Scenario: a file no plugin asks for is not listed
+
+- GIVEN a scan with only `credential_files` enabled and a repository holding a PNG image
+- WHEN the scan completes
+- THEN the list is empty
+
+#### Scenario: warm cache gives the same list
+
+- GIVEN a repository with a binary file and a file over a plugin's size limit, scanned once so that the cache is written
+- WHEN it is scanned again and every cached plugin is served from the cache
+- THEN the list is equal to the list of the first scan
+
+#### Scenario: diff and explicit-target scans list only their own files
+
+- GIVEN a repository with two binary files, of which one is in the changed-file set
+- WHEN a `changed_files` scan runs
+- THEN the list holds that one file
+
+#### Scenario: a plugin that raised adds nothing
+
+- GIVEN a plugin that asks for a binary file and then raises a non-fatal exception, and no other plugin that asks for the file
+- WHEN the scan completes
+- THEN the list is empty and `plugin_errors` names the plugin
+
+#### Scenario: the list does not change the classification
+
+- GIVEN two scans of the same text files, one with an added binary file
+- WHEN the TLP level, the findings and the counts are compared
+- THEN they are identical

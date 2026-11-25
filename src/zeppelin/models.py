@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from zeppelin.fileutil import BINARY, TOO_LARGE, UNREADABLE
 from zeppelin.pathutil import escape_undecodable
 
 
@@ -73,6 +74,98 @@ class AllowSource(StrEnum):
     INLINE = "inline"
 
 
+# The most characters of a match that masked output shows.
+MAX_VISIBLE_PREFIX = 4
+
+
+def visible_prefix_length(length: int) -> int:
+    """How many leading characters masked output shows of a match of ``length``.
+
+    A quarter of the match, rounded down, at most four, and nothing where that
+    comes to fewer than two::
+
+        length   1-7   8-11   12-15   16 and up
+        shown     0     2       3         4
+
+    The prefix has one purpose: a person reading a report can tell which
+    value a line is about (``+31`` of a phone number, ``NL91`` of an account
+    number) without opening the file. Every character shown is also handed to
+    everyone who can read that report, a CI log or a dashboard, so the share
+    is bounded as well as the count. A quarter is the share that four
+    characters are of the shortest match that still shows four. One character
+    recognises nothing and is a large part of a short value (the initial of a
+    first name, the first digit of a four-digit code), so it is not shown.
+
+    This applies to findings that are not RED. A RED finding, and anything
+    reported on its line, shows nothing: see :func:`mask_match`.
+    """
+    shown = min(MAX_VISIBLE_PREFIX, length // 4)
+    return shown if shown >= 2 else 0
+
+
+def mask_match(text: str, *, secret: bool) -> str:
+    """Return ``text`` as masked output prints it: one asterisk per hidden character.
+
+    The single implementation behind ``Finding.redacted_match``,
+    ``zeppelin.redaction.mask`` (log lines) and
+    ``zeppelin.allow_entries.redact_match``.
+
+    ``secret`` text is asterisks only. A prefix of a credential or a card
+    number is part of the value it protects, and the masked form is published
+    where the value itself must never be: a short password would be shown
+    almost whole, and a prefix shortens the search for a long one. Other text
+    keeps the prefix of :func:`visible_prefix_length`.
+
+    The result has the length of ``text``, uncapped, as it always had: the
+    length is published in its own right (``match_length``).
+    """
+    shown = 0 if secret else visible_prefix_length(len(text))
+    return text[:shown] + "*" * (len(text) - shown)
+
+
+# Rule IDs (or rule_id suffixes) that represent Payment Card Industry data —
+# the cardholder PAN and its lexical variants. Findings matching these are
+# escalated to RED regardless of their nominal category. Scope is intentionally
+# narrow: PCI DSS is about card data, so IBAN / bank-account identifiers stay
+# in the AMBER PII bucket.
+#
+# NOTE: No production detector currently emits these rule_ids. The PCI → RED
+# branch is a forward-looking hook; the detector wiring (Luhn-validated
+# regex in ``regex_pii`` + column / key inference in ``structured_pii``) is
+# tracked separately in the issue tracker. The classification
+# rule is the contract — when the detector lands, no change here is needed.
+PCI_RULE_IDS: frozenset[str] = frozenset(
+    {
+        "credit_card",
+        "creditcard",
+        "cc_number",
+        "cc_num",
+    }
+)
+
+
+def is_pci_rule(rule_id: str) -> bool:
+    """Return True if the rule_id represents payment / cardholder data (PCI).
+
+    Matches one of three forms:
+
+    - the exact PCI token (``"credit_card"``)
+    - ``"_" + token`` suffix (``"column_inferred_credit_card"``)
+    - ``"-" + token`` suffix (``"column-inferred-credit_card"``)
+
+    The boundary character is required so unrelated rule_ids ending in the
+    same characters (e.g. a hypothetical ``"bcc_num"``) do NOT match.
+    """
+    if not rule_id:
+        return False
+    lowered = rule_id.lower()
+    if lowered in PCI_RULE_IDS:
+        return True
+    return any(
+        lowered.endswith(f"-{token}") or lowered.endswith(f"_{token}") for token in PCI_RULE_IDS
+    )
+
+
 @dataclass(slots=True)
 class Finding:
     """A single sensitive data finding produced by a plugin.
@@ -126,6 +219,10 @@ class Finding:
     # None when no adjustment has been applied.
     original_confidence: float | None = None
 
+    # Whether this match can be a piece of a RED finding of its file (populated
+    # by core engine, not plugins): reported on its line, or sharing its text.
+    on_secret_line: bool = False
+
     @property
     def id(self) -> str:
         """Stable fingerprint for deduplication and allow-list tracking.
@@ -152,16 +249,38 @@ class Finding:
         """
         return escape_undecodable(self.file_path)
 
-    def redacted_match(self, visible_chars: int = 4) -> str:
-        """Return the match with most characters replaced by asterisks.
+    def redacted_match(self) -> str:
+        """Return the match as every report prints it (see :func:`mask_match`).
+
+        Asterisks only for a RED finding (a credential or a card number) and
+        for any finding the scanner flagged as a possible piece of one: a
+        detector can report a piece of a password as a host name or an e-mail
+        address, and its prefix would be a prefix of the password. Any other
+        finding keeps a short prefix.
 
         The match is printed, so it uses the printable spelling: a plugin can
         report a file name as the match (a keystore file, for example).
         """
-        match = escape_undecodable(self.match)
-        if len(match) <= visible_chars:
-            return "*" * len(match)
-        return match[:visible_chars] + "*" * (len(match) - visible_chars)
+        secret = self.on_secret_line or is_red(self)
+        return mask_match(escape_undecodable(self.match), secret=secret)
+
+
+def is_red(finding: Finding) -> bool:
+    """Return True if a finding's natural TLP level is RED.
+
+    RED is reserved for credentials and PCI cardholder-PAN data:
+
+    - ``Category.SECRET`` → RED (every secret rule).
+    - ``Category.PII`` with a PCI rule_id (see :func:`is_pci_rule`) → RED.
+
+    All other findings (non-PCI PII, INFRASTRUCTURE, CUSTOM) are AMBER.
+    Single source of truth shared by ``Scanner._natural_tlp``, the TUI
+    rendering / sort helpers in :mod:`zeppelin.tui.screens`, and masking
+    (``Finding.redacted_match``).
+    """
+    if finding.category == Category.SECRET:
+        return True
+    return is_pci_rule(finding.rule_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +336,59 @@ def format_skipped_plugins(skips: list[PluginSkip]) -> str:
     noun = "plugin" if n == 1 else "plugins"
     details = ", ".join(f"{s.name} ({s.reason_label})" for s in skips)
     return f"{n} {noun} did not run: {details}"
+
+
+@dataclass(frozen=True, slots=True)
+class FileNotRead:
+    """A scanned file whose content at least one plugin asked for and did not get.
+
+    Diagnostic only — recorded in ``ScanResult.files_not_read``. ``reason`` is
+    one of ``NOT_READ_REASONS``; when plugins differ, the first of them in that
+    order. ``plugins`` names the plugins that did not read the file.
+    """
+
+    path: str
+    reason: str
+    plugins: tuple[str, ...]
+
+
+# Reason codes in the order every output lists them, with their wording.
+_NOT_READ_LABELS = {
+    BINARY: "binary",
+    TOO_LARGE: "over the size limit",
+    UNREADABLE: "unreadable",
+}
+NOT_READ_REASONS = tuple(_NOT_READ_LABELS)
+
+
+def not_read_label(reason: str) -> str:
+    """Human-readable rendering of a ``FileNotRead.reason`` code."""
+    return _NOT_READ_LABELS.get(reason, reason)
+
+
+def count_files_not_read(files: list[FileNotRead]) -> dict[str, int]:
+    """Number of files per reason code, every code present."""
+    counts = dict.fromkeys(NOT_READ_REASONS, 0)
+    for entry in files:
+        counts[entry.reason] = counts.get(entry.reason, 0) + 1
+    return counts
+
+
+def files_not_read_summary(files: list[FileNotRead]) -> dict:
+    """The counts every machine output carries: the total and the number per reason."""
+    return {"total": len(files), "by_reason": count_files_not_read(files)}
+
+
+def format_files_not_read(files: list[FileNotRead]) -> str:
+    """Render the files that were not read as one sentence (no prefix)."""
+    n = len(files)
+    noun = "file" if n == 1 else "files"
+    details = ", ".join(
+        f"{count} {not_read_label(reason)}"
+        for reason, count in count_files_not_read(files).items()
+        if count
+    )
+    return f"{n} {noun} not read: {details}"
 
 
 def format_plugin_errors(errors: list[PluginError]) -> str:
@@ -294,6 +466,10 @@ class ScanResult:
     excludes and regular-file filtering). It is ``None`` for the no-plugins
     early return; otherwise it reflects the final file set. Diagnostic only —
     used by the diff-scan banner to report how many files were scanned.
+
+    ``files_not_read`` lists, ordered by path, the scanned files that a plugin
+    asked the shared reader for and did not get (see :class:`FileNotRead`).
+    Diagnostic only, same contract as ``timings``.
     """
 
     tlp_level: TLPLevel
@@ -311,6 +487,7 @@ class ScanResult:
     plugin_errors: list[PluginError] = field(default_factory=list)
     pre_dedup_findings: list[Finding] = field(default_factory=list)
     scanned_file_count: int | None = None
+    files_not_read: list[FileNotRead] = field(default_factory=list)
 
     @property
     def active_findings(self) -> list[Finding]:

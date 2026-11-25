@@ -299,6 +299,1642 @@ rule_id = 'iban'
 match = 'DE89370400440532013000'
 reason = 'Synthetic IBAN in spec example or test fixture'
 
+# Synthetic fixtures of the credentialed-URL tests, specs and docs: URLs and
+# Oracle JDBC connect strings with a password, and the addresses next to them.
+# Every value is made up (Zq8..., Zr7..., exampleco).
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:user/password@...'
+path = 'docs/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:user/password@host:1521/service'
+path = 'docs/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:user/password@target'
+path = 'docs/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://root:password@prod-db.corp/'
+path = 'docs/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Oracle JDBC'
+path = 'docs/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Synth/Pw3xLongEnough@mq-01.corp.exampleco.internal:5672/vhost'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Synth/Pw3xLongEnough@mq-01.exampleco.nl:5672/vhost'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Synth@corp.midsynth.internal>Pw3xLong@mq-01.corp.exampleco.internal:5672/vhost'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'exampleproto://deploy:Zr7SchemeSynth7x@git.exampleco.nl/path'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'git+https://deploy:Zr7RefSynth7x@git.exampleco.nl/example-org/lib.git@v1.2.3'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://alice:Zq8Invented7x@docs.exampleco.nl/'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7HttpsHeadSynthHttpsTailSynth7x@git.exampleco.nl/example-org/payments-api.git'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7ScopeSynth7x@npm.exampleco.nl/@exampleco/pkg/-/pkg-1.0.0.tgz'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraHeadSynthOraTailSynth7x@ora-01.exampleco.nl:1521/ORCL'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraSynth7x@(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=ora-01.corp.exampleco.internal)(PORT=1521))(ADDRESS=(PROTOCOL=TCP)(HOST=ora-02.corp.exampleco.internal)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=ORCL)))'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraSynth7x@//ora-01.corp.exampleco.internal:1521/ORCL'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraSynth7x@ora-01.corp.exampleco.internal:1521:ORCL'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraSynth7x@ora-01.exampleco.nl:1521/ORCL'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://root:password@prod-db.corp/'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Json7x@db-01.corp.exampleco.internal/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@db.exampleco.nl/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_a:Zq8FirstSynth7x@db-01.corp.exampleco.internal/app,'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'redis://:Zq8SecondSynth7x@cache-01.corp.exampleco.internal:6379/0'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'smtp://jan.devries@exampleco.nl:Zr7Mail7x@smtp.exampleco.nl:587'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'smtp://mailer:Zr7DsnSynth7x@smtp.exampleco.nl:587?from=noreply@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'cache-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db.exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'docs.exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'git.exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mq-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mq-01.exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'npm.exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'ora-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'ora-01.exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'ora-02.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'smtp.exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'deploy@git.exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'git@git.exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan.devries@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'noreply@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ops@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'x@db-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'build.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'corp.midsynth.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'mq-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'ora-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'ora-02.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'private-ip'
+match = '10.20.30.40'
+path = 'openspec/'
+reason = 'Synthetic private IP address in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8/Pw@${MQ_HOST}/vhost'
+path = 'src/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:user/password@target'
+path = 'src/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'smtp://user:pw@smtp.exampleco.nl:587?from=noreply@exampleco.nl'
+path = 'src/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'smtp.exampleco.nl'
+path = 'src/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'noreply@exampleco.nl'
+path = 'src/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8Md7x@mq.exampleco.nl/v),'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8MdSynth7x@{HOST}:5672/v'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Head/Tail7x@{host}:5672/vhost\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Head@frag.exampleco.nl{stop}Tail7x@mq-01.exampleco.nl:5672/vhost'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Head@{FRAGMENT}{tail}\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Synth/Pw3xLongEnough@{HOST}:5672/vhost'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Synth@corp.midsynth.internal'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://u:Zq8One7x@h1.corp:5672,'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://u:Zq8Pw7x@MQ-01.Corp.Exampleco.Internal.'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://u:Zq8Two7x@h2.corp:5672'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://u:p@h'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'git+https://ci:Zr7Ref7x@git.exampleco.nl/lib.git@v1.2.3'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'http://admin:Zr7LocalSynth7x@localhost:8080/api\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://Zr7TokenAsUserSynth7x:x-oauth-basic@{GIT}/repo.git'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://admin:Zr7V6Synth7x@[::1]:8443/api\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://admin:Zr7V6Synth7x@[fd00:10::5]:8443/api\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://ci:Zr7Pw7x@git.exampleco.nl/example-org/lib.git@main'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Pw0rdSynth@{HOST}/'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8RegKey@midsynth.corp.exampleco.internal#SynthPw3x@{_REG}'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8RegKeySynthPw3x@{_REG}'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7GitSynth7x@{GIT}/repo.git\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7Html7x@git.exampleco.nl/repo'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7HtmlSynth7x@{GIT}/repo'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7HttpsHeadSynthHttpsTailSynth7x@{GIT}/example-org/payments-api.git'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7InnerSynth7x@{GIT}/cb'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7NpmHeadSynthNpmTailSynth7x@npm.exampleco.nl/'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7RefSynth7x@{GIT}/example-org/lib.git@v1.2.3'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zr7ScopeSynth7x@npm.exampleco.nl/@exampleco/pkg/-/pkg-1.0.0.tgz'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7Ora/Pw@7x@//{HOST}:1521/ORCL\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraHeadSynthOraTailSynth7x@ora-01.exampleco.nl:1521/ORCL'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraPw7x@(DESCRIPTION = (ADDRESS = (HOST = {HOST})"'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraPw7x@(DESCRIPTION=(ADDRESS=(HOST={HOST})\nnext\n"'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/Zr7OraPw7x@{HOST}:1521/ORCL\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:u/p@(" + "(" * _N],'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:user/password@target'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:postgresql://svc:Zq8Pw7x@{HOST}:5432/app?ssl=true'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mongodb://svc:Zq8ListSynth7x@{HOST}:27017,db-02.corp.exampleco.internal:27017/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mongodb://{HOST}:27017,db-02.corp.exampleco.internal:27017/db?appName=a:b@c'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mysql://app:Zq8DriverSynth7x@{HOST}/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mysql://app:Zq8DriverSynth7x@{HOST}/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://:Zq8Pw7x@{HOST}'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://a:Zq8One7x@db.exampleco.nl/app,'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:8080{separator}Tail7x@{HOST}/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:Zq8V6Synth7x@[::1]:5432/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://admin:Zq8V6Synth7x@[fd00:10::5]:5432/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://root:password@prod-db.corp:5432/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8/Pw?7#x@{HOST}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8@Pw/7x@db:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8@Pw7x@{HOST}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8@Pw:7x@{HOST}/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8@frag.corp/Pw7x@{HOST}/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8DotSynth7x@{HOST}{tail}\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Json7x@db.exampleco.nl/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Json7x@{HOST}/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@${DB_HOST}/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@${DB_HOST}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@[fd00:10::5/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@db.exampleco.nl/app\njan@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@fd00:10::5/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}/app\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}/app\nOWNER=ops@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}/app\r\nOWNER=ops@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}/home/a@b'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}:99999/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@{HOST}:port/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Tail7x@db-01.exampleco.nl:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Tail7x@{HOST}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:pw5ab@db-01.exampleco.nl:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_a:Zq8FirstSynth7x@{HOST}/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8Head/Tail9@{_H}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc_app:Zq8Head[Tail7x@{HOST}:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://u:p@h.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'redis://:6379@{HOST}\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'redis://:Zq8Head/Tail7x@{HOST}:6379/0'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'redis://:Zq8SecondSynth7x@cache-01.corp.exampleco.internal:6379/0'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'redis://:Zq8Two7x@cache.exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'rtsp://admin:Zr7CamSynth7x@10.20.30.40:554/stream\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'sftp://deploy:Zq8RefSynth7x@{HOST}/home/svc@exampleco/drop'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'sftp://deploy:Zq8XmlSynth7x@{HOST}/drop'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'sftp://deploy:Zr7PathSynth7x@files.exampleco.nl/home/jan.devries@exampleco.nl/in'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'smtp://jan.devries@exampleco.nl:Zr7Mail7x@smtp.exampleco.nl:587'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'smtp://jan.devries@exampleco.nl:Zr7MailSynth7x@smtp.exampleco.nl:587'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'smtp://mailer:Zr7Dsn7x@smtp.exampleco.nl:587?from=noreply@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'smtp://mailer:Zr7DsnSynth7x@smtp.exampleco.nl:587?from=noreply@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'zq8schemesynth://deploy:Zr7SchemeSynth7x@{GIT}/path\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'cache.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'corp.midsynth.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db-01.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'frag.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'git.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'h.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'h1.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'h2.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'ldap.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'midsynth.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mq-01.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mq.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'npm.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'ora-01.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'smtp.exampleco.nl'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Tail7x@db-01.exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Tail7x@h2.corp'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zq8Pw7x@h.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = '_HOST@EXAMPLECO.NL'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'b@c.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'b@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'container@exampleco.dfs.core.windows.net'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'deploy@build.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan.devries@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'noreply@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'ops@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://root:password@prod-db.corp:5432/app\n")'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'DATABASE_URL=postgres://svc:pw5ab@db-01.exampleco.nl:5432/app",'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = '_TOKEN = "Zr7FileSynthHeadFileSynthTail7x"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'build.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'cache-01.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'corp.midsynth.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'db-02.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'frag.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'mq-01.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'ora-01.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'ora-02.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'proxy.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Oracle JDBC'
+path = 'tests/'
+reason = 'Example name or product/tool name misdetected as a person name'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Head@frag.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@api.exampleco.nl/v1/users/$USER@exampleco.nl/keys'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@git.exampleco.nl/x.git'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/"Zr7OraHeadSynth7x"@ora-01.exampleco.nl:1521/ORCL'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:u/p@(" costs one pass: an Oracle connect string and its descriptor are read no further than the next Oracle prefix.'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'mssql+pyodbc://app:admin@db.prod.internal/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Head@frag.corp.exampleco.internal/Pw3xTail@${DB_HOST}:5432/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgresql+asyncpg://app:postgres@db.prod.internal/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db.prod.internal'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'exampleco.nl'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'frag.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'feature-test@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'jan@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'db.prod.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'frag.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'USER@exampleco.nl'
+path = 'src/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'JDBC:ORACLE:THIN:u/p@(",'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8 Pw7x@mq.corp:5672/v'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8"Pw7x@mq.corp:5672/v'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8@frag.corp jan@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Head@{FRAGMENT}'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc_app:Zq8Head@{FRAGMENT}/Mid{stop}Tail7x@{HOST}:5672/vhost'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://u:p@h.nl/x,'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://ci:Zr7Pw7x@api.exampleco.nl/users/$USER@exampleco.nl/keys'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://ci:Zr7Pw7x@git.exampleco.nl/x.git'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@{GIT}'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@{GIT}/x.git'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:a/Zr7One7x@(DESCRIPTION=(ADDRESS=(HOST={HOST})"'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:b/Zr7Two7x@(DESCRIPTION=(ADDRESS=(HOST=db-02.corp)))'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/"Zr7Ora@frag.corp/Pw7x"@{HOST}:1521/ORCL\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:svc_app/"Zr7OraSynth7x\n"@{_ORA}:1521/ORCL'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = "jdbc:oracle:thin:u/\"p\"@(',"
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:u/p@(",'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:u/p@((((((((",'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:u/p@h.nl:1521/s,'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8Pw7x@db-01:port/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db-02.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'mq.corp'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'USER@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zq8SynthPw3x@api.exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zr7Ora@frag.corp'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zr7Ora@frag.exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Zr7Pw7x@api.exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'feature-test@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'owner-example@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'postgres@db.prod.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'tjan@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'db.prod.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@api.exampleco.nl/v1/users/feature-test@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'USER@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'x-test@mq-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://ci:Zr7Pw7x@api.exampleco.nl/u/a-test@exampleco.nl\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://ci:Zr7Pw7x@api.exampleco.nl/u/jan@exampleco.nl\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@api.exampleco.nl{path}\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:u/p@(" * 45_000 + " jan.devries@exampleco.nl\n"'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'api.exampleco.nl{path}\n'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'a-test@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://user:password@api.exampleco.nl/u/jan@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'password@api.exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Hj4wT@db-01.corp.exampleco.internal:5432/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8rT@corp.midsynth.internal>Kx7Lm2@mq-01.corp.exampleco.internal:5672/vhost'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8rT@'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Zq8rT@{piece}'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'generic-api-key'
+match = 'Xk9q7Zq8SyntheticPw3x'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'secret": ("matrix-secret",'
+path = 'tests/'
+reason = 'Test code: a dict literal keyed by finding kind, no literal value'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'Vfragment.midsynth.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'Vneighbour.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Xaddress@midsynth.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Xunplaced@exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Zq8rT@db-01'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:Rb4sGpLw@db-01.corp.exampleco.internal:5432/app'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'amqp://svc:Yt6mNcHd@mq-01.corp.exampleco.internal:5672/v'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'admin_password = "Klaus Mueller Zq8R7x"'
+path = 'openspec/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'admin_password = "Klaus Mueller Zq8R7x"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'credential: {found}"'
+path = 'tests/'
+reason = 'Test code: an assertion message built at run time, no literal value'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'vault.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'vault.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'smtp.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'files.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'pg.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'Wq8vKzQj@vault.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'Wq8vKzQj@vault.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'Wm3rT@corp.midsynth.internal'
+path = 'tests/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = 'Rb4sGpLw@vault.corp.exampleco.internal'
+path = 'tests/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
+[[allow]]
+rule_id = 'email'
+match = '2Jjan.devries@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'postgres://svc:6jQJy@db-77.corp.exampleco.internal/app'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'db-77.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'internal-hostname'
+match = 'kxqz.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic internal hostname in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = '6jQJy@kxqz.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Password and host of a synthetic connection string misdetected as an email address'
+
 [[allow]]
 rule_id = 'iban'
 match = 'NL91 ABNA 0417 1643 00'
@@ -608,6 +2244,18 @@ reason = 'Synthetic example email address in documentation or test fixture'
 rule_id = 'hardcoded-secret'
 match = 'API_KEY = "test-key-1234"'
 path = 'docs/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'TOKEN = "ghp_ABCDEFghijklmnop1234567890ABCDEF1234"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234"'
+path = 'tests/'
 reason = 'Synthetic secret value in documentation example or test fixture'
 
 [[allow]]

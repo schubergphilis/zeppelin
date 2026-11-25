@@ -10,6 +10,7 @@ No real person's data is used.
 import tempfile
 from pathlib import Path
 
+from tests import binary_samples
 from zeppelin.config import ZeppelinConfig
 from zeppelin.models import ScanContext, TLPLevel
 from zeppelin.plugins.regex_pii import (
@@ -557,7 +558,7 @@ class TestPluginConfig:
         plugin = RegexPiiPlugin()
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "data.bin"
-            p.write_bytes(b"\x00\x01\x02bsn123456782")
+            p.write_bytes(binary_samples.png("bsn 123456782"))
             ctx = ScanContext(root=Path(tmp), files=[Path("data.bin")])
             assert plugin.scan(ctx) == []
 

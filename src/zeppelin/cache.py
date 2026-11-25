@@ -39,13 +39,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zeppelin.fileutil import open_regular
+from zeppelin.fileutil import BINARY, TOO_LARGE, open_regular
 from zeppelin.models import Category, Finding, Severity
 from zeppelin.redaction import public_description, public_metadata
 
 logger = logging.getLogger(__name__)
 
-_CACHE_VERSION = 2
+_CACHE_VERSION = 4
 CACHE_FILENAME = ".zeppelin-cache.json"
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -71,19 +71,24 @@ _FINDING_KEYS = frozenset(
         "metadata",
     }
 )
-_ENTRY_KEYS = frozenset({"file_hash", "plugin_version", "config_hash", "findings"})
+_ENTRY_KEYS = frozenset({"file_hash", "plugin_version", "config_hash", "findings", "not_read"})
 _TOP_LEVEL_KEYS = frozenset({"version", "entries"})
+_CACHED_NOT_READ = (None, BINARY, TOO_LARGE)
 
 
 @dataclass(slots=True)
 class CacheEntry:
     """A cached result for one (file, plugin) pair, validated on lookup by
-    file_hash, plugin_version, and config_hash."""
+    file_hash, plugin_version, and config_hash.
+
+    ``not_read`` is why the plugin could not read the file, or None if it did.
+    """
 
     file_hash: str
     plugin_version: str
     config_hash: str
     findings: list[Finding]
+    not_read: str | None = None
 
 
 def compute_config_hash(config: dict[str, Any]) -> str:
@@ -117,6 +122,18 @@ class ScanCache:
 
         A hit requires matching file_hash, plugin_version, and config_hash.
         """
+        entry = self.lookup_entry(file_path, plugin_name, file_hash, plugin_version, config_hash)
+        return None if entry is None else entry.findings
+
+    def lookup_entry(
+        self,
+        file_path: str,
+        plugin_name: str,
+        file_hash: str,
+        plugin_version: str,
+        config_hash: str,
+    ) -> CacheEntry | None:
+        """Return the whole entry on hit (see ``lookup``), or None on miss."""
         file_entries = self._entries.get(file_path)
         if file_entries is None:
             return None
@@ -129,7 +146,7 @@ class ScanCache:
             or entry.config_hash != config_hash
         ):
             return None
-        return entry.findings
+        return entry
 
     def store(
         self,
@@ -139,6 +156,7 @@ class ScanCache:
         plugin_version: str,
         config_hash: str,
         findings: list[Finding],
+        not_read: str | None = None,
     ) -> None:
         """Store (or overwrite) a cache entry."""
         if file_path not in self._entries:
@@ -148,6 +166,7 @@ class ScanCache:
             plugin_version=plugin_version,
             config_hash=config_hash,
             findings=findings,
+            not_read=not_read,
         )
 
     def evict_missing_files(self, existing_files: set[str]) -> int:
@@ -199,6 +218,7 @@ class ScanCache:
                     "plugin_version": entry.plugin_version,
                     "config_hash": entry.config_hash,
                     "findings": [_finding_to_dict(f) for f in entry.findings],
+                    "not_read": entry.not_read,
                 }
 
         data = {"version": _CACHE_VERSION, "entries": entries}
@@ -503,6 +523,7 @@ def _entry_from_dict(file_path: Any, plugin_name: Any, data: Any) -> CacheEntry 
         and isinstance(plugin_version, str)
         and isinstance(config_hash, str)
         and isinstance(raw_findings, list)
+        and data["not_read"] in _CACHED_NOT_READ
     ):
         return None
     findings: list[Finding] = []
@@ -511,7 +532,7 @@ def _entry_from_dict(file_path: Any, plugin_name: Any, data: Any) -> CacheEntry 
         if finding is None:
             return None
         findings.append(finding)
-    return CacheEntry(file_hash, plugin_version, config_hash, findings)
+    return CacheEntry(file_hash, plugin_version, config_hash, findings, data["not_read"])
 
 
 def _finding_from_dict(data: Any, file_path: str, plugin_name: str) -> Finding | None:

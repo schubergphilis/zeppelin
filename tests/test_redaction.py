@@ -76,10 +76,15 @@ def _register_fixture_plugin():
 class TestMask:
     def test_masks_like_redacted_match(self):
         f = _finding()
-        assert mask(SECRET) == f.redacted_match() == "Zq8S************"
+        assert mask(SECRET) == f.redacted_match() == "****************"
 
-    @pytest.mark.parametrize("text", ["", "a", "abcd"])
-    def test_short_text_is_fully_masked(self, text):
+    def test_caller_cannot_ask_for_a_prefix(self):
+        # Text without a finding is masked before anything is known about it.
+        with pytest.raises(TypeError):
+            mask(SECRET, secret=False)
+
+    @pytest.mark.parametrize("text", ["", "a", "abcd", "abcdefg", "jan.devries@exampleco.nl"])
+    def test_text_of_any_length_is_fully_masked(self, text):
         assert mask(text) == "*" * len(text)
 
 
@@ -188,7 +193,13 @@ class TestScrubText:
     def test_own_match_is_masked_wherever_it_occurs(self):
         f = _finding()
         text = f"value {SECRET} seen twice: {SECRET}"
-        assert scrub_text(text, f) == "value Zq8S************ seen twice: Zq8S************"
+        assert scrub_text(text, f) == "value **************** seen twice: ****************"
+
+    def test_a_copy_of_the_match_shows_no_prefix_whatever_the_category(self):
+        # The prefix is printed once, as the redacted match.
+        f = _finding(category=Category.INFRASTRUCTURE, match="db-01.corp.exampleco.internal")
+        assert f.redacted_match() == "db-0" + "*" * 25
+        assert scrub_text("host db-01.corp.exampleco.internal", f) == "host " + "*" * 29
 
     def test_text_without_the_match_is_unchanged(self):
         assert scrub_text("Hardcoded secret (keyword + high-entropy value)", _finding()) == (
@@ -229,7 +240,7 @@ class TestPublicDescription:
 
     def test_description_embedding_the_match_is_masked(self):
         f = _finding(description=f"Found password {SECRET} in config")
-        assert public_description(f) == "Found password Zq8S************ in config"
+        assert public_description(f) == "Found password **************** in config"
 
     def test_empty_description(self):
         assert public_description(_finding(description="")) == ""
@@ -274,7 +285,7 @@ class TestPublicMetadata:
     def test_declared_key_holding_the_raw_match_is_masked(self):
         # Declaring a key public must not be enough to print the match.
         f = _finding(metadata={"note": SECRET})
-        assert public_metadata(f) == {"note": "Zq8S************"}
+        assert public_metadata(f) == {"note": "****************"}
 
     def test_declared_key_holding_a_credentialed_url_is_masked(self):
         f = _finding(
@@ -303,7 +314,7 @@ class TestPublicMetadata:
                 return f"holder({SECRET})"
 
         f = _finding(metadata={"note": _Holder()})
-        assert public_metadata(f) == {"note": "holder(Zq8S************)"}
+        assert public_metadata(f) == {"note": "holder(****************)"}
 
     def test_scalars_under_declared_keys_keep_their_type(self):
         f = _finding(metadata={"note": 4.5, "nested": True})

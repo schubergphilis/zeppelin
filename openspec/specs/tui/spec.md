@@ -709,3 +709,77 @@ When `--org-config` is not supplied, this requirement does not apply: no org dir
 - **THEN** the entry does not appear as a local row (excluded by this requirement)
 - **AND** the entry does not appear in the org-level-allow-entries section either, because that section is populated from findings the current scan matched to an org entry, not from the org file's contents directly — the same visibility rule that already applies to a non-matching org entry when the org config directory is not nested or coincident at all
 
+### Requirement: repository-text-shown-as-written
+
+Every TUI screen SHALL show text that comes from the scanned repository, its configuration or an allow file in the terminal-safe spelling (`shared-data-models` / `terminal-safe-spelling`) and SHALL NOT read it as markup: it cannot style the screen, add a link that runs an action, or stop a screen from rendering.
+
+#### Rule: what is covered
+
+The results table and its status bar, the finding inspector (title, source context, match, details, metadata, allow-list status), the allow-list dialog (finding summary, scope options), the allow-list management screen (rows, group headers, detail bar, edit and delete dialogs), the list values and option values of the settings screen, and notifications that quote such text.
+
+#### Rule: what stays exact
+
+A revealed match SHALL be shown exactly as matched apart from the escapes of the terminal-safe spelling, brackets and backslashes included. Source context lines are shown with tabs expanded. What the TUI writes to an allow file or to `.zeppelin.toml` is unaffected.
+
+#### Rule: edit fields
+
+A value loaded into an edit field (an allow entry's reason, a settings list item, a string option) is shown in the terminal-safe spelling. Submitted as it was shown, it SHALL stand for the stored value itself, so confirming without typing never changes what is stored, control characters included. Once the user changes the text, the field is saved as typed: an escape left in it is saved as its literal text (`\x1b` as a backslash, `x`, `1`, `b`), not as the control character.
+
+#### Scenario: inspector for a finding with hostile fields
+
+- **GIVEN** a finding whose rule id, description, metadata values and allow reason contain ESC, a newline, U+202E and `[bold red]B[/bold red] [/]`, in a file whose source lines contain them too
+- **WHEN** the user opens the finding inspector
+- **THEN** the screen renders and writes none of those characters to the terminal
+- **AND** each field is one line that shows the escapes and the brackets as text
+
+#### Scenario: file path that reads as a closing markup tag
+
+- **GIVEN** a finding in the file `]name.env` inside the directory `dir[`
+- **WHEN** the results table is shown
+- **THEN** the File:Line cell and the status bar read `dir[/]name.env:1`
+
+#### Scenario: revealed match with markup
+
+- **GIVEN** a finding whose match is `[bold red]B[/bold red] [/] \[x]`
+- **WHEN** the user reveals it in the results table
+- **THEN** the Match cell shows exactly that text
+
+#### Scenario: allow entry with hostile fields
+
+- **GIVEN** a `.zeppelin-allow` entry whose rule id, match, reason and path contain ESC and `[/]`
+- **WHEN** the user opens the allow-list management screen, moves to the entry and opens the delete confirmation
+- **THEN** the table, the detail bar and the dialog show the escapes and the brackets as text
+
+#### Scenario: confirming an edit without typing
+
+- **GIVEN** an allow entry whose reason contains a tab and ESC, or a settings list item `vendor`, ESC, `[2J/**`
+- **WHEN** the user opens it for editing and confirms without typing
+- **THEN** the allow file, or the list handed back by the editor, holds exactly the value it held before
+
+#### Scenario: changing a value that was shown escaped
+
+- **GIVEN** an allow entry whose reason is `old`, ESC, `esc`
+- **WHEN** the user opens it for editing, appends `!` and confirms
+- **THEN** the stored reason is the literal text `old\x1besc!`
+
+### Requirement: scan-results-files-not-read-line
+
+The scan results screen SHALL show one line above the findings table when the scan result lists files that were not read, with the wording of the CLI line without its `--verbose` hint (for example `3 files not read: 2 binary, 1 over the size limit`). The line SHALL NOT be shown when every file was read. It is informational: it is not styled as a warning and SHALL NOT change the displayed TLP level, the finding counts, or any interaction.
+
+#### Scenario: line shown
+
+- GIVEN a scan result that lists two binary files and one file over a size limit
+- WHEN the results screen is displayed
+- THEN a line reads `3 files not read: 2 binary, 1 over the size limit`
+
+#### Scenario: no line when every file was read
+
+- GIVEN a scan result with an empty list of files that were not read
+- WHEN the results screen is displayed
+- THEN no such line is rendered
+
+#### Scenario: line shown without findings
+
+- GIVEN a scan result with no findings that lists one binary file
+- WHEN the results screen is displayed
+- THEN the line reads `1 file not read: 1 binary` and the TLP level shown is GREEN

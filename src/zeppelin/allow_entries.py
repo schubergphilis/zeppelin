@@ -42,6 +42,7 @@ from zeppelin.allowlist import (
 )
 from zeppelin.models import Finding
 from zeppelin.pathutil import excludes_whole_tree
+from zeppelin.redaction import mask
 
 logger = logging.getLogger(__name__)
 
@@ -268,21 +269,18 @@ def mark_stale_entries(
 # ---------------------------------------------------------------------------
 
 
-def redact_match(match: object, visible_chars: int = 4) -> str:
-    """Return the match with most characters replaced by asterisks.
+def redact_match(match: object) -> str:
+    """Return the match of an allow entry as asterisks, one per character.
 
-    Standalone version of ``Finding.redacted_match`` for use with
-    ``AllowEntry`` objects that do not carry a Finding reference.
+    An entry names a rule, not a category, so nothing says its match is not a
+    credential: no prefix is shown (see ``zeppelin.redaction.mask``).
 
     A value that is not a string — a hand-written ``match = 123456782`` in an
     entry that failed validation — is redacted as its text rendering rather
     than raising, so one mistyped entry cannot take down a screen or report
     that lists it.
     """
-    match = field_text(match)
-    if len(match) <= visible_chars:
-        return "*" * len(match)
-    return match[:visible_chars] + "*" * (len(match) - visible_chars)
+    return mask(field_text(match))
 
 
 # ---------------------------------------------------------------------------

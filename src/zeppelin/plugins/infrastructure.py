@@ -504,7 +504,7 @@ class InfrastructurePlugin:
     """
 
     name = "infrastructure"
-    version = "0.2.3"
+    version = "0.2.4"
     categories: ClassVar[list[Category]] = [Category.INFRASTRUCTURE]
 
     def __init__(self) -> None:

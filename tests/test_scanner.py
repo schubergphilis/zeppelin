@@ -2025,7 +2025,7 @@ class TestScannerTiming:
         context = ScanContext(root=root, files=file_paths)
         cache = ScanCache()
         scanner = self._make_scanner()
-        findings, timings, _errors = scanner._run_plugins(plugins, context, cache)
+        findings, timings, _errors, _not_read = scanner._run_plugins(plugins, context, cache)
         return findings, timings
 
     def test_one_entry_per_executed_plugin(self, tmp_path):
@@ -2615,7 +2615,7 @@ class TestPluginErrorRecording:
         context = ScanContext(root=Path(tmp_dir), files=[Path("fake.txt")])
         cache = ScanCache()
         scanner = Scanner(ZeppelinConfig(), cache_mode="off")
-        return scanner._run_plugins(plugins, context, cache)
+        return scanner._run_plugins(plugins, context, cache)[:3]
 
     def test_raising_plugin_recorded_in_plugin_errors(self, tmp_path):
         """SPEC plugin-error-recording/non-fatal-plugin-exception-is-recorded."""

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from zeppelin.allow_entries import (
     AllowEntry,
     apply_removals,
@@ -647,7 +649,10 @@ class TestMarkStaleEntries:
 
 
 class TestRedactMatch:
-    """redact_match replaces most characters with asterisks."""
+    """redact_match replaces every character with an asterisk.
+
+    An allow entry names a rule, not a category: its match may be a credential.
+    """
 
     def test_short_string_fully_masked(self):
         assert redact_match("abc") == "***"
@@ -655,13 +660,16 @@ class TestRedactMatch:
     def test_exactly_four_chars_fully_masked(self):
         assert redact_match("abcd") == "****"
 
-    def test_string_longer_than_four_shows_first_four(self):
+    def test_string_longer_than_four_shows_no_prefix(self):
         result = redact_match("abcde12345")
-        assert result.startswith("abcd")
+        assert not result.startswith("a")
 
-    def test_tail_is_all_asterisks(self):
+    def test_is_all_asterisks(self):
         result = redact_match("abcde12345")
-        assert result == "abcd******"
+        assert result == "**********"
+
+    def test_long_string_shows_no_prefix(self):
+        assert redact_match("ghp_" + "a1B2" * 9) == "*" * 40
 
     def test_length_preserved(self):
         original = "f4k3_s3cr3t_v4lu3"
@@ -674,13 +682,9 @@ class TestRedactMatch:
     def test_one_char_returns_single_asterisk(self):
         assert redact_match("x") == "*"
 
-    def test_visible_chars_parameter_respected(self):
-        result = redact_match("abcdefgh", visible_chars=2)
-        assert result == "ab******"
-
-    def test_visible_chars_zero_fully_masked(self):
-        result = redact_match("abcdef", visible_chars=0)
-        assert result == "******"
+    def test_caller_cannot_ask_for_visible_characters(self):
+        with pytest.raises(TypeError):
+            redact_match("abcdefgh", visible_chars=2)
 
 
 # ---------------------------------------------------------------------------
