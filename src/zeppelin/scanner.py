@@ -14,7 +14,7 @@ from pathlib import Path
 
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.cache import CACHE_FILENAME, ScanCache, compute_config_hash, compute_file_hash
-from zeppelin.config import ZeppelinConfig, symlink_on_named_path
+from zeppelin.config import ZeppelinConfig, suppressing_option, symlink_on_named_path
 from zeppelin.fileutil import UNREADABLE, is_regular_file, record_unread
 from zeppelin.models import (
     NOT_READ_REASONS,
@@ -318,6 +318,7 @@ class Scanner:
         # before context adjustment writes them, so a value printed under one
         # of those names always comes from the pipeline.
         discard_reserved(findings)
+        findings, list_suppressed = self._split_list_suppressed(findings)
 
         # Evict entries for files that no longer exist (skip when an explicit
         # file set was supplied — single-file or diff mode — because the list is
@@ -351,6 +352,7 @@ class Scanner:
         with _phase("classification"):
             active, suppressed = self._filter_by_confidence(findings)
             tlp_level = self._classify(active)
+        suppressed.extend(list_suppressed)
 
         total_seconds = time.perf_counter() - scan_start
 
@@ -727,6 +729,31 @@ class Scanner:
             for fp, reasons in sorted(not_read.items())
         ]
         return all_findings, timings, errors, files_not_read
+
+    def _split_list_suppressed(
+        self, findings: list[Finding]
+    ) -> tuple[list[Finding], list[Finding]]:
+        """Split off the findings a plugin marked as suppressed by a suppression list.
+
+        Returns the other findings and the marked ones, the latter with trust
+        level SUPPRESSED and one per id. Done before any deduplication: a
+        marked finding must never win over another plugin's unmarked finding
+        of the same value, which may even share its id (gitleaks and
+        secrets_regex have rule ids in common). A marked finding whose id an
+        unmarked finding has is dropped, so ids stay unique in the result.
+        """
+        marked = [f for f in findings if suppressing_option(f) is not None]
+        if not marked:
+            return findings, []
+        kept = [f for f in findings if suppressing_option(f) is None]
+        kept_ids = {f.id for f in kept}
+        by_id: dict[str, Finding] = {}
+        for finding in marked:
+            if finding.id not in kept_ids:
+                by_id.setdefault(finding.id, finding)
+        for finding in by_id.values():
+            finding.trust_level = TrustLevel.SUPPRESSED
+        return kept, list(by_id.values())
 
     def _deduplicate(self, findings: list[Finding]) -> list[Finding]:
         """Remove duplicate findings (same id from overlapping plugins).

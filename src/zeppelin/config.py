@@ -22,6 +22,7 @@ from zeppelin import gitutil
 from zeppelin.cache import CACHE_FILENAME
 
 if TYPE_CHECKING:
+    from zeppelin.models import Finding
     from zeppelin.plugins.base import ConfigOption
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,14 @@ TRUSTED_LAYER_ONLY_OPTIONS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# Suppression lists: list options whose entries make the plugin set a finding
+# aside because of its value. The plugin returns such a finding with the
+# boolean True in its metadata under the option's key (see suppressing_option).
+SUPPRESSION_LISTS: dict[str, tuple[str, ...]] = {
+    "gitleaks": ("suppress_placeholder_values",),
+    "structured_pii": ("false_positive_hints",),
+}
+
 # Additive fields whose repository entries are edited apart from the merged
 # list (the settings screen's technical-terms editor), so ``load_config``
 # records them in ``ZeppelinConfig.repo_list_entries``.
@@ -61,6 +70,18 @@ _REPO_TRACKED_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
 
 class ZeppelinConfigError(Exception):
     """Raised for configuration errors (parse failures, invalid values)."""
+
+
+def suppressing_option(finding: "Finding") -> str | None:
+    """TOML path of the suppression list that suppressed *finding*, or None.
+
+    Only the boolean True counts, and only under a list of the plugin that
+    produced the finding: anything else leaves it an ordinary finding.
+    """
+    for key in SUPPRESSION_LISTS.get(finding.plugin, ()):
+        if finding.metadata.get(key) is True:
+            return f"plugins.{finding.plugin}.{key}"
+    return None
 
 
 @dataclass(slots=True)

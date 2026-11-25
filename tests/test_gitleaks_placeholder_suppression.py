@@ -3,8 +3,8 @@
 Real-world trigger: gitleaks' hashicorp-tf-password rule was matching
 "REDACTED" in sanitised Terraform files. Any finding whose matched value,
 after stripping surrounding quotes and whitespace, appears in the
-suppress_placeholder_values list must be dropped before it enters the
-pipeline.
+suppress_placeholder_values list must be returned marked, so that the
+pipeline reports it as suppressed and not as an active finding.
 
 Design under test
 -----------------
@@ -18,6 +18,7 @@ Design under test
 """
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -67,6 +68,11 @@ def _make_run(report_data, *, returncode: int = 1):
         return result
 
     return fake_run
+
+
+def _marked(findings) -> list[bool]:
+    """Per finding, whether the placeholder list marked it as suppressed."""
+    return [f.metadata.get("suppress_placeholder_values") is True for f in findings]
 
 
 def _tf_item(match_value: str) -> dict:
@@ -200,7 +206,7 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings = plugin.scan(context)
 
-        assert findings == []
+        assert _marked(findings) == [True]
 
     # SPEC plugins-gitleaks/placeholder-suppression: case-insensitive match
     def test_default_suppresses_lowercase_redacted(self, tmp_path):
@@ -214,7 +220,7 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings = plugin.scan(context)
 
-        assert findings == []
+        assert _marked(findings) == [True]
 
     # SPEC plugins-gitleaks/placeholder-suppression: (default blocklist — CHANGEME integration)
     def test_default_suppresses_changeme(self, tmp_path):
@@ -228,7 +234,7 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings = plugin.scan(context)
 
-        assert findings == []
+        assert _marked(findings) == [True]
 
     # SPEC plugins-gitleaks/placeholder-suppression: (default blocklist — PLACEHOLDER integration)
     def test_default_suppresses_placeholder(self, tmp_path):
@@ -242,7 +248,7 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings = plugin.scan(context)
 
-        assert findings == []
+        assert _marked(findings) == [True]
 
     # SPEC plugins-gitleaks/placeholder-suppression: real secret not suppressed
     def test_real_value_not_suppressed(self, tmp_path):
@@ -259,6 +265,7 @@ class TestSuppressPlaceholderValuesIntegration:
 
         assert len(findings) == 1
         assert findings[0].match == '"xK9#mP2$vL5@nQ8"'
+        assert _marked(findings) == [False]
 
     # SPEC plugins-gitleaks/placeholder-suppression: custom list replaces defaults
     def test_custom_list_suppresses_custom_suppresses_not_redacted(self, tmp_path):
@@ -283,8 +290,8 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings_redacted = plugin.scan(context)
 
-        assert findings_custom == [], "CUSTOM_PLACEHOLDER should be suppressed"
-        assert len(findings_redacted) == 1, "REDACTED not in custom list — should pass through"
+        assert _marked(findings_custom) == [True], "CUSTOM_PLACEHOLDER should be suppressed"
+        assert _marked(findings_redacted) == [False], "REDACTED is not in the custom list"
 
     # SPEC plugins-gitleaks/placeholder-suppression: empty list disables suppression
     def test_empty_list_disables_suppression_via_scan(self, tmp_path):
@@ -303,10 +310,12 @@ class TestSuppressPlaceholderValuesIntegration:
 
         assert len(findings) == 1
         assert findings[0].match == '"REDACTED"'
+        assert _marked(findings) == [False]
 
-    # SPEC plugins-gitleaks/placeholder-suppression: only placeholders dropped
-    def test_only_placeholder_findings_are_dropped(self, tmp_path):
-        """Suppression is per-finding: real findings in the same report survive."""
+    # SPEC plugins-gitleaks/placeholder-suppression: only placeholder findings dropped
+    # from mixed report
+    def test_only_placeholder_findings_are_marked(self, tmp_path):
+        """Suppression is per-finding: only the placeholder is marked."""
         data = [
             _tf_item('"REDACTED"'),  # should be suppressed
             {
@@ -332,8 +341,60 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings = plugin.scan(context)
 
-        assert len(findings) == 1
-        assert findings[0].rule_id == "github-pat"
+        assert [f.rule_id for f in findings] == ["hashicorp-tf-password", "github-pat"]
+        assert _marked(findings) == [True, False]
+
+    # SPEC plugins-gitleaks/placeholder-suppression: a placeholder finding in an excluded file
+    def test_placeholder_in_a_file_out_of_scope_is_not_returned(self, tmp_path):
+        data = [_tf_item('"REDACTED"')]
+        plugin = GitleaksPlugin()
+        context = ScanContext(root=tmp_path, files=[Path("deploy.sh")])
+
+        with (
+            patch(_PATCH_WHICH, return_value=_BINARY),
+            patch(_PATCH_RUN, side_effect=_make_run(data)),
+        ):
+            findings = plugin.scan(context)
+
+        assert findings == []
+
+    # SPEC plugins-gitleaks/placeholder-suppression: a placeholder finding in a scan result
+    def test_placeholder_finding_in_a_scan_result(self, tmp_path):
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.models import TLPLevel
+        from zeppelin.scanner import Scanner
+
+        (tmp_path / "infrastructure").mkdir()
+        (tmp_path / "infrastructure" / "main.tf").write_text('password = "CHANGEME"\n')
+        config = ZeppelinConfig(plugins_enabled=["gitleaks"])
+
+        with (
+            patch(_PATCH_WHICH, return_value=_BINARY),
+            patch(_PATCH_RUN, side_effect=_make_run([_tf_item('"CHANGEME"')])),
+        ):
+            result = Scanner(config, cache_mode="off").scan(tmp_path)
+
+        assert result.counts["active"] == 0
+        assert result.counts["suppressed"] == 1
+        assert result.tlp_level is TLPLevel.GREEN
+
+    # SPEC plugins-gitleaks/placeholder-suppression: a placeholder finding under a lossy file name
+    def test_placeholder_under_a_lossy_file_name_keeps_the_mark(self, tmp_path):
+        name = os.fsdecode(b"caf\xe9.tf")
+        (tmp_path / name).write_text('password = "REDACTED"\n')
+        lossy = os.fsencode(name).decode("utf-8", "replace")
+        data = [{**_tf_item('"REDACTED"'), "File": lossy, "StartLine": 1}]
+        plugin = GitleaksPlugin()
+        context = ScanContext(root=tmp_path, files=[Path(name)])
+
+        with (
+            patch(_PATCH_WHICH, return_value=_BINARY),
+            patch(_PATCH_RUN, side_effect=_make_run(data)),
+        ):
+            findings = plugin.scan(context)
+
+        assert [f.file_path for f in findings] == [name]
+        assert _marked(findings) == [True]
 
     # SPEC plugins-gitleaks/placeholder-suppression: REDACTED suppressed (single-quoted)
     def test_single_quoted_value_suppressed(self, tmp_path):
@@ -348,7 +409,7 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings = plugin.scan(context)
 
-        assert findings == []
+        assert _marked(findings) == [True]
 
     # SPEC plugins-gitleaks/placeholder-suppression: REDACTED suppressed (unquoted)
     def test_unquoted_value_suppressed(self, tmp_path):
@@ -363,7 +424,7 @@ class TestSuppressPlaceholderValuesIntegration:
         ):
             findings = plugin.scan(context)
 
-        assert findings == []
+        assert _marked(findings) == [True]
 
 
 # ---------------------------------------------------------------------------

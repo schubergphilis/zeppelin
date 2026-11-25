@@ -23,7 +23,7 @@ from textual.widgets import (
 
 from zeppelin.allow_entries import AllowEntry
 from zeppelin.allowlist import apply_allow_list
-from zeppelin.config import ZeppelinConfig
+from zeppelin.config import ZeppelinConfig, suppressing_option
 from zeppelin.models import (
     Finding,
     ScanResult,
@@ -89,6 +89,11 @@ def _summary_line(result: ScanResult) -> str:
         f"{counts['allowed']} accepted, "
         f"{counts['suppressed']} suppressed"
     )
+
+
+def _below_threshold(suppressed: list[Finding]) -> list[Finding]:
+    """The suppressed findings an allow entry can cover: not those a suppression list set aside."""
+    return [f for f in suppressed if suppressing_option(f) is None]
 
 
 def _finding_in_scope(finding: Finding, scope_path: str | None) -> bool:
@@ -1789,7 +1794,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         mark_stale_entries(
             self._entries,
             self.result.findings,
-            self.result.suppressed,
+            _below_threshold(self.result.suppressed),
             self.scan_path,
         )
 
@@ -2261,7 +2266,10 @@ class AllowListManagementScreen(ZeppelinScreen):
             # adding a missing reason can make an INVALID entry live, and its
             # coverage, stale mark and the warning line must say so.
             mark_stale_entries(
-                [entry], self.result.findings, self.result.suppressed, self.scan_path
+                [entry],
+                self.result.findings,
+                _below_threshold(self.result.suppressed),
+                self.scan_path,
             )
             self._refresh_allow_warning()
             self._rebuild_table()

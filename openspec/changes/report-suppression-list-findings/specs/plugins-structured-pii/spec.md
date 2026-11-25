@@ -35,8 +35,8 @@ Because the value is processed as without the hint, the findings that follow it 
 
 #### Scenario: a hint does not create a finding
 
-- GIVEN false_positive_hints configured to ["acme"]
-- AND a JSON file with key "name" and a value holding "acme" that the plugin's placeholder rules reject without the hint
+- GIVEN false_positive_hints configured to ["system"]
+- AND a JSON file with key "name" and value "System", which the plugin's placeholder rules reject without the hint
 - WHEN the plugin scans
 - THEN no finding is produced for that value
 
