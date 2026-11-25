@@ -736,9 +736,110 @@ class TestResultsScreenWithFindings:
                 table = app.screen.query_one("#results-table", DataTable)
                 cell = table.get_cell("0", "match")
                 assert "t0p_s3cr3t_p4ssphr4s3" not in str(cell)
-                # The first four characters are visible; the rest are asterisks.
-                assert "t0p_" in str(cell)
-                assert "*" in str(cell)
+                # A credential: no character is visible, only asterisks.
+                assert str(cell) == "*" * 21
+
+        _run(_test())
+
+    @pytest.mark.parametrize("length", [1, 2, 5, 8, 12, 40])
+    def test_secret_shows_no_character_until_revealed(self, length):
+        """Masked: asterisks only, whatever the length. Revealed: the exact match."""
+
+        async def _test():
+            from textual.widgets import DataTable, Static
+
+            from zeppelin.tui.dialogs import AllowListDialog, FindingInspectorScreen
+
+            secret = ("Xk9q7" + "Zq8SyntheticPw3x" * 3)[:length]
+            result = _result(TLPLevel.RED, findings=[_finding(match=secret)])
+            app = self._make_app(result)
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                results = app.screen
+                table = results.query_one("#results-table", DataTable)
+                assert table.get_cell("0", "match") == "*" * length
+
+                # The allow-list dialog names the finding by its masked match.
+                await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                summary = str(app.screen.query_one("#allowlist-finding-summary", Static).render())
+                assert f'"{"*" * length}"' in summary
+                if length > 1:
+                    assert secret[:2] not in summary
+                await pilot.press("escape")
+                await pilot.pause()
+                assert app.screen is results
+
+                await pilot.press("m")
+                await pilot.pause()
+                assert table.get_cell("0", "match") == secret
+
+                # The inspector is the review surface: the exact match.
+                await pilot.press("enter")
+                await pilot.pause()
+                assert isinstance(app.screen, FindingInspectorScreen)
+                texts = [str(w.render()) for w in app.screen.query(Static)]
+                assert f"  {secret}" in texts
+
+        _run(_test())
+
+    @pytest.mark.parametrize(
+        ("match", "masked"),
+        [
+            ("Anna", "****"),
+            ("123456782", "12*******"),
+            ("Jan de Vries", "Jan*********"),
+            ("jan.devries@exampleco.nl", "jan.********************"),
+        ],
+    )
+    def test_other_categories_show_the_scaled_prefix_until_revealed(self, match, masked):
+        async def _test():
+            from textual.widgets import DataTable
+
+            finding = _finding(rule_id="pii-rule", category=Category.PII, match=match)
+            result = _result(TLPLevel.AMBER, findings=[finding])
+            app = self._make_app(result)
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                table = app.screen.query_one("#results-table", DataTable)
+                assert table.get_cell("0", "match") == masked
+                await pilot.press("m")
+                await pilot.pause()
+                assert table.get_cell("0", "match") == match
+
+        _run(_test())
+
+    def test_piece_of_a_secret_shows_no_character_until_revealed(self):
+        """A host-shaped piece of a password, reported on the line of the secret."""
+
+        async def _test():
+            from textual.widgets import DataTable
+
+            from zeppelin.scanner import mark_secret_lines
+
+            piece = "corp.midsynth.internal"
+            findings = [
+                _finding(rule_id="connection-string", match=f"amqp://svc:Zq8rT@{piece}>x@mq"),
+                _finding(
+                    rule_id="internal-hostname", category=Category.INFRASTRUCTURE, match=piece
+                ),
+            ]
+            mark_secret_lines(findings)
+            app = self._make_app(_result(TLPLevel.RED, findings=findings))
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                results = app.screen
+                table = results.query_one("#results-table", DataTable)
+                idx = next(
+                    i
+                    for i, f in enumerate(results._sorted_findings)
+                    if f.rule_id == "internal-hostname"
+                )
+                assert table.get_cell(str(idx), "match") == "*" * len(piece)
+                await pilot.press("M")
+                await pilot.pause()
+                assert table.get_cell(str(idx), "match") == piece
 
         _run(_test())
 
@@ -2450,9 +2551,8 @@ class TestCredentialedUrlInResultsAndInspector:
 
                 # --- its INFRASTRUCTURE sibling ----------------------------
                 host_idx = await self._put_cursor_on(pilot, results, "connection-string-host")
-                assert table.get_cell(str(host_idx), "match") == "db-0" + "*" * (
-                    len(self.HOST) - 4
-                )
+                # On the line of the credential: no character of it is shown.
+                assert table.get_cell(str(host_idx), "match") == "*" * len(self.HOST)
                 await pilot.press("m")
                 await pilot.pause()
                 assert table.get_cell(str(host_idx), "match") == self.HOST
@@ -3164,10 +3264,11 @@ class TestAllowListManagementScreen:
                 await pilot.pause()
                 table = app.screen.query_one("#allowmgmt-table", DataTable)
                 match_cell = str(table.get_cell("entry-0", "match"))
-                # The raw match must not appear; first 4 chars may be visible
-                assert "fake" in match_cell
-                assert "*" in match_cell
-                assert "example.com" not in match_cell
+                # An entry names a rule, not a category: no character is visible.
+                assert match_cell == "*" * len("fake@example.com")
+                await pilot.press("m")
+                await pilot.pause()
+                assert str(table.get_cell("entry-0", "match")) == "fake@example.com"
 
         _run(_test())
 
@@ -3717,8 +3818,7 @@ class TestAllowListManagementInlineEntries:
                 assert table.row_count >= 2
                 # The inline entry row should exist
                 match_cell = str(table.get_cell("inline-0", "match"))
-                assert "fake" in match_cell  # first 4 chars visible
-                assert "*" in match_cell  # rest masked
+                assert match_cell == "*" * len("fake@example.com")
 
         _run(_test())
 
@@ -3923,8 +4023,7 @@ class TestAllowListManagementOrgEntries:
                 table = app.screen.query_one("#allowmgmt-table", DataTable)
                 assert table.row_count >= 2  # org header + one entry
                 match_cell = str(table.get_cell("org-0", "match"))
-                assert "1234" in match_cell  # first 4 chars visible
-                assert "*" in match_cell  # rest masked
+                assert match_cell == "*" * len("123456789012")
 
         _run(_test())
 
@@ -4069,10 +4168,9 @@ class TestZeppelinAppOrgConfig:
                 table = app.screen.query_one("#allowmgmt-table", DataTable)
                 header_cell = str(table.get_cell("header-org", "rule"))
                 assert "Org-level allow entries (read-only)" in header_cell
-                # The first 4 chars of the match should be visible, the rest masked.
+                # The match is there, masked: one asterisk per character.
                 match_cell = str(table.get_cell("org-0", "match"))
-                assert "tui_" in match_cell
-                assert "*" in match_cell
+                assert match_cell == "*" * len("tui_org_allowed_value")
 
         _run(_test())
 
@@ -4141,7 +4239,7 @@ class TestZeppelinAppOrgConfig:
                 header_cell = str(table.get_cell("header-org", "rule"))
                 assert "Org-level allow entries (read-only)" in header_cell
                 match_cell = str(table.get_cell("org-0", "match"))
-                assert "org_" in match_cell
+                assert match_cell == "*" * len("org_guard_secret_value")
 
         _run(_test())
 

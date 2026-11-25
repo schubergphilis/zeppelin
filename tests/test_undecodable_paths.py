@@ -238,9 +238,11 @@ class TestFindingId:
         assert _finding("src/app.py").display_path == "src/app.py"
 
     def test_redacted_match_is_valid_utf8(self) -> None:
-        redacted = _finding(KEYSTORE_RAW, match="\udcfc" + "abcdefgh").redacted_match()
+        finding = _finding(KEYSTORE_RAW, match="\udcfc" + "abcdefghijkl")
+        finding.category = Category.INFRASTRUCTURE
+        redacted = finding.redacted_match()
         redacted.encode("utf-8")
-        assert redacted.startswith("\\xfc")
+        assert redacted == "\\xfc" + "*" * 12
 
 
 class TestCacheFile:
@@ -1283,7 +1285,7 @@ class TestReportProjectionAndPrintableNames:
             }
             assert finding["description"].startswith("Synthetic token rule. [gitleaks reported")
             assert _AMBIGUITY_NOTE in finding["description"]
-            assert finding["match_redacted"] == "ghp_" + "*" * 36
+            assert finding["match_redacted"] == "*" * 40
 
     def test_sarif_keeps_the_note_and_the_printable_name(self, twins: Path, xdg: Path) -> None:
         proc = _zeppelin("scan", ".", "--no-cache", "--format", "sarif", cwd=twins, xdg=xdg)

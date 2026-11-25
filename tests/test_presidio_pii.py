@@ -2258,8 +2258,8 @@ class TestDebugLogsMaskMatchedText:
         assert {f.match for f in findings} >= {"Klaus Mueller", "Jan de Vries"}
 
         # The tier line is still there to debug with — masked.
-        assert "PERSON 'Klau*********' assigned Tier" in caplog.text
-        assert "PERSON 'Jan ********' assigned Tier" in caplog.text
+        assert "PERSON 'Kla**********' assigned Tier" in caplog.text
+        assert "PERSON 'Jan*********' assigned Tier" in caplog.text
         assert "Mueller" not in caplog.text
         assert "de Vries" not in caplog.text
 
@@ -2272,7 +2272,7 @@ class TestDebugLogsMaskMatchedText:
         penalty = [r for r in caplog.records if "hint penalty" in r.getMessage()]
         assert penalty, "expected the hint penalty to be logged"
         assert all("Klaus Mueller" not in r.getMessage() for r in penalty)
-        assert "PERSON 'Klau*********'" in penalty[0].getMessage()
+        assert "PERSON 'Kla**********'" in penalty[0].getMessage()
 
 
 class TestRejectionLogsMaskMatchedText:
@@ -2288,10 +2288,10 @@ class TestRejectionLogsMaskMatchedText:
     @pytest.mark.parametrize(
         ("entity_type", "text", "span", "logged"),
         [
-            # Single-word PERSON.
-            ("PERSON", "Thanks, Mueller", "Mueller", "'Muel***'"),
+            # Single-word PERSON: seven characters, none shown.
+            ("PERSON", "Thanks, Mueller", "Mueller", "'*******'"),
             # Fails name validation.
-            ("PERSON", "Reviewed by Klaus_Mueller2", "Klaus_Mueller2", "'Klau**********'"),
+            ("PERSON", "Reviewed by Klaus_Mueller2", "Klaus_Mueller2", "'Kla***********'"),
             # Fails location validation.
             ("LOCATION", "TZ=Europe/Amsterdam", "Europe/Amsterdam", "'Euro************'"),
         ],

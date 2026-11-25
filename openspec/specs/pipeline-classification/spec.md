@@ -240,3 +240,53 @@ REVIEW findings participate in classification but are flagged for human verifica
 #### Known tradeoff: REVIEW findings may be false positives
 
 REVIEW findings affect TLP classification even though they need human verification. This means a false positive at REVIEW confidence can cause an overly restrictive TLP level. This is by design: when in doubt, flag it. A false positive that a human can dismiss is better than a false negative that nobody sees.
+
+### Requirement: secret-line-masking
+
+The system SHALL flag every finding that is reported where a RED finding is, so that reports mask it completely (`shared-data-models` / `redacted-match-display`). Two findings are in the same place when they have the same file and commit and either the same line number or, for at least one of them, no line number. The flag SHALL change masking only: the finding is still reported, with its own category, confidence, trust level and TLP level.
+
+#### Rule: why the line
+
+A detector that reads a credential on its own terms reports a piece of it under another category: a host-shaped or address-shaped run of characters inside a password. Masked as what it claims to be, that finding would print a prefix of the password. A finding carries no column, so the line is the finest position on which two findings can be compared; a finding without a line number can be anywhere in its file. Comparing matched text instead would rely on the detectors having cut the credential at the right place, which is what has failed when a piece of it is reported separately.
+
+#### Rule: when the flag is set
+
+The flag SHALL be computed on every scan from everything the plugins returned, fresh or replayed from the cache, before any finding is dropped. A RED finding therefore counts whether it ends up active, allow-listed or suppressed. The flag SHALL NOT be stored in the scan cache and SHALL NOT appear in any output; its only effect is the masked match.
+
+#### Boundary: what this does not cover
+
+- A credential that no detector reports as RED. A piece of it reported under another category keeps the prefix of its own category (at most four characters, at most a quarter). A scheme-less `user:password@host` is the known case: the password and host are reported as an e-mail address.
+- A piece of a credential on another line than the one the RED finding is reported on: a private key block, a value continued over several lines.
+- The same value in another file, or in another commit of the same file.
+- Text logged before it is a finding (a candidate a plugin rejects), which is masked by category alone.
+
+#### Scenario: host-shaped piece of a password
+
+- GIVEN a line holding "amqp://svc:Zq8rT@corp.midsynth.internal>Kx7Lm2@mq-01.corp.exampleco.internal:5672/vhost", reported as a `connection-string` SECRET, with "corp.midsynth.internal" reported on the same line as an `internal-hostname` INFRASTRUCTURE finding
+- WHEN the scan result is printed in any format
+- THEN the `internal-hostname` finding is reported as INFRASTRUCTURE with `match_redacted` of twenty-two asterisks and `match_length` 22
+- AND so is the real host of that URL, with twenty-nine asterisks
+
+#### Scenario: finding on another line
+
+- GIVEN a SECRET finding on line 1 of a file and an e-mail address reported on line 4 of the same file
+- WHEN the scan result is printed
+- THEN the e-mail address keeps its visible prefix
+
+#### Scenario: credential without a line number
+
+- GIVEN a SECRET finding without a line number (a password decoded from a Docker `config.json`) and a finding on line 6 of the same file
+- WHEN the scan result is printed
+- THEN the finding on line 6 shows no character of its match
+
+#### Scenario: allow-listed or suppressed credential still counts
+
+- GIVEN a SECRET finding that is allow-listed, or below the low confidence threshold, and another finding on its line
+- WHEN the scan result is printed
+- THEN the other finding shows no character of its match
+
+#### Scenario: cached run
+
+- GIVEN a repository scanned once without the cache and once writing it
+- WHEN it is scanned again from the cache
+- THEN every finding has the same `match_redacted` in all three runs

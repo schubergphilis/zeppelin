@@ -40,7 +40,8 @@ import re
 from collections.abc import Collection, Iterable
 from typing import Any
 
-from zeppelin.models import Finding
+from zeppelin.models import Finding, mask_match
+from zeppelin.pathutil import escape_undecodable
 
 # What an undeclared metadata value is replaced with in every report.
 REDACTED_VALUE = "[redacted]"
@@ -95,15 +96,16 @@ _URL_REST_RE = re.compile(r"[^\s\"'`<>]+")
 _MAX_PORT = 65535
 
 
-def mask(text: str, visible_chars: int = 4) -> str:
+def mask(text: str, *, secret: bool = True) -> str:
     """Mask ``text`` the way ``Finding.redacted_match`` masks a match.
 
-    For call sites that hold matched text but no ``Finding`` yet (a plugin
-    logging a candidate it is about to reject).
+    For call sites that hold matched text but no ``Finding``: a plugin logging
+    a candidate it is about to reject, an allow entry. Such text shows nothing
+    unless the caller knows it is not a credential and says so
+    (``secret=False``), in which case it keeps the prefix a finding of that
+    kind would.
     """
-    if len(text) <= visible_chars:
-        return "*" * len(text)
-    return text[:visible_chars] + "*" * (len(text) - visible_chars)
+    return mask_match(text, secret=secret)
 
 
 def is_plain_host(host: str) -> bool:
@@ -245,12 +247,17 @@ def scrub_url_credentials(text: str) -> str:
 def scrub_text(text: str, finding: Finding) -> str:
     """Return ``text`` safe to print in a report about ``finding``.
 
-    Masks every occurrence of the finding's raw match (to its redacted form)
-    and the credential positions of every URL. Applied to the description and
-    to every string that the metadata projection lets through.
+    Masks every occurrence of the finding's raw match and the credential
+    positions of every URL. Applied to the description and to every string
+    that the metadata projection lets through.
+
+    A copy of the match is replaced by asterisks only, whatever the finding:
+    its prefix is printed once, as the redacted match. The result therefore
+    depends on the finding alone, which the scan cache relies on: it stores
+    this projection before the pipeline knows what else is on the line.
     """
     if finding.match and finding.match in text:
-        text = text.replace(finding.match, finding.redacted_match())
+        text = text.replace(finding.match, mask(escape_undecodable(finding.match)))
     return scrub_url_credentials(text)
 
 
