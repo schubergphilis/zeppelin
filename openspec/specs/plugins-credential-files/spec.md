@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Parses well-defined credential file formats where the password or secret occupies a known field position in a structured line or JSON key. Currently supports .pgpass (PostgreSQL password file, colon-delimited with field 5 as password), .docker/config.json (Docker registry auth with base64-encoded user:password) and .netrc / _netrc (auto-login file, a token stream in which the token after `password` is the password). All formats produce dual findings: SECRET for the password and INFRASTRUCTURE for the associated host. Suppresses wildcards, variable references, empty passwords, invalid base64, and decoded auth values that lack a colon separator.
+Parses well-defined credential file formats where the password or secret occupies a known field position in a structured line or JSON key. Currently supports .pgpass (PostgreSQL password file, colon-delimited with field 5 as password), .docker/config.json (Docker registry auth with base64-encoded user:password) and .netrc / _netrc / .authinfo (auto-login file, a token stream in which the token after `password` is the password). All formats produce dual findings: SECRET for the password and INFRASTRUCTURE for the associated host. Suppresses wildcards, variable references, empty passwords, invalid base64, and decoded auth values that lack a colon separator.
 
 ## Requirements
 
@@ -177,13 +177,13 @@ The registry hostname produces an INFRASTRUCTURE finding with confidence from th
 
 ### Requirement: netrc-detection
 
-The system SHALL read a .netrc file as a stream of tokens separated by spaces, tabs and newlines, so that an entry is read the same in any line layout, and SHALL emit a "netrc-password" SECRET finding for the token after a `password` keyword, a "netrc-account" SECRET finding for the token after an `account` keyword, and a "netrc-host" INFRASTRUCTURE finding for the token after a `machine` keyword.
+The system SHALL read a .netrc, _netrc or .authinfo file as a stream of tokens separated by spaces, tabs and newlines, so that an entry is read the same in any line layout, and SHALL emit a "netrc-password" SECRET finding for the token after a `password` keyword, a "netrc-account" SECRET finding for the token after an `account` keyword, and a "netrc-host" INFRASTRUCTURE finding for the token after a `machine` keyword.
 
 #### Rule: findings
 
 The system SHALL emit the netrc-password finding with category SECRET, severity CRITICAL, confidence 0.95.
 
-The system SHALL emit the netrc-account finding with category SECRET, severity CRITICAL, confidence 0.65.
+The system SHALL emit the netrc-account finding with category SECRET, severity CRITICAL, confidence 0.52. In a .authinfo file the system SHALL read the value of `account` without reporting it.
 
 The system SHALL emit the netrc-host finding with category INFRASTRUCTURE, severity LOW, and confidence from the .pgpass host tiers: PRIVATE 0.95, INTERNAL 0.90, PUBLIC 0.70. Machines classified as LOCALHOST or UNKNOWN produce no host finding. The `default` keyword names no machine and SHALL produce no host finding. The host finding does not depend on the entry having a password.
 
@@ -217,7 +217,19 @@ The system SHALL produce no error for a keyword without a value, a file that end
 
 The token after `password` is reported at 0.95, the same as .pgpass and on the same grounds: the file name is specific to the format and the position of the password in it is unambiguous. The format has no checksum, so the structure is all the evidence there is.
 
-The token after `account` is reported at 0.65. ftp(1) defines the token as "an additional account password", so it is a credential by the format's own definition; other readers treat it as an account name or ignore it, so the value is a credential less often than the password is, which is why it is not rated like the password.
+The token after `account` is reported at 0.52. ftp(1) defines the token as "an additional account password", so it is a credential by the format's own definition; other readers treat it as an account name or ignore it, so the value is a credential less often than the password is. The finding is therefore meant to end as a finding for review: not CONFIRMED, and never LOW, which would take it out of the classification.
+
+The value is chosen for what the pipeline adds to it. Every SECRET in a .netrc or _netrc file gets the credential-file boost (+0.10), and each other detector with a finding nearby adds a co-occurrence boost (+0.08 on the same line, +0.06 on an adjacent line, +0.04 two lines away). With the default thresholds (REVIEW from 0.60, CONFIRMED from 0.80) an account on its own ends at 0.62, next to its machine on one line at 0.70, and next to machine and password on one line at 0.78. A third detector on the same line, such as a login that is an e-mail address, lifts it to CONFIRMED.
+
+#### Rule: .authinfo
+
+A .authinfo file holds the same token stream, read by Emacs auth-source and git-credential-netrc, with tokens such as `port` that the parser skips. The system SHALL parse it with the same rules and report its findings under the same rule ids and `format` ("netrc"): the format is one, and the file name is on every finding.
+
+Both readers define `account` as a user name or ignore it; no reader of .authinfo takes it as a password. That is why its value is read and not reported.
+
+Emacs also accepts single quotes around a token. The parser does not: a single-quoted password that holds spaces is reported up to its first space.
+
+A .authinfo.gpg file is encrypted and SHALL NOT be parsed.
 
 #### Scenario: entry on one line
 
@@ -251,7 +263,33 @@ The token after `account` is reported at 0.65. ftp(1) defines the token as "an a
 - GIVEN a .netrc entry "machine registry.corp.exampleco.internal login svc_app password Zr7SynthPw7x account AcctSynthPw4x"
 - WHEN the plugin scans the file
 - THEN a netrc-password finding with match "Zr7SynthPw7x" is produced
-- AND a netrc-account finding with match "AcctSynthPw4x", category SECRET, confidence 0.65 is produced
+- AND a netrc-account finding with match "AcctSynthPw4x", category SECRET, confidence 0.52 is produced
+
+#### Scenario: account ends as a finding for review
+
+- GIVEN a .netrc file containing "machine ftp.exampleco.nl login svc_ftp account billing", scanned by the pipeline with the default configuration
+- WHEN the scan completes
+- THEN the netrc-account finding has confidence 0.70 and trust level REVIEW, and the classification is RED
+- GIVEN the same entry with "password Zr7SynthPw7x" on the same line
+- WHEN the scan completes
+- THEN the netrc-account finding has confidence 0.78 and trust level REVIEW
+- GIVEN a .netrc file whose only finding is an account token
+- WHEN the scan completes
+- THEN the netrc-account finding has trust level REVIEW and the classification is RED
+
+#### Scenario: .authinfo entry with a port
+
+- GIVEN a .authinfo file containing "machine api.exampleco.nl login svc_app password Zr7SynthPw7x port 443"
+- WHEN the plugin scans the file
+- THEN a netrc-password finding with match "Zr7SynthPw7x", confidence 0.95, metadata {"format": "netrc"} is produced
+- AND a netrc-host finding with match "api.exampleco.nl" is produced
+
+#### Scenario: account in .authinfo is a user name
+
+- GIVEN a .authinfo file containing "machine imap.exampleco.nl account svc_mail password Zr7SynthPw7x port 993"
+- WHEN the plugin scans the file
+- THEN a netrc-password finding with match "Zr7SynthPw7x" is produced
+- AND no netrc-account finding is produced
 
 #### Scenario: quoted password with spaces and escapes
 
@@ -463,7 +501,7 @@ The system SHALL coerce string config values to integers for `max_file_size`.
 
 The system SHALL match `.pgpass` files by basename.
 
-The system SHALL match `.netrc` and `_netrc` files by basename.
+The system SHALL match `.netrc`, `_netrc` and `.authinfo` files by basename.
 
 The system SHALL match `.docker/config.json` files by path suffix (compound path).
 
@@ -506,6 +544,15 @@ The plugin exposes one configuration option and supports filename-based dispatch
 #### Scenario: filename dispatch -- a name that only contains netrc not matched
 
 - GIVEN files named "notes.netrc.md", "netrc" and ".netrc.bak"
+- WHEN _match_parser is called
+- THEN None is returned
+
+#### Scenario: filename dispatch -- .authinfo matched, encrypted and look-alike names not
+
+- GIVEN a file named ".authinfo" (or with a path prefix)
+- WHEN _match_parser is called
+- THEN the .authinfo parser is returned
+- GIVEN files named ".authinfo.gpg", "authinfo.md" and "authinfo"
 - WHEN _match_parser is called
 - THEN None is returned
 

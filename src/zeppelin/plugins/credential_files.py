@@ -6,7 +6,8 @@ occupies a known field position in a structured line or JSON key.
 Supported formats:
     .pgpass          — PostgreSQL password file (colon-delimited, field 5)
     .docker/config.json — Docker registry auth (base64 user:password)
-    .netrc, _netrc   — auto-login file (token stream, ``password`` token)
+    .netrc, _netrc, .authinfo — auto-login file (token stream, ``password``
+                       token)
 
 Confidence model:
 
@@ -38,12 +39,23 @@ Confidence model:
     the format, in whatever line layout.  The format has no checksum, so the
     structure is all the evidence there is, as for .pgpass.
 
-.netrc account: 0.65
+.netrc account: 0.52
     ftp(1) defines the ``account`` token as "an additional account password",
-    so the value is reported as a SECRET.  Lower than the password because
-    readers other than ftp treat it as an account name (the FTP ACCT command
-    identifies an account) or ignore it, so the value is a credential less
-    often than the password is.
+    so the value is reported as a SECRET.  Readers other than ftp treat it as
+    an account name (the FTP ACCT command identifies an account) or ignore
+    it, so the finding is meant to end as REVIEW, not CONFIRMED, and never
+    as LOW.  The pipeline adds the credential-file boost (+0.10) to every
+    SECRET in the file and a co-occurrence boost per other detector nearby
+    (+0.08 same line, +0.06 adjacent, +0.04 two lines away).  With the
+    default thresholds (REVIEW from 0.60, CONFIRMED from 0.80) 0.52 gives
+    0.62 for an account on its own, 0.70 next to the machine and 0.78 next
+    to machine and password on one line.  A third detector on the same line
+    (a login that is an e-mail address) lifts it to CONFIRMED.
+
+.authinfo: the .netrc values, without the account
+    Same token stream (Emacs auth-source, git-credential-netrc).  Both
+    readers define ``account`` as a user name or ignore it, so its value is
+    read and not reported.
 
 .netrc machine: the .pgpass host tiers
     PRIVATE 0.95, INTERNAL 0.90, PUBLIC 0.70.  The ``default`` entry names no
@@ -329,10 +341,12 @@ _NETRC_ESCAPE = re.compile(r"\\(.?)")
 _NETRC_MACRO_END = re.compile(r"\n[ \t\r]*\n")
 _NETRC_VALUE_KEYWORDS = frozenset({"machine", "login", "user", "password", "account"})
 # Rule ids: netrc-password, netrc-account.
-_NETRC_SECRET_CONFIDENCE: dict[str, float] = {"password": 0.95, "account": 0.65}
+_NETRC_SECRET_CONFIDENCE: dict[str, float] = {"password": 0.95, "account": 0.52}
 
 
-def _scan_netrc(text: str, file_path: str, plugin_name: str) -> list[Finding]:
+def _scan_netrc(
+    text: str, file_path: str, plugin_name: str, *, account_is_secret: bool = True
+) -> list[Finding]:
     """Parse a .netrc token stream and emit SECRET + INFRASTRUCTURE findings.
 
     Line layout carries no meaning in the format, so the file is read token
@@ -387,7 +401,7 @@ def _scan_netrc(text: str, file_path: str, plugin_name: str) -> list[Finding]:
             pos, counted, line = before_value
             continue
 
-        if keyword in _NETRC_SECRET_CONFIDENCE:
+        if keyword == "password" or (keyword == "account" and account_is_secret):
             if not _should_suppress_password(value):
                 findings.append(
                     Finding(
@@ -398,7 +412,7 @@ def _scan_netrc(text: str, file_path: str, plugin_name: str) -> list[Finding]:
                         file_path=file_path,
                         line_number=value_line,
                         match=value,
-                        description=f"Password in .netrc file ({keyword} token)",
+                        description=f"Password in netrc file ({keyword} token)",
                         plugin=plugin_name,
                         metadata={"format": "netrc"},
                     )
@@ -416,7 +430,7 @@ def _scan_netrc(text: str, file_path: str, plugin_name: str) -> list[Finding]:
                         file_path=file_path,
                         line_number=value_line,
                         match=value,
-                        description=f"Machine in .netrc file ({host_class})",
+                        description=f"Machine in netrc file ({host_class})",
                         plugin=plugin_name,
                         metadata={
                             "host_class": str(host_class),
@@ -426,6 +440,11 @@ def _scan_netrc(text: str, file_path: str, plugin_name: str) -> list[Finding]:
                 )
 
     return findings
+
+
+def _scan_authinfo(text: str, file_path: str, plugin_name: str) -> list[Finding]:
+    """Parse a .authinfo file: netrc tokens, ``account`` being a user name."""
+    return _scan_netrc(text, file_path, plugin_name, account_is_secret=False)
 
 
 # ---------------------------------------------------------------------------
@@ -439,14 +458,15 @@ _PARSERS: dict[str, Any] = {
     ".docker/config.json": _scan_docker_config,
     ".netrc": _scan_netrc,
     "_netrc": _scan_netrc,
+    ".authinfo": _scan_authinfo,
 }
 
 
 def _match_parser(file_path: str) -> Any | None:
     """Return the parser function for *file_path*, or None if no match.
 
-    Checks basename for simple filenames (.pgpass, .netrc, _netrc) and path
-    suffix for compound paths (.docker/config.json).
+    Checks basename for simple filenames (.pgpass, .netrc, _netrc, .authinfo)
+    and path suffix for compound paths (.docker/config.json).
     """
     # Normalize to forward slashes for matching.
     normalized = file_path.replace("\\", "/")
@@ -472,7 +492,7 @@ class CredentialFilesPlugin:
 
     Parses structured credential files where secrets live at known field
     positions: .pgpass (field 5), .docker/config.json (base64 auth) and
-    .netrc / _netrc (the ``password`` and ``account`` tokens).
+    .netrc / _netrc / .authinfo (the ``password`` and ``account`` tokens).
 
     Emits dual findings: SECRET for passwords and INFRASTRUCTURE for
     hostnames classified as private, internal, or public.
@@ -484,8 +504,9 @@ class CredentialFilesPlugin:
     """
 
     name = "credential_files"
-    # 0.2.0: .netrc and _netrc files are parsed (netrc-password, netrc-account,
-    # netrc-host). Bumped so cached results of these files are not replayed.
+    # 0.2.0: .netrc, _netrc and .authinfo files are parsed (netrc-password,
+    # netrc-account, netrc-host). Bumped so cached results of these files are
+    # not replayed.
     version = "0.2.0"
     categories: ClassVar[list[Category]] = [Category.SECRET, Category.INFRASTRUCTURE]
     # Values printed in reports (see zeppelin.redaction): two fixed

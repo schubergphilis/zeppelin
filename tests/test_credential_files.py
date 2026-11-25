@@ -204,6 +204,26 @@ class TestMatchParser:
     def test_names_that_only_mention_netrc_not_matched(self, path):
         assert _match_parser(path) is None
 
+    @pytest.mark.parametrize(
+        "path", [".authinfo", "home/alice/.authinfo", r"C:\Users\alice\.authinfo"]
+    )
+    def test_authinfo_matched(self, path):
+        assert _match_parser(path) is not None
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ".authinfo.gpg",
+            "authinfo.md",
+            "authinfo",
+            "_authinfo",
+            ".authinfo.bak",
+            "docs/authinfo.txt",
+        ],
+    )
+    def test_encrypted_and_look_alike_authinfo_names_not_matched(self, path):
+        assert _match_parser(path) is None
+
 
 # ---------------------------------------------------------------------------
 # .pgpass parser tests — exercised via the plugin scan() API
@@ -1162,7 +1182,7 @@ class TestNetrcAccount:
         ]
         account = next(f for f in findings if f.rule_id == "netrc-account")
         assert account.category == Category.SECRET
-        assert account.confidence == pytest.approx(0.65)
+        assert account.confidence == pytest.approx(0.52)
         assert account.metadata == {"format": "netrc"}
 
     def test_account_variable_reference_suppressed(self, tmp_path):
@@ -1459,29 +1479,142 @@ class TestNetrcTrueNegatives:
         assert _netrc(tmp_path, content) == []
 
 
+class TestAuthinfo:
+    """.authinfo holds the netrc token stream; its ``account`` is a user name.
+
+    Spec: netrc-detection
+    """
+
+    def test_one_line_entry_with_port(self, tmp_path):
+        content = f"machine api.exampleco.nl login svc_app password {NETRC_PW} port 443\n"
+        findings = _netrc(tmp_path, content, name=".authinfo")
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+        secret = next(f for f in findings if f.rule_id == "netrc-password")
+        assert secret.confidence == pytest.approx(0.95)
+        assert secret.metadata == {"format": "netrc"}
+
+    def test_several_entries_in_mixed_layouts(self, tmp_path):
+        content = (
+            "# mail\n"
+            "machine imap.exampleco.nl login jan port imaps password FirstSynthPw1x\n"
+            "machine registry.corp.exampleco.internal\n"
+            "  login deploy\n"
+            '  password "Second Synth Pw2x"\n'
+            "default login anonymous password FallbackSynthPw9x\n"
+        )
+        findings = _netrc(tmp_path, content, name=".authinfo")
+        assert _secrets(findings) == [
+            ("netrc-password", 2, "FirstSynthPw1x"),
+            ("netrc-password", 5, "Second Synth Pw2x"),
+            ("netrc-password", 6, "FallbackSynthPw9x"),
+        ]
+        assert _hosts(findings) == [
+            (2, "imap.exampleco.nl"),
+            (3, "registry.corp.exampleco.internal"),
+        ]
+
+    def test_account_is_a_user_name_and_is_not_reported(self, tmp_path):
+        content = f"machine imap.exampleco.nl account svc_mail password {NETRC_PW} port 993\n"
+        authinfo = _netrc(tmp_path, content, name=".authinfo")
+        assert _secrets(authinfo) == [("netrc-password", 1, NETRC_PW)]
+        # The same line in a .netrc file, where ftp(1) defines the token.
+        assert ("netrc-account", 1, "svc_mail") in _secrets(_netrc(tmp_path, content))
+
+    def test_account_value_is_still_consumed(self, tmp_path):
+        # "machine" is the account name here, not the start of an entry.
+        content = f"machine imap.exampleco.nl account machine password {NETRC_PW}\n"
+        findings = _netrc(tmp_path, content, name=".authinfo")
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+        assert _hosts(findings) == [(1, "imap.exampleco.nl")]
+
+    def test_placeholder_password_follows_the_shared_rules(self, tmp_path):
+        content = "machine registry.corp.exampleco.internal login deploy password ${AUTHINFO_PW}\n"
+        findings = _netrc(tmp_path, content, name=".authinfo")
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [(1, "registry.corp.exampleco.internal")]
+
+    def test_encrypted_and_look_alike_files_are_not_parsed(self, tmp_path):
+        content = f"machine api.exampleco.nl login svc_app password {NETRC_PW} port 443\n"
+        files = {".authinfo.gpg": content, "authinfo.md": content, "docs/authinfo": content}
+        assert _scan_files(tmp_path, files) == []
+
+
+def _scan_cli_json(repo: Path) -> dict:
+    # NER adds nothing to these paths and is slow to load.
+    result = CliRunner().invoke(
+        main,
+        [
+            "scan",
+            str(repo),
+            "--no-cache",
+            "--non-interactive",
+            "--format",
+            "json",
+            "--disable-plugin",
+            "presidio_pii",
+        ],
+    )
+    payload = json.loads(result.stdout)
+    assert NETRC_PW not in result.stdout
+    return payload
+
+
 class TestNetrcEndToEnd:
     """The finding survives the pipeline and decides the classification."""
 
-    def test_one_line_netrc_scans_red(self, tmp_path):
+    @pytest.mark.parametrize("name", [".netrc", ".authinfo"])
+    def test_one_line_entry_scans_red(self, tmp_path, name):
         repo = tmp_path / "repo"
         repo.mkdir()
-        (repo / ".netrc").write_text(NETRC_ONE_LINE, encoding="utf-8")
-        # NER adds nothing to this path and is slow to load.
-        result = CliRunner().invoke(
-            main,
-            [
-                "scan",
-                str(repo),
-                "--no-cache",
-                "--non-interactive",
-                "--format",
-                "json",
-                "--disable-plugin",
-                "presidio_pii",
-            ],
-        )
-        payload = json.loads(result.stdout)
+        (repo / name).write_text(NETRC_ONE_LINE, encoding="utf-8")
+        payload = _scan_cli_json(repo)
         assert payload["tlp_level"] == "red"
         active = {(f["rule_id"], f["line_number"], f["trust_level"]) for f in payload["findings"]}
         assert ("netrc-password", 1, "confirmed") in active
-        assert NETRC_PW not in result.stdout
+
+    def test_account_ends_as_review_after_the_pipeline_boosts(self, tmp_path):
+        """0.52 plus the credential-file and co-occurrence boosts stays below
+        CONFIRMED next to machine and password, and above LOW on its own."""
+        entry = "machine ftp.exampleco.nl login svc_ftp"
+        layouts = {
+            "one-line": f"{entry} account billing\n",
+            "one-line-with-both": f"{entry} password {NETRC_PW} account AcctSynthPw4x\n",
+            "keyword-per-line-last": (
+                f"machine ftp.exampleco.nl\n  login svc_ftp\n  password {NETRC_PW}\n"
+                "  account AcctSynthPw4x\n"
+            ),
+            "keyword-per-line-third": (
+                "machine ftp.exampleco.nl\n  login svc_ftp\n  account AcctSynthPw4x\n"
+                f"  password {NETRC_PW}\n"
+            ),
+            "on-its-own": f"{entry}\n\n\n\naccount AcctSynthPw4x\n",
+        }
+        repo = tmp_path / "repo"
+        for directory, content in layouts.items():
+            (repo / directory).mkdir(parents=True)
+            (repo / directory / ".netrc").write_text(content, encoding="utf-8")
+        payload = _scan_cli_json(repo)
+        accounts = {
+            f["file_path"].split("/")[0]: (f["confidence"], f["trust_level"])
+            for f in payload["findings"]
+            if f["rule_id"] == "netrc-account"
+        }
+        assert accounts == {
+            "one-line": (pytest.approx(0.70), "review"),
+            "one-line-with-both": (pytest.approx(0.78), "review"),
+            "keyword-per-line-last": (pytest.approx(0.68), "review"),
+            "keyword-per-line-third": (pytest.approx(0.72), "review"),
+            "on-its-own": (pytest.approx(0.62), "review"),
+        }
+        assert payload["tlp_level"] == "red"
+
+    def test_account_alone_still_decides_the_classification(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".netrc").write_text("default login anonymous account AcctSynthPw4x\n")
+        payload = _scan_cli_json(repo)
+        assert payload["tlp_level"] == "red"
+        assert [(f["rule_id"], f["trust_level"]) for f in payload["findings"]] == [
+            ("netrc-account", "review")
+        ]
