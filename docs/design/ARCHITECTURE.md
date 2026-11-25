@@ -154,7 +154,7 @@ The same care applies to the names the pipeline records in `file_type_context`: 
 
 Both are rules about what is stored, not about parsing, and they exist because parsing cannot be made safe. A host taken out of a URL whose password contains reserved characters can be a piece of that password: review found a new shape of that three times, and one shape — a URL literal split across lines inside its password — cannot be decided from one line at all. Its first line is a complete URL, so a host-shaped piece of the password is reported as a host, and the digits after it look like a port. With nothing positional stored, what such a finding prints is a masked match and a class word; with a `source_url` it printed four characters of the password as a port.
 
-`credential_free_host()` and `is_plain_host()` in `zeppelin.redaction` are how a plugin decides whether a host is certain (an `@` after the authority, an IPv6 literal without brackets or an invalid port make it uncertain). `secrets_regex` records the host class only for a certain host, and — because its pattern can cut a URL off inside a password — also treats the host as uncertain whenever an `@` occurs anywhere on the rest of the line after its match.
+`credential_free_host()` and `is_plain_host()` in `zeppelin.redaction` are how a plugin decides whether a host is certain (an `@` after the authority, an IPv6 literal without brackets or an invalid port make it uncertain). `secrets_regex` records the host class only for a certain host: one behind the only `@` of the URL that can end the userinfo (see the `url_credentials` shared module below), with no `@` anywhere on the rest of the line after it.
 
 ### Fatal Plugin Error Contract
 
@@ -323,7 +323,7 @@ class PluginError:
 
 `credential_files` parses positional and structured credential file formats that other plugins handle only with blanket file-type boosts. It currently supports two formats: `.pgpass` (PostgreSQL password file — colon-delimited, field 5 = password, field 1 = host) and `.docker/config.json` (Docker registry auth blocks — base64 `user:password` in the `auth` field). It emits `pgpass-password` (SECRET, 0.95 confidence), `pgpass-host` (INFRASTRUCTURE), `docker-auth-password` (SECRET, 0.90 confidence), and `docker-auth-registry` (INFRASTRUCTURE). These findings are produced from structural parsing, not value-pattern matching — confidence reflects the format's unambiguity.
 
-`secrets_regex` provides zero-dependency secret detection that **complements** (not replaces) `gitleaks`. It focuses on detectors where Zeppelin offers genuine differentiation over gitleaks' many prefix rules: full URI parsing for connection strings, context-aware keyword + entropy detection, structural PEM validation, JWT header decoding, and a minimal prefix set (AWS AKIA, GitHub PATs). Connection strings emit **two findings per match**: a SECRET finding for the embedded password and an INFRASTRUCTURE finding for the host when the host is private, internal, or public. See "Dual-finding behavior" below.
+`secrets_regex` provides zero-dependency secret detection that **complements** (not replaces) `gitleaks`. It focuses on detectors where Zeppelin offers genuine differentiation over gitleaks' many prefix rules: full URI parsing for connection strings and for passwords in any other URL (`https://user:password@host`, Oracle JDBC), context-aware keyword + entropy detection, structural PEM validation, JWT header decoding, and a minimal prefix set (AWS AKIA, GitHub PATs). Connection strings emit **two findings per match**: a SECRET finding for the embedded password and an INFRASTRUCTURE finding for the host when the host is private, internal, or public. See "Dual-finding behavior" below.
 
 `secrets_regex` and `gitleaks` are designed to coexist. The cross-plugin deduplication step handles any overlap (e.g., both detecting the same AWS AKIA key). Gitleaks is default-enabled and required — operators who do not want secret detection must disable it explicitly (`--disable-plugin gitleaks`), at which point `secrets_regex` alone provides baseline secret coverage.
 
@@ -359,12 +359,12 @@ Configure via `suppress_placeholder_values` in `[plugins.gitleaks]`. When set, i
 
 ### Dual-finding behavior (`secrets_regex`)
 
-Connection strings (URI format and ODBC/ADO.NET key-value format) produce two independent findings from a single match:
+Connection strings (URI format, Oracle JDBC and ODBC/ADO.NET key-value format) and URLs of any other scheme that carry a password produce two independent findings from a single match:
 
 1. **SECRET finding** — the embedded password (e.g., `rule_id: connection-string`, category SECRET, severity CRITICAL).
 2. **INFRASTRUCTURE finding** — the host, when the host is classified as private (RFC 1918), internal (known organizational suffix), or public (routable). Private/internal hosts emit at 0.85–0.90 confidence; public hosts emit at 0.70 (REVIEW). Localhost, documentation IP ranges, and well-known DNS resolvers do not produce an INFRASTRUCTURE finding.
 
-Neither finding stores the connection string in `metadata`. The SECRET finding stores nothing about the host: its metadata is the `scheme` (URI) or empty (ODBC). The INFRASTRUCTURE finding has the host as its match and stores the `scheme` and, when the host is certain, its `host_class` — no source URL, no port. The host is not certain when an `@` occurs anywhere after the URL's authority — inside the match or on the rest of its line — which is what a password containing `/`, `?`, `#`, a quote or a blank leaves behind, nor for an ODBC server value that is not a plain host. The finding is emitted either way; an uncertain host just gets no class.
+Neither finding stores the connection string in `metadata`. The SECRET finding stores nothing about the host: its metadata is the `scheme` (URI) or empty (ODBC). The INFRASTRUCTURE finding has the host as its match and stores the `scheme` and, when the host is certain, its `host_class` — no source URL, no port. The host is not certain when more than one `@` of the URL could end the userinfo, or an `@` occurs anywhere after the host — in the path or on the rest of the line — nor for an ODBC server value that is not a plain host. The finding is emitted either way; an uncertain host just gets no class. A URL whose scheme is not a database/service scheme reports its host only next to a password: a host finding for every `https://` link would be noise.
 
 Both findings are emitted at the same line number and can be allow-listed independently. This is intentional: a password might be a placeholder (`${DB_PASSWORD}`) while the host is still a real internal address worth flagging — or vice versa. In gitleaks, this pattern is architecturally impossible because gitleaks operates on the whole match and produces a single finding.
 
@@ -386,6 +386,19 @@ Both findings are emitted at the same line number and can be allow-listed indepe
 Classification decision order in `classify_host`: localhost check → IP path (excluded → private → public) → hostname path (internal suffix → public) → UNKNOWN for bare words with no dots.
 
 Both `infrastructure` and `secrets_regex` import from this module to avoid logic duplication. Any update to host classification rules (e.g., adding a new internal suffix) takes effect in both plugins.
+
+### `url_credentials` shared module
+
+`src/zeppelin/url_credentials.py` decides where the userinfo of a URL ends. `secrets_regex` uses it to report the password and the host; `regex_pii` uses it so that `password@host` is not reported as an e-mail address. Both must agree, so neither has its own parser.
+
+A URL parser ends the authority at the first `/`, `?` or `#`, and a pattern ends a URL at the first quote, backtick, `<`, `>` or blank. A password may contain any of those unencoded. The module therefore takes the userinfo up to the last `@` that is followed by a host (a named host or IP literal before a bare word), follows a password across a character that ended the URL token when the next word leads to a host, and reads an authority that is a plain `host[:port]` as having no userinfo, however many `@` its path or query holds. It never raises and runs in time linear in the text. The rules and their known limits are in the module docstring and in `openspec/specs/plugins-secrets-regex/spec.md` (`url-userinfo-parsing`, `oracle-jdbc-detection`).
+
+| Function | Description |
+|---|---|
+| `parse_url(text, sep) -> UrlCredentials \| None` | The URL whose `://` is at index `sep`: extent, scheme, password and its position, host. |
+| `parse_oracle(text, match) -> UrlCredentials \| None` | `jdbc:oracle:thin:user/password@target` at an `ORACLE_PREFIX` match. |
+| `host_is_certain(text, url)` | Whether a host class may be recorded for the URL's host. |
+| `password_spans(text)` | Positions of every URL password in a text, for the e-mail detector. |
 
 ### Scan Modes: Full, Diff, and Partial
 

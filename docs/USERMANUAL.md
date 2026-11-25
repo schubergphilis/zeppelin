@@ -74,7 +74,7 @@ zeppelin scan . --disable-plugin gitleaks
 
 Or set `gitleaks: "false"` in the composite action input — this passes `--disable-plugin gitleaks` automatically so the scan does not abort.
 
-The built-in `secrets_regex` plugin still runs when gitleaks is disabled and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies.
+The built-in `secrets_regex` plugin still runs when gitleaks is disabled and covers connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies.
 
 If gitleaks starts but does not finish cleanly, the scan exits 255 instead of reporting a result: an exit code other than 0 or 1, a timeout, or a report that is missing, unreadable, not valid JSON, or holds an entry Zeppelin cannot convert (including one without a file or a rule). The error names the exit code but never repeats gitleaks' own output, because at debug and trace log levels that output contains matched secrets. To see it, run the `gitleaks detect` command named in the error yourself, with the `extra_args` from your configuration.
 
@@ -789,7 +789,7 @@ SARIF carries no match and no metadata. The finding description in `message.text
 |--------|------|-----------------|-------------------|
 | `regex_pii` | Internal | Structured PII: BSN, Steuer-ID, SSN, Swedish personnummer, Norwegian fødselsnummer, Danish CPR, IBAN, email, phone numbers | Yes |
 | `gitleaks` | External wrapper | Secrets: API keys, tokens, private keys, passwords (many provider-specific rules) | Yes — fails loud if binary absent |
-| `secrets_regex` | Internal | Secrets: connection strings, ODBC, hardcoded passwords, private keys, JWTs, AWS AKIA, GitHub PATs | Yes |
+| `secrets_regex` | Internal | Secrets: connection strings, passwords in URLs, Oracle JDBC, ODBC, hardcoded passwords, private keys, JWTs, AWS AKIA, GitHub PATs | Yes |
 | `infrastructure` | Internal | Private IPs, CIDRs, AWS ARNs, cloud resource IDs, internal hostnames, env URLs | Yes |
 | `presidio_pii` | Internal | Unstructured PII: person names via NER. Requires a spaCy model (`python -m spacy download en_core_web_lg`); presidio-analyzer is bundled. | Yes — fails loud if spaCy model absent |
 | `structured_pii` | Internal | CSV column-inferred and JSON/YAML key-inferred PII: person names, addresses, DOB detected via column header or key name classification | Yes |
@@ -948,7 +948,9 @@ The flags apply to that one command only. In the TUI (`zeppelin interactive` / `
 | `gitleaks` | Generic rules (generic-api-key, etc.) | 0.55–0.75 | Broad pattern, entropy-dependent |
 | `gitleaks` | Other rules | 0.65–0.85 | Per-rule specificity + entropy |
 | `secrets_regex` | Connection string (URI), remote host | 0.90 | Full URI parse + password present + not a placeholder |
-| `secrets_regex` | Connection string (URI), localhost, real password | 0.75 | Real password, but localhost reduces leak severity |
+| `secrets_regex` | URL with a password, any other scheme (`https://`, `ssh://`, ...), remote host | 0.85 | Same parse, but the scheme does not say a login is expected; stricter placeholder test |
+| `secrets_regex` | Oracle JDBC (`jdbc:oracle:thin:user/password@...`), remote host | 0.90 | Prefix unique to Oracle JDBC + password present + not a placeholder |
+| `secrets_regex` | Connection string or URL, localhost, real password | 0.75 | Real password, but localhost reduces leak severity |
 | `secrets_regex` | ODBC/ADO.NET connection string | 0.85 | Key-value parse + password present + not a placeholder |
 | `secrets_regex` | Hardcoded secret (HIGH keyword + entropy ≥ 4.0) | 0.80 | Unambiguous keyword (password, secret_key) + high entropy |
 | `secrets_regex` | Hardcoded secret (MEDIUM keyword + entropy ≥ 4.0) | 0.70 | Slightly ambiguous keyword (token) + high entropy |
@@ -1066,6 +1068,8 @@ sibling_boost_cap = 0.30           # Maximum total sibling boost
 | Detector | Rule ID | TLP |
 |---|---|---|
 | Database/broker URI connection strings (`postgres://`, `mysql://`, `redis://`, `mongodb://`, `amqp://`, `smtp://`, `ftp://`, `sftp://`, `ldap://`, `mssql://`) | `connection-string` | RED (+ AMBER for private/internal host) |
+| Passwords in URLs of any other scheme: git remotes, package registries, webhooks, proxies (`https://user:password@host`, `ssh://`, `s3a://`, `rtsp://`, ...) | `connection-string` | RED (+ AMBER for the host) |
+| Oracle JDBC connect strings (`jdbc:oracle:thin:user/password@host:1521/service`, `@//host`, connect descriptor) | `connection-string` | RED (+ AMBER for the host) |
 | ODBC / ADO.NET key-value connection strings (`Server=...;Password=...`) | `odbc-connection-string` | RED (+ AMBER for private/internal host) |
 | Context keyword + entropy (`password =`, `secret_key =`, `api_key =`, `access_token =`, `token =`) | `hardcoded-secret` | RED |
 | PEM private keys — RSA, PKCS#8, OpenSSH, DSA, EC, encrypted variants | `private-key` | RED |
@@ -1081,6 +1085,8 @@ When a connection string contains a password AND a host that is private (RFC 191
 - A SECRET finding for the password — category SECRET, TLP RED.
 - An INFRASTRUCTURE finding for the host — category INFRASTRUCTURE, TLP AMBER.
 
+The password may contain `/`, `@`, `:`, `?`, `#`, brackets or a quote: the credentials run up to the last `@` before the host. A URL without a password (`https://host/path@x`, `git@host`, `https://user@host`) is not a finding, and a URL outside the database/broker schemes reports its host only together with a password.
+
 The SECRET finding does not name the host — not in its metadata, not in its description; the INFRASTRUCTURE finding on the same line does, as its (masked) match. Both can be allow-listed independently. This is useful when the password is a placeholder variable (`${DB_PASSWORD}`) but the host is a real internal address, or when the password is real but the host is already allow-listed. Localhost and documentation IP ranges (RFC 5737) do not produce an INFRASTRUCTURE finding.
 
 **Placeholder handling**
@@ -1090,6 +1096,8 @@ The plugin suppresses findings when a value is clearly not a real secret. Three 
 1. **Exact blocklist**: `changeme`, `password`, `TODO`, `REPLACE_ME`, `example`, `admin`, `root`, and similar.
 2. **Pattern detection**: `<your-api-key>`, `[placeholder]`, `XXXX`, `****`, `ALL_CAPS_WITH_UNDERSCORES`.
 3. **Variable references**: `${VAR}`, `$VAR`, `{{ template }}`, `%(name)s`, `os.environ[...]`, `process.env[...]`.
+
+In a database/broker connection string on a remote host only layers 2 and 3 apply: `postgres://root:password@prod-db.corp/` is reported, because a weak password is still a password. In a URL of any other scheme all three layers apply on every host, together with format templates (`%s`, `{}`, `$token`) and words that name a credential (`token`, `api_key`, `your-password-here`): `https://user:password@host` is how documentation writes the syntax. The price is that a weak real password there (`http://admin:admin@10.0.0.1/`) is not reported.
 
 **Relationship to gitleaks**
 
@@ -2504,7 +2512,7 @@ brew install gitleaks   # macOS
 zeppelin scan . --disable-plugin gitleaks
 ```
 
-When gitleaks is disabled, `secrets_regex` still runs and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies. The two plugins are complementary — gitleaks adds extensive provider-specific prefix rules on top of what `secrets_regex` provides.
+When gitleaks is disabled, `secrets_regex` still runs and covers connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies. The two plugins are complementary — gitleaks adds extensive provider-specific prefix rules on top of what `secrets_regex` provides.
 
 ### "I want to scan only specific file types"
 
