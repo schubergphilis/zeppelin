@@ -1,0 +1,112 @@
+"""Unit tests for zeppelin.url_credentials: where a URL's userinfo ends.
+
+The plugins that use the module are tested end to end in
+``test_credentialed_urls.py``. Every credential and host here is synthetic.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from zeppelin.url_credentials import UrlCredentials, host_is_certain, parse_url
+
+HOST = "db-01.corp.exampleco.internal"
+
+
+def _parse(text: str) -> UrlCredentials:
+    url = parse_url(text, text.index("://"))
+    assert url is not None
+    return url
+
+
+class TestParseUrl:
+    @pytest.mark.parametrize(
+        ("text", "password"),
+        [
+            (f"postgres://svc:Zq8Pw7x@{HOST}:5432/app", "Zq8Pw7x"),
+            (f"postgres://svc:Zq8/Pw?7#x@{HOST}:5432/app", "Zq8/Pw?7#x"),
+            (f"postgres://svc:Zq8@Pw:7x@{HOST}/app", "Zq8@Pw:7x"),
+            (f"postgres://:Zq8Pw7x@{HOST}", "Zq8Pw7x"),
+            (f"postgres://svc:@{HOST}", ""),
+            (f"postgres://svc@{HOST}", ""),
+            (f"postgres://{HOST}/app", ""),
+        ],
+    )
+    def test_password_and_its_position(self, text, password):
+        url = _parse(f"URL={text}\n")
+        assert url.password == password
+        if password:
+            assert f"URL={text}\n"[url.password_start : url.userinfo_end] == password
+            assert f"URL={text}\n"[url.userinfo_end] == "@"
+        assert url.hosts == (HOST,)
+
+    def test_url_without_userinfo(self):
+        url = _parse("see https://docs.exampleco.nl:8443/a@b for details")
+        assert (url.userinfo_end, url.password) == (-1, "")
+        assert url.hosts == ("docs.exampleco.nl",)
+
+    def test_extent_and_scheme(self):
+        text = f'x = "jdbc:postgresql://svc:Zq8Pw7x@{HOST}:5432/app?ssl=true" # note'
+        url = _parse(text)
+        assert (
+            text[url.start : url.end] == f"jdbc:postgresql://svc:Zq8Pw7x@{HOST}:5432/app?ssl=true"
+        )
+        assert url.scheme == "postgresql"
+
+    @pytest.mark.parametrize("text", ["://x", "a://x", "9://x", "+-://x", " ://u:p@h"])
+    def test_no_scheme(self, text):
+        assert parse_url(text, text.index("://")) is None
+
+    def test_scheme_is_at_most_32_characters(self):
+        url = _parse("a" * 100 + "://u:Zq8Pw7x@h.nl")
+        assert url.scheme == "a" * 32
+        assert url.password == "Zq8Pw7x"
+
+    def test_host_is_lower_cased_and_loses_a_trailing_dot(self):
+        assert _parse("amqp://u:Zq8Pw7x@MQ-01.Corp.Exampleco.Internal.").hosts == (
+            "mq-01.corp.exampleco.internal",
+        )
+
+    def test_named_host_is_preferred_over_a_later_bare_word(self):
+        url = _parse("https://ci:Zr7Pw7x@git.exampleco.nl/example-org/lib.git@main")
+        assert url.hosts == ("git.exampleco.nl",)
+        assert url.password == "Zr7Pw7x"
+
+    def test_last_bare_word_when_no_host_is_named(self):
+        url = _parse("postgres://svc:Zq8@Pw/7x@db:5432/app")
+        assert url.hosts == ("db",)
+        assert url.password == "Zq8@Pw/7x"
+
+    def test_unparseable_host_is_what_a_url_parser_would_take(self):
+        assert _parse("postgres://svc:Zq8Pw7x@${DB_HOST}:5432/app").hosts == ("${db_host}",)
+        assert _parse(f"postgres://svc:Zq8Pw7x@{HOST}:port/app").hosts == (HOST,)
+        assert _parse("postgres://svc:Zq8Pw7x@fd00:10::5/app").hosts == ("fd00",)
+        assert _parse("postgres://svc:Zq8Pw7x@[fd00:10::5/app").hosts == ()
+
+    def test_nested_url_ends_the_first(self):
+        text = "amqp://u:Zq8One7x@h1.corp:5672,amqp://u:Zq8Two7x@h2.corp:5672"
+        first = _parse(text)
+        second = parse_url(text, text.index("://", first.end))
+        assert first.hosts == ("h1.corp",)
+        assert second is not None
+        assert text[second.start : second.end] == "amqp://u:Zq8Two7x@h2.corp:5672"
+
+
+class TestHostIsCertain:
+    @pytest.mark.parametrize(
+        ("text", "certain"),
+        [
+            (f"URL=postgres://svc:Zq8Pw7x@{HOST}:5432/app", True),
+            (f"URL=postgres://svc:Zq8@Pw7x@{HOST}:5432/app", True),
+            (f"URL=postgres://{HOST}/app", True),
+            (f"URL=postgres://svc:Zq8Pw7x@{HOST}:99999/app", False),
+            (f"URL=postgres://svc:Zq8@frag.corp/Pw7x@{HOST}/app", False),
+            (f"URL=postgres://svc:Zq8Pw7x@{HOST}/home/a@b", False),
+            (f"URL=postgres://svc:Zq8Pw7x@{HOST}/app  # ops@exampleco.nl", False),
+            (f"URL=postgres://svc:Zq8Pw7x@{HOST}/app\nOWNER=ops@exampleco.nl", True),
+            (f"URL=postgres://svc:Zq8Pw7x@{HOST}/app\r\nOWNER=ops@exampleco.nl", True),
+            ("URL=postgres://svc:Zq8Pw7x@${DB_HOST}/app", False),
+        ],
+    )
+    def test_certainty(self, text, certain):
+        assert host_is_certain(text, _parse(text)) is certain

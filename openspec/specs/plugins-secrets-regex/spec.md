@@ -95,6 +95,95 @@ Detects database and service connection strings in URI format. Supported schemes
 
 The detector cannot verify whether a password is active or valid. It relies on placeholder suppression and entropy is not used (connection string passwords are often low-entropy but real). A false positive on a password like "admin" on a remote host is preferable to a false negative.
 
+### Requirement: url-userinfo-parsing
+
+The system SHALL take as the userinfo of a URI the text between `://` and the last `@` that is followed by a host, and SHALL NOT end a password at the first `/`, `?`, `#`, quote, backtick, `<`, `>` or blank. The system SHALL NOT read an `@` behind a plain `host[:port]` authority as the end of a userinfo. A failure while parsing a URI SHALL NOT suppress its finding.
+
+#### Rule: which `@` ends the userinfo
+
+- A candidate is an `@` followed by `host[:port]` (a host name, an IPv4 literal, a bracketed IPv6 literal, a port of 1-5 digits) and then by `/`, `?`, `#`, the end of the URI, a blank, a quote, a backtick, `<`, `>` or one of `, ; ) ] } | \ & *`. An `@` followed by `host:word`, `host@` or `host!` is not one.
+- The userinfo ends at the last candidate whose host is an IP literal, `localhost` or ends in a top-level name of two or more letters; only when there is none, at the last candidate of any kind.
+- The password is what follows the first `:` of the userinfo. A userinfo without `:` has no password.
+- When the URI token ends at a quote, a backtick, `<` or `>`, the text after it is searched as well, up to the end of the line -- or up to the closing quote when a quote directly precedes the scheme -- while the next word holds a candidate and no `://`. A single blank is crossed only when that word is the last on the line (or in the string) and the token does not end in `,` or `;`. `</` is never crossed. The search goes at most 512 characters past the token.
+- When no `@` is followed by a host (a templated host, a non-numeric port, a bare IPv6 address), the authority is split at its last `@`, as a URL parser does. A password with `/`, `?` or `#` in front of a templated host (`@${MQ_HOST}`) is found the same way.
+- A URI ends where the next scheme in the same token begins: two URIs in a comma-separated list are two URIs.
+
+#### Rule: what is not a userinfo
+
+- An authority that is a plain `host[:port]`, or a comma-separated list of them, however many `@` follow in the path, query or fragment.
+- A userinfo that would run past the first `/`, `?` or `#` when what precedes that character is not `user:<start of a password>`: no colon, or behind the colon a port number or a port placeholder (`PORT`, `${PORT}`, `{port}`, `%d`).
+- After a host has been found, an `@` in the value of a query parameter (`?from=noreply@exampleco.nl`).
+- A candidate after a named host that is directly followed by `,` (a host list).
+- `name:tag@sha256:<hex>` (an image digest) and `...@[^/]+`, `...@(.*)` (the source of a regular expression).
+
+#### Scenario: slash in the password
+
+- GIVEN a line "BROKER_URL=amqp://svc_app:Zq8Synth/Pw3xLongEnough@mq-01.corp.exampleco.internal:5672/vhost"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding with confidence 0.90 is produced whose match is the whole URI
+- AND the INFRASTRUCTURE finding's match is "mq-01.corp.exampleco.internal"
+
+#### Scenario: any delimiter in the password
+
+- GIVEN a URI "postgres://svc_app:<password>@mq-01.corp.exampleco.internal:5672/vhost" whose password is "Zq8Head@Tail7x", "Zq8Head:Tail7x", "Zq8Head?Tail7x", "Zq8Head#Tail7x", "Zq8Head[Tail7x", "Zq8Head]Tail7x", "Zq8Head%2FMid%40Tail7x", "Zq8Head@Mid/Tail7x", or "Zq8Head", U+FF20, "Mid", U+FF0F, "Tail7x"
+- WHEN the connection-string detector runs
+- THEN a SECRET finding is produced whose match is the whole URI
+- AND the INFRASTRUCTURE finding's match is "mq-01.corp.exampleco.internal"
+
+#### Scenario: password with a character a URI token ends at
+
+- GIVEN a line 'BROKER_URL = "amqp://svc_app:Zq8Synth@corp.midsynth.internal>Pw3xLong@mq-01.corp.exampleco.internal:5672/vhost"', or the same with an apostrophe, a backtick, "<" or a blank in place of the ">"
+- WHEN the connection-string detector runs
+- THEN the SECRET finding's match runs from "amqp://" to "/vhost"
+- AND the only INFRASTRUCTURE finding has the match "mq-01.corp.exampleco.internal"
+
+#### Scenario: `@` in a path or a query is not a userinfo
+
+- GIVEN text containing "https://docs.exampleco.nl/path@something", "https://docs.exampleco.nl:8443/users/jan.devries@exampleco.nl", "https://docs.exampleco.nl/search?email=jan.devries@exampleco.nl" or "http://HOST:PORT/users/jan.devries@exampleco.nl"
+- WHEN the connection-string detector runs
+- THEN no finding is produced
+
+#### Scenario: text after a credentialed URI is not its password
+
+- GIVEN a line '{"url":"postgres://svc:Zq8Json7x@db-01.corp.exampleco.internal/app","owner":"ops@exampleco.nl"}', or the URI followed by "  # owner: ops@exampleco.nl", " or mail ops@exampleco.nl" or ", ops@exampleco.nl"
+- WHEN the connection-string detector runs
+- THEN the SECRET finding's match ends with "/app" (or "/app,")
+- AND the INFRASTRUCTURE finding's match is "db-01.corp.exampleco.internal"
+
+#### Scenario: two URIs on one line
+
+- GIVEN a line "URLS=postgres://svc_a:Zq8FirstSynth7x@db-01.corp.exampleco.internal/app,redis://:Zq8SecondSynth7x@cache-01.corp.exampleco.internal:6379/0"
+- WHEN the connection-string detector runs
+- THEN two SECRET findings and two INFRASTRUCTURE findings are produced, one pair per URI
+
+#### Scenario: e-mail address in the query of a credentialed URI
+
+- GIVEN text containing "smtp://mailer:Zr7DsnSynth7x@smtp.exampleco.nl:587?from=noreply@exampleco.nl"
+- WHEN the connection-string detector runs
+- THEN the INFRASTRUCTURE finding's match is "smtp.exampleco.nl"
+
+#### Scenario: the parser fails
+
+- GIVEN a URI with a password, and a parser that raises on it
+- WHEN the connection-string detector runs
+- THEN a SECRET finding is produced from the URI token, split at its last "@"
+
+#### Boundary: running time
+
+- A 100 kB line of "a:@", of "@" or of "ab://" is scanned in well under a second: URIs are located by their "://", each is cut at the next one, and every search past a token is capped.
+
+#### Known tradeoff: a password that starts like a port
+
+`postgres://admin:8080/x@db-01.corp.exampleco.internal/app` is read as host `admin`, port 8080 and a path with an `@`: no SECRET finding. A password that starts with one to five digits directly followed by `/`, `?` or `#`, behind a user name that could be a host name, cannot be told from a URI without userinfo, and URIs with an `@` in their path are far more common.
+
+#### Known tradeoff: an e-mail address in the path of a credentialed URI
+
+`sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` has the shape of a password containing `@files.exampleco.nl/home/jan.devries`. The SECRET finding is produced either way; the host reported is the last one (`exampleco.nl`) and the e-mail address is not reported.
+
+#### Known limits
+
+A password containing `://`; a password with two or more blanks, with a blank followed by further words, or with `</`; a URI literal split across lines inside its password.
+
 ### Requirement: odbc-connection-string-detection
 
 The system SHALL detect a connection string containing both a server key (Server, Data Source, Host, Addr, Address) and a password key (Password, Pwd) with a non-empty, non-suppressed password.
@@ -547,8 +636,8 @@ For a URI connection string:
 
 - The SECRET finding's metadata SHALL be `scheme` and nothing else.
 - The INFRASTRUCTURE finding's metadata SHALL be `scheme`, and — when the host is certain — `host_class`.
-- The INFRASTRUCTURE finding SHALL be emitted whether or not the host is certain. When it is not, the finding's match may be a piece of a password, and its metadata SHALL be `scheme` only: no class for a guessed host.
-- The host is certain only if nothing could be a continuation of the userinfo: it SHALL be treated as uncertain whenever an `@` occurs anywhere after the authority — inside the match (path, query or fragment) or in the rest of the line after the match. The first half covers a password with an unencoded `/`, `?` or `#`, which ends the authority early. The second covers a password containing a character the detector's pattern stops at (a quote, a backtick, `<`, `>`, whitespace): the match is then cut off inside the password and looks like a complete URL. The rule does not depend on which character ended the match, and is conservative on purpose: an e-mail address or a second URL later on the line also makes the host uncertain.
+- The INFRASTRUCTURE finding SHALL be emitted whether or not the host is certain. When it is not, the finding's match may not be the host the credential belongs to, and its metadata SHALL be `scheme` only: no class for a guessed host.
+- The host is certain only if a single `@` can end the userinfo: it SHALL be treated as uncertain whenever more than one `@` of the URL is followed by a host (`url-userinfo-parsing`), and whenever an `@` occurs anywhere after the host — in the path, query or fragment, or in the rest of the line after the URL (searched for 4096 characters). The first covers a password with `@`, a host-shaped piece and then a character that ends an authority or a URL token: the host reported is the one behind the last such `@`, never the piece of the password. The second is conservative on purpose: an e-mail address or a second URL later on the line also makes the host uncertain.
 - The host SHALL also be treated as uncertain when it is not a plain host name or a bracketed IPv6 literal, or when the port is not a valid port number (`credential_free_host`, `shared-data-models` / `finding-report-projection`).
 
 #### Rule: ODBC/ADO.NET connection string
@@ -581,12 +670,12 @@ Detection — which findings are emitted, their match and their confidence — d
 - WHEN the connection-string detector runs
 - THEN no metadata value of any finding contains "Zq8SyntheticPw3x"
 
-#### Scenario: password fragment taken for the host
+#### Scenario: host behind a host-shaped password fragment
 
 - GIVEN text containing "mongodb://svc_app:Zq8Synthetic@midsynth.corp.exampleco.internal/Pw3x@db-01.corp.exampleco.internal:27017/app", or the same with "#", "?", an apostrophe, a double quote, a backtick, "<", ">" or a space in place of the "/"
 - WHEN the connection-string detector runs
 - THEN the SECRET finding's metadata is {"scheme": "mongodb"}
-- AND an INFRASTRUCTURE finding is emitted whose match is "midsynth.corp.exampleco.internal" and whose metadata is {"scheme": "mongodb"}
+- AND one INFRASTRUCTURE finding is emitted, whose match is "db-01.corp.exampleco.internal" and whose metadata is {"scheme": "mongodb"}
 
 #### Scenario: URL literal split across lines after a host-shaped fragment and digits
 
@@ -636,8 +725,8 @@ Detection — which findings are emitted, their match and their confidence — d
 
 #### Known tradeoff: an `@` in a path drops the host finding's class
 
-A URL with an `@` in its path — an SFTP URL into a home directory named after an e-mail address, say — has an unambiguous host, but is indistinguishable from the ambiguous case without guessing. Its INFRASTRUCTURE finding loses `host_class`; the finding itself, with the host as its (masked) match, is unaffected.
+A URL with an `@` in its path — a pip requirement with `@v1.2.3` behind a credentialed git URL, say — has an unambiguous host, but is indistinguishable from the ambiguous case without guessing. Its INFRASTRUCTURE finding loses `host_class`. When what follows that `@` is itself a named host (a home directory named after an e-mail address), the finding's match is that name: see `url-userinfo-parsing`.
 
 #### Known limit: a URL literal split across lines inside its password
 
-The certainty rule looks at one line. When a credentialed URL literal is split across lines inside its password after an `@`, the first line is a complete URL on its own, so a host-shaped fragment of the password can be reported as a host finding, with a host class. Its match is masked like any other, and no other part of the password is stored: there is no source URL and no port in which the characters after the fragment could appear. The misidentification itself belongs to the detection problem of passwords that contain URL delimiters.
+The userinfo is searched on one line. When a credentialed URL literal is split across lines inside its password after an `@`, the first line is a complete URL on its own, so a host-shaped fragment of the password can be reported as a host finding, with a host class. Its match is masked like any other, and no other part of the password is stored: there is no source URL and no port in which the characters after the fragment could appear.
