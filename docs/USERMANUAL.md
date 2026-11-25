@@ -635,7 +635,7 @@ Every finding line ends with `(len=N)` — the exact character count of the raw 
   | Characters shown | 0 | 2 | 3 | 4 |
 
 - The match of an allow entry (`zeppelin clean`, the allow-list screen of the TUI) shows no character: an entry names a rule, not a category.
-- A `--verbose` log line names a value a plugin considered (a person-name candidate, a placeholder it dropped) by asterisks only, so by its length: the line is written before the scan knows whether the value is a piece of a secret.
+- A `--verbose` log line names a value a plugin considered (a person-name candidate, a placeholder it set aside) by asterisks only, so by its length: the line is written before the scan knows whether the value is a piece of a secret.
 
 This follows the secrets Zeppelin reports, line by line and match by match. A copy of a password that is not itself reported as a secret keeps the prefix of what it is reported as, at most four characters: the password of a connection URL repeated on another line (`reuse <password>@host` is an e-mail address there; the URL as a whole is the secret, and the copy is not the whole URL), a scheme-less `user:password@host`, or a commented-out line of a `.netrc` file.
 
@@ -1744,16 +1744,17 @@ Stale removal skipped — the org config contributed exclude_paths patterns:
 
 **Fix**: run `zeppelin clean` without `--org-config` to judge those entries against a scan that covers the whole repository, or ask whoever maintains the org config to narrow or remove the pattern.
 
-**The org config added `structured_pii` false-positive hints** — `--org-config`'s `.zeppelin.toml` adds a `structured_pii.false_positive_hints` term your repository's own configuration does not independently carry. That option skips a cell before any finding is created for it, so an org-only term here has the same effect as an excluded path — a real value can be masked from this run without your own configuration saying so:
+**The org config added `structured_pii` false-positive hints** — `--org-config`'s `.zeppelin.toml` adds a `structured_pii.false_positive_hints` term your repository's own configuration does not independently carry. That option sets the finding of a matching cell aside as suppressed, and such a finding is not among the findings stale entries are judged from, so an org-only term here has the same effect as an excluded path — a real value can be masked from this run without your own configuration saying so:
 
 ```
 Stale removal skipped — the org config added structured_pii false-positive hints:
   - structured_pii — acme
-  A cell matching one of these terms is skipped before any finding is built
-  for it, so an entry covering that value reads as stale while the value is
-  still in the repository. The hint list accumulates across config layers,
-  so this repository cannot take a term back — run 'zeppelin clean' without
-  --org-config to evaluate stale entries. Other removals were unaffected.
+  A value matching one of these terms is set aside as suppressed and is not
+  among the findings stale entries are judged from, so an entry covering it
+  reads as stale while the value is still in the repository. The hint list
+  accumulates across config layers, so this repository cannot take a term
+  back — run 'zeppelin clean' without --org-config to evaluate stale entries.
+  Other removals were unaffected.
 ```
 
 **Fix**: run `zeppelin clean` without `--org-config`, or ask whoever maintains the org config to remove the term.
@@ -1767,7 +1768,7 @@ presidio_pii, secrets_regex, structured_pii — not enabled by configuration.
 
 This distinction holds through `--org-config` too: if your repository's own `.zeppelin.toml` independently sets `plugins.enabled` — whether or not `--org-config` is also supplied — the plugins it omits remain standing configuration and are evaluated normally. Only a plugin dropped by the org layer alone, with your own configuration silent on the matter, counts as the anomalous case above.
 
-A `presidio_pii.technical_terms` or `false_positive_hints` term contributed by `--org-config` does **not** trigger any guard above: that option only penalizes a finding's confidence, it does not skip the finding's creation, and staleness is judged from the pre-deduplication set, which already includes below-threshold findings. Only `structured_pii.false_positive_hints` gates a finding's existence.
+A `presidio_pii.technical_terms` or `false_positive_hints` term contributed by `--org-config` does **not** trigger any guard above: that option only penalizes a finding's confidence, it does not set the finding aside, and staleness is judged from the pre-deduplication set, which already includes below-threshold findings. Only `structured_pii.false_positive_hints` takes a finding out of that set.
 
 ### Org-level entries (`--org-config`)
 

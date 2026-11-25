@@ -1735,11 +1735,12 @@ _CLEAN_REFUSAL_NOTICE: dict[StaleRefusal, tuple[str, tuple[str, ...]]] = {
     StaleRefusal.ORG_HINTS_NARROWED: (
         "the org config added structured_pii false-positive hints",
         (
-            "A cell matching one of these terms is skipped before any finding is built",
-            "for it, so an entry covering that value reads as stale while the value is",
-            "still in the repository. The hint list accumulates across config layers,",
-            "so this repository cannot take a term back — run 'zeppelin clean' without",
-            "--org-config to evaluate stale entries. Other removals were unaffected.",
+            "A value matching one of these terms is set aside as suppressed and is not",
+            "among the findings stale entries are judged from, so an entry covering it",
+            "reads as stale while the value is still in the repository. The hint list",
+            "accumulates across config layers, so this repository cannot take a term",
+            "back — run 'zeppelin clean' without --org-config to evaluate stale entries.",
+            "Other removals were unaffected.",
         ),
     ),
     StaleRefusal.ORG_PLUGIN_CONFIG_NARROWED: (
