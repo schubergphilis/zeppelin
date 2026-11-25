@@ -283,6 +283,10 @@ The `@` chosen above decides the host. Whether the URI holds a real password is 
 
 `sftp://deploy:<password>@files.exampleco.nl/home/jan.devries@exampleco.nl/in` has the shape of a password containing `@files.exampleco.nl/home/jan.devries`. The SECRET finding is produced either way, also when the address or the path in front of it holds a variable; the host reported is the last one (`exampleco.nl`). The e-mail address is not reported when it is the tail of the reading that is reported, as here; it is reported when the reported password ends at an earlier `@`, or when no password is reported.
 
+#### Known tradeoff: a placeholder password in front of an `@` in the path
+
+`https://user:password@api.exampleco.nl/u/jan@exampleco.nl` is reported as a SECRET finding, with `exampleco.nl` as its host, and the address is not reported as an e-mail address. The reading up to the last `@` is `password@api.exampleco.nl/u/jan`, which is not a placeholder word, so it counts as a password. It takes a password that is a placeholder only as a whole (a blocklist word, `***`, an ALL_CAPS name) and an `@` followed by a named host in the path; a variable (`${TOKEN}`) is found in every reading and is not affected.
+
 #### Known tradeoff: a templated host behind a host-shaped password fragment
 
 In `postgres://svc:Zq8Head@frag.corp.exampleco.internal/Pw3xTail@${DB_HOST}:5432/app` the real host is a template, which is not a candidate, so the only host-shaped text is the fragment: the SECRET finding is produced and the INFRASTRUCTURE finding's match is `frag.corp.exampleco.internal`, without a class.
