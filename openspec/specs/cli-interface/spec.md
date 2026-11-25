@@ -37,10 +37,11 @@ The scan command SHALL exit with code 130, after an `Aborted!` line on stderr
 and without writing a crash file, when it is interrupted (Ctrl-C, SIGINT)
 before it exits. Click's default for an interrupt is 1, which reads as AMBER.
 
-The scan command SHALL exit with code 255, with one line on stderr and without
-a traceback or crash file, when its output cannot be written to stdout (for
-example a pipe closed by `head`), whether the write fails while rendering or
-when stdout is flushed at exit. No classification reached the reader. Click's
+The scan command SHALL exit with code 255, with one line on stderr naming the
+error and without a traceback or crash file, when any write or flush of its
+output to stdout fails (for example a pipe closed by `head`, or a full disk),
+while rendering or when stdout is flushed at exit. The scan output on stdout is
+then incomplete, so no TLP exit code is given. Click's
 `Abort`, `EOFError` and non-usage `ClickException` paths SHALL also exit 255
 from scan; usage errors keep Click's exit 2.
 

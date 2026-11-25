@@ -375,7 +375,36 @@ class TestNoClassificationIsNotATlpExitCode:
 
         assert code == expected
 
+    def test_oserror_inside_the_scan_is_still_a_crash(self, repo, tmp_path, monkeypatch, capsys):
+        from zeppelin.scanner import Scanner
+
+        crash_home = tmp_path / "xdg"
+        monkeypatch.setenv("XDG_DATA_HOME", str(crash_home))
+
+        def _raise(self, *args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(Scanner, "scan", _raise)
+
+        code = self._run_cli(monkeypatch, "scan", str(repo), "--non-interactive", "--no-cache")
+
+        assert code == 255
+        assert "unexpected error" in capsys.readouterr().err
+        assert len(list(crash_home.rglob("crash_*.txt"))) == 1
+
     @pytest.mark.parametrize("output_format", ["terminal", "json", "sarif"])
+    @pytest.mark.parametrize(
+        "sink",
+        [
+            "closed-pipe",
+            pytest.param(
+                "dev-full",
+                marks=pytest.mark.skipif(
+                    not Path("/dev/full").exists(), reason="no /dev/full on this platform"
+                ),
+            ),
+        ],
+    )
     @pytest.mark.parametrize(
         "secrets",
         [
@@ -383,7 +412,7 @@ class TestNoClassificationIsNotATlpExitCode:
             pytest.param(400, id="fails-during-output"),
         ],
     )
-    def test_closed_stdout_exits_255(self, output_format, secrets, repo, tmp_path):
+    def test_unwritable_stdout_exits_255(self, output_format, sink, secrets, repo, tmp_path):
         rng = random.Random(7)
         alphabet = string.ascii_letters + string.digits
         (repo / "settings.env").write_text(
@@ -394,8 +423,11 @@ class TestNoClassificationIsNotATlpExitCode:
         )
         xdg = tmp_path / "xdg"
         env = dict(os.environ, XDG_DATA_HOME=str(xdg), PYTHONPATH=str(_SRC))
-        read_end, write_end = os.pipe()
-        os.close(read_end)
+        if sink == "closed-pipe":
+            read_end, write_end = os.pipe()
+            os.close(read_end)
+        else:
+            write_end = os.open("/dev/full", os.O_WRONLY)
         try:
             proc = subprocess.run(
                 [

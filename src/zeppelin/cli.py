@@ -262,11 +262,16 @@ def _discard_stdout() -> None:
         os.close(devnull)
 
 
+# ctx.meta key: set once scan writes its report, so an OSError after it is lost output.
+_WRITING_OUTPUT = "zeppelin.writing_output"
+
+
 class _ScanCommand(click.Command):
     """Keep exit 1 for AMBER: click exits 1 on Ctrl-C, a closed stdout and an abort.
 
-    Ctrl-C exits 130. Output that could not be written and the other aborts exit
-    255: no classification reached the reader. Usage errors keep click's exit 2.
+    Ctrl-C exits 130. Output that could not be written (closed pipe, full disk)
+    and the other aborts exit 255: the scan output is incomplete. Usage errors
+    keep click's exit 2.
     """
 
     def invoke(self, ctx: click.Context) -> object:
@@ -274,18 +279,24 @@ class _ScanCommand(click.Command):
             try:
                 rv = super().invoke(ctx)
             except SystemExit:
-                # A closed pipe surfaces here, not as exit 120 at interpreter shutdown.
+                # A write error surfaces here, not as exit 120 at interpreter shutdown.
+                ctx.meta[_WRITING_OUTPUT] = True
                 sys.stdout.flush()
                 raise
+            ctx.meta[_WRITING_OUTPUT] = True
             sys.stdout.flush()
             return rv
         except KeyboardInterrupt:
             click.echo("\nAborted!", err=True)
             raise SystemExit(130) from None
-        except BrokenPipeError:
+        except OSError as e:
+            if not ctx.meta.get(_WRITING_OUTPUT):
+                raise
             _discard_stdout()
             with contextlib.suppress(OSError):
-                click.echo("Error: the scan output could not be written (broken pipe).", err=True)
+                click.echo(
+                    f"Error: the scan output could not be written: {e.strerror or e}.", err=True
+                )
             raise SystemExit(255) from None
         except (click.Abort, EOFError):
             click.echo("\nAborted!", err=True)
@@ -690,6 +701,7 @@ def scan(
             base_ref=changed_since,
         )
 
+    click.get_current_context().meta[_WRITING_OUTPUT] = True
     if output_format == "json":
         _output_json(result, show_suppressed, group_by=group_by)
     elif output_format == "sarif":
