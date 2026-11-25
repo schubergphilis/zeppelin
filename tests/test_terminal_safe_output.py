@@ -431,16 +431,11 @@ class TestCommandLine:
         for line in err:
             assert re.match(r"(zeppelin\.[a-z_.]+: |Warning: )", line), line
         assert any(f"Skipping symbolic link: {_FORGED_LINK}" in line for line in err)
+        not_an_allow_file = f"{_FORGED_DIRECTORY}/.zeppelin-allow is not a Zeppelin allow file"
         assert any(
-            line.startswith("zeppelin.allowlist: Failed to parse ")
-            and f"{_FORGED_DIRECTORY}/.zeppelin-allow" in line
-            for line in err
+            line.startswith("zeppelin.allowlist: ") and not_an_allow_file in line for line in err
         )
-        assert any(
-            line.startswith("Warning: Failed to parse ")
-            and f"{_FORGED_DIRECTORY}/.zeppelin-allow" in line
-            for line in err
-        )
+        assert any(line.startswith("Warning: ") and not_an_allow_file in line for line in err)
         assert any(
             line.startswith("Warning: ")
             and f"{_FORGED_PLUGIN} (not found in the registry)" in line

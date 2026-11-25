@@ -26,6 +26,7 @@ rather than what it intended.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import tomllib
 from collections.abc import Iterable, Iterator, Sequence
@@ -33,7 +34,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from zeppelin.allowlist import ALLOW_NOT_AN_ARRAY, entry_covers, entry_validity_error
+from zeppelin.allowlist import (
+    ALLOW_FILENAME,
+    NOT_AN_ALLOW_FILE,
+    entry_covers,
+    entry_validity_error,
+    read_allow_file,
+)
+from zeppelin.fileutil import read_regular, write_regular
 from zeppelin.models import Finding
 from zeppelin.pathutil import excludes_whole_tree
 from zeppelin.redaction import mask
@@ -89,8 +97,9 @@ def load_allow_entries_with_errors(
 ) -> tuple[list[AllowEntry], list[tuple[Path, str]]]:
     """Load allow entries and the parse errors of the files that were skipped.
 
-    Returns ``(entries, errors)`` where *errors* holds ``(file, message)`` for
-    every ``.zeppelin-allow`` that could not be parsed. A caller that edits
+    Returns ``(entries, errors)`` where *errors* holds ``(file, reason)`` for
+    every ``.zeppelin-allow`` that is not an allow file (see
+    ``allowlist.parse_allow_file``). A caller that edits
     allow files needs those files named rather than silently absent: rewriting
     a file whose contents were never read would destroy entries it never saw.
 
@@ -102,18 +111,10 @@ def load_allow_entries_with_errors(
     entries: list[AllowEntry] = []
     errors: list[tuple[Path, str]] = []
     for allow_file in iter_allow_files(root, exclude_patterns):
-        try:
-            with open(allow_file, "rb") as f:
-                data = tomllib.load(f)
-        except Exception as exc:
-            logger.warning("Failed to parse %s, skipping", allow_file)
-            errors.append((allow_file, str(exc)))
-            continue
-
-        allow_list = data.get("allow", [])
-        if not isinstance(allow_list, list):
-            logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
-            errors.append((allow_file, ALLOW_NOT_AN_ARRAY))
+        allow_list, problem = read_allow_file(allow_file)
+        if problem is not None:
+            logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
+            errors.append((allow_file, problem))
             continue
 
         try:
@@ -169,22 +170,16 @@ def iter_allow_files(root: Path, exclude_patterns: Sequence[str] = ()) -> Iterat
     in it would read as stale, and a vendored tree is not ours to rewrite in
     any case.
 
-    The allow file's directory is the unit of that test, not the file itself —
-    the default excludes name ``.zeppelin-allow`` (its match values are
-    sensitive), so the file's own path always matches.
+    The allow file's directory is the unit of that test, not the file itself:
+    a scan leaves an allow file out whatever the globs say.
 
-    A file whose real path lies outside *root* is skipped. Writes follow a
-    symlink to its target, so a link pointing out of the tree would have
-    cleanup rewrite an allow file it was never asked to touch, while the report
-    named only the path inside the root.
+    A symlink with the name is yielded like any other path: no reader or
+    writer follows it (see ``allowlist.read_allow_file``), so the loader
+    reports it as not an allow file instead of leaving it out unnamed.
     """
-    resolved_root = root.resolve()
-    for allow_file in sorted(root.rglob(".zeppelin-allow")):
+    for allow_file in sorted(root.rglob(ALLOW_FILENAME)):
         relative_dir = allow_file.parent.relative_to(root).as_posix()
         if relative_dir != "." and excludes_whole_tree(relative_dir, exclude_patterns):
-            continue
-        if not allow_file.resolve().is_relative_to(resolved_root):
-            logger.warning("Skipping %s: it resolves outside the root being cleaned", allow_file)
             continue
         yield allow_file
 
@@ -348,6 +343,33 @@ def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
     return newline.join(lines) + newline
 
 
+class NotAnAllowFileError(ValueError):
+    """Raised instead of appending to an existing file that is not an allow file.
+
+    ``problem`` is the reason alone, for a caller that words the refusal itself.
+    """
+
+    def __init__(self, allow_file: Path, problem: str) -> None:
+        super().__init__(f"{allow_file} is not a Zeppelin allow file: {problem}")
+        self.problem = problem
+
+
+def append_refusal(allow_file: Path) -> str | None:
+    """Why no entry may be appended to *allow_file*, or ``None`` when one may.
+
+    An existing file that is not an allow file takes no entry: none of its
+    entries is used, and the file is scanned, so an appended entry would
+    suppress nothing and its ``match`` would be reported as a new finding.
+
+    Existing is judged without following a link, so a symlink is refused
+    whatever it points to, a dangling one included: appending through it
+    would put match values in a file of the link's choosing.
+    """
+    if not os.path.lexists(allow_file):
+        return None
+    return read_allow_file(allow_file)[1]
+
+
 def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> None:
     """Append ``[[allow]]`` entries to *allow_file*, creating it if absent.
 
@@ -356,16 +378,28 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     :func:`escape_toml_string`, so any value — multi-line PEM blocks, file
     names with control characters, quotes — reads back unchanged.
 
-    Existing content is never rewritten: entries are appended after a blank
-    line, using the file's line ending (CRLF if it already uses CRLF). The
-    whole addition is encoded before the file is opened, so a value that
-    cannot be encoded raises without leaving a partial entry behind.
+    Existing content is kept byte for byte: entries are appended after a
+    blank line, using the file's line ending (CRLF if it already uses CRLF).
+    The whole addition is encoded before anything is written, and the file is
+    replaced atomically (see ``fileutil.write_regular``), so a value that
+    cannot be encoded or a failed write leaves no partial entry behind.
+
+    Raises :class:`NotAnAllowFileError`, writing nothing, when *allow_file*
+    exists and is not an allow file (see :func:`append_refusal`), and
+    ``OSError`` when the file or its directory cannot be written; the file
+    is then as it was and no temporary file is left.
     """
     entries = list(entries)
     if not entries:
         return
+    problem = append_refusal(allow_file)
+    if problem is not None:
+        raise NotAnAllowFileError(allow_file, problem)
 
-    existing = allow_file.read_bytes() if allow_file.is_file() else b""
+    try:
+        existing = read_regular(allow_file)
+    except FileNotFoundError:
+        existing = b""
     newline = "\r\n" if b"\r\n" in existing else "\n"
     if not existing or existing.endswith((b"\n\n", b"\r\n\r\n")):
         prefix = ""
@@ -378,8 +412,7 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     data = text.encode("utf-8")
 
     allow_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(allow_file, "ab") as f:
-        f.write(data)
+    write_regular(allow_file, existing + data)
 
 
 def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
@@ -388,22 +421,14 @@ def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
     Used to avoid appending an entry that is already there. Only entries the
     scanner would apply are returned (see :func:`entry_validity_error`); a
     malformed entry does not make a finding "already covered". A missing file
-    yields an empty set; an unreadable or unparseable one is logged and also
-    yields an empty set, so the caller appends rather than fails.
+    yields an empty set, and so does one that is not an allow file, so the
+    caller appends rather than fails.
     """
     if not allow_file.is_file():
         return set()
-    try:
-        with open(allow_file, "rb") as f:
-            data = tomllib.load(f)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError):
-        logger.warning(
-            "Could not parse %s — existing entries will not be de-duplicated", allow_file
-        )
-        return set()
-    allow_list = data.get("allow", [])
-    if not isinstance(allow_list, list):
-        logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
+    allow_list, problem = read_allow_file(allow_file)
+    if problem is not None:
+        logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
         return set()
     keys: set[tuple[str, str]] = set()
     for e in allow_list:
@@ -633,13 +658,17 @@ def _delete_ranges(lines: list[str], ranges: list[tuple[int, int]]) -> str:
 
 
 def _read_allow_text(path: Path) -> str:
-    """The file as the TOML parser reads it: UTF-8, line endings untouched."""
-    return path.read_bytes().decode("utf-8")
+    """The file as the TOML parser reads it: UTF-8, line endings untouched.
+
+    Never through a symlink: surgery must not rewrite or delete on the
+    strength of a file the link points to.
+    """
+    return read_regular(path).decode("utf-8")
 
 
 def _write_allow_text(path: Path, text: str) -> None:
-    """Replace the file with *text*, byte for byte."""
-    path.write_bytes(text.encode("utf-8"))
+    """Replace the file with *text*, byte for byte, atomically and never through a symlink."""
+    write_regular(path, text.encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------

@@ -2302,6 +2302,74 @@ class TestFindingInspectorAllowListRefresh:
 
         _run(_test())
 
+    @pytest.mark.parametrize("from_inspector", [True, False], ids=["inspector", "results"])
+    def test_allow_write_to_a_file_that_is_not_an_allow_file_is_refused(
+        self, tmp_path, from_inspector
+    ):
+        """SPEC allow-file-recognition: the TUI adds no entry to a file that is not one."""
+
+        async def _test():
+            from zeppelin.tui.dialogs import AllowListDialog
+
+            (tmp_path / "config.py").write_text("# inspector source context placeholder\n")
+            allow_file = tmp_path / ".zeppelin-allow"
+            allow_file.write_text('title = "accepted"\n')
+            f = _finding(file_path="config.py", line_number=1, match="f4k3_s3cr3t_v4lu3")
+            app = self._make_app(tmp_path, [f])
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                if from_inspector:
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    app.screen.action_allow_list()
+                else:
+                    await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("test fixture", tmp_path, None))
+                await pilot.pause()
+
+                [notice] = app._notifications
+                assert notice.severity == "error"
+                assert "is not a Zeppelin allow file, so no entry can be added" in notice.message
+                assert "1 top-level key other than 'allow'" in notice.message
+                assert "title" not in notice.message
+                assert allow_file.read_text() == 'title = "accepted"\n'
+                assert f.allowed is False
+
+        _run(_test())
+
+    def test_refusal_notice_for_a_hostile_directory_name_is_shown_as_written(self, tmp_path):
+        """SPEC terminal-safe-output: a path in the refusal cannot act on the screen."""
+
+        async def _test():
+            from zeppelin.tui.dialogs import AllowListDialog
+
+            (tmp_path / "config.py").write_text("# inspector source context placeholder\n")
+            hostile = tmp_path / "evil\x1b[31m\n[bold]dir"
+            hostile.mkdir()
+            (hostile / ".zeppelin-allow").write_text('title = "accepted"\n')
+            f = _finding(file_path="config.py", line_number=1, match="f4k3_s3cr3t_v4lu3")
+            app = self._make_app(tmp_path, [f])
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("test fixture", hostile, None))
+                await pilot.pause()
+
+                [notice] = app._notifications
+                assert notice.markup is False
+                assert (
+                    "evil\\x1b[31m\\n[bold]dir/.zeppelin-allow is not a Zeppelin" in notice.message
+                )
+                assert "\x1b" not in notice.message
+                assert "\n" not in notice.message
+                assert f.allowed is False
+
+        _run(_test())
+
     def test_parent_results_screen_refreshes_after_inspector_allow_write(self, tmp_path):
         """After allow-listing from the inspector, the ResultsScreen behind it
         must also re-resolve so popping back shows the updated state — fixes
@@ -10552,24 +10620,34 @@ class TestSaveDetectorsAndWritePath:
         reloaded = load_config(repo, org_config_dir=org)
         assert reloaded.plugin_config("secrets_regex")["enabled_detectors"] == choices
 
-    def test_symlinked_settings_file_is_updated_through_the_link(self, tmp_path):
+    def test_settings_file_that_became_a_symlink_is_not_written_through(self, tmp_path):
+        """A session cannot start on a symlinked file, so the link appears while it is open."""
+        original = 'exclude_paths = ["build/**"]\n'
         shared = tmp_path / "shared"
         shared.mkdir()
-        (shared / "zeppelin.toml").write_text('exclude_paths = ["build/**"]\n', encoding="utf-8")
+        (shared / "zeppelin.toml").write_text(original, encoding="utf-8")
         repo = tmp_path / "repo"
         repo.mkdir()
-        (repo / ".zeppelin.toml").symlink_to("../shared/zeppelin.toml")
+        (repo / ".zeppelin.toml").write_text(original, encoding="utf-8")
 
         def _edit(screen):
             screen.config.cache = "off"
             screen._mark_dirty()
 
-        _save_via_screen(repo, None, edit=_edit)
+        def _replace_by_link():
+            (repo / ".zeppelin.toml").unlink()
+            (repo / ".zeppelin.toml").symlink_to("../shared/zeppelin.toml")
+
+        notifications, screen = _save_via_screen(
+            repo, None, edit=_edit, before_save=_replace_by_link
+        )
         assert (repo / ".zeppelin.toml").is_symlink()
-        assert _read_repo_toml(repo) == {
-            "exclude_paths": ["build/**"],
-            "cache": "off",
-        }
+        assert (shared / "zeppelin.toml").read_text(encoding="utf-8") == original
+        assert screen._dirty
+        errors = [msg for msg, sev in notifications if sev == "error"]
+        assert len(errors) == 1, notifications
+        assert "it is a symbolic link" in errors[0]
+        assert "replace the link with a regular file" in errors[0]
         assert sorted(p.name for p in shared.iterdir()) == ["zeppelin.toml"]
         assert sorted(p.name for p in repo.iterdir()) == [".zeppelin.toml"]
 

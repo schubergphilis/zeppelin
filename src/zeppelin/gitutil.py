@@ -21,6 +21,8 @@ best-effort; a requested scan scope is not.
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -212,6 +214,37 @@ def changed_files(root: Path, base_ref: str) -> list[Path]:
         )
 
     return [Path(name) for name in diff.split("\0") if name]
+
+
+_OBJECT_NAME = re.compile(r"[0-9a-fA-F]{4,64}")
+
+
+def file_at_commit(directory: Path, commit: str, path: str) -> bytes | None:
+    """Return the bytes of *path* as stored in *commit*, or None when they cannot be read.
+
+    *path* is relative to *directory*, which lies inside the working tree.
+    Fail-soft like the metadata helpers: the caller decides what an unreadable
+    file means. ``cat-file blob`` returns the object as stored (no filter, no
+    text conversion, no hook), and ``GIT_NO_LAZY_FETCH`` keeps a partial clone
+    from fetching a missing object from its remote.
+    """
+    if not _OBJECT_NAME.fullmatch(commit):
+        return None
+    git = find_executable("git")
+    if git is None:
+        return None
+    try:
+        completed = subprocess.run(
+            [git, "-C", str(directory), "cat-file", "blob", f"{commit}:./{path}"],
+            capture_output=True,
+            check=False,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
+    except (OSError, ValueError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return completed.stdout
 
 
 def run_git(path: Path, args: list[str]) -> str | None:

@@ -18,7 +18,7 @@ Every narrowing has an entry in `options`: a scan was narrowed exactly when `opt
 
 #### Rule: files excluded
 
-A file counts when it is a regular file (not a symbolic link) that an own exclude pattern of the repository matches and no other exclude pattern in effect matches: not a default exclude, not a pattern of the org layer, not a pattern given with `--exclude`. It is the number of files the scan would have scanned without the repository's patterns. A pattern the repository lists that another source gives too, in the same spelling, stays in effect from that source, so the files it covers do not count. Counted files are never opened.
+A file counts when it is a regular file (not a symbolic link) that an own exclude pattern of the repository matches and no other exclude pattern in effect matches: not a default exclude, not a pattern of the org layer, not a pattern given with `--exclude`. It is the number of files the scan would have scanned without the repository's patterns. A pattern the repository lists that another source gives too, in the same spelling, stays in effect from that source, so the files it covers do not count. A file that is a Zeppelin allow file or cache (`zeppelin-named-files` in `pipeline-scanning`) is left out of a scan for what it is and does not count either; only a file with one of those two names is read to tell. No other file is opened for the count.
 
 `options` holds `exclude_paths` with `added` when at least one file counts, or when the repository has an own pattern that no other source gives and a plugin scanned git history in this scan: history paths are filtered by the same patterns and are not counted.
 
@@ -82,6 +82,12 @@ A scan served from the cache SHALL give the same record as a scan without the ca
 - GIVEN a repository with `node_modules/a.js` and `vendor/b.py`, whose file sets `exclude_paths = ["**/node_modules/**", "vendor/**"]`
 - WHEN it is scanned with `--exclude 'vendor/**'`
 - THEN `narrowing` is empty, and `node_modules` is not walked
+
+#### Scenario: a real allow file under an own pattern
+
+- GIVEN a repository whose file sets `exclude_paths = ["vendor/**"]`, with `vendor/a.py`, a real allow file `vendor/.zeppelin-allow`, and a file `vendor/sub/.zeppelin-allow` that is not an allow file
+- WHEN it is scanned
+- THEN `files_excluded` is 2: the real allow file does not count
 
 #### Scenario: a pattern that matches no file
 

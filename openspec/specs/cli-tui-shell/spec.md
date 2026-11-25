@@ -418,7 +418,11 @@ If the existing repository `.zeppelin.toml` cannot be read or parsed at save tim
 
 ### Requirement: settings-save-atomic-write
 
-The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. When `.zeppelin.toml` is a symlink, the file it points to SHALL be updated and the link kept. An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place (see the hard-link scenario).
+The new file content SHALL be fully serialised before the repository file is touched and SHALL replace it atomically, so a failed save never leaves a truncated or partial file. A `.zeppelin.toml` that is a symlink SHALL NOT be written through (see the rule below). An existing file that is not writable SHALL NOT be overwritten; the save SHALL be refused with an error. A file with more than one hard link SHALL be written in place (see the hard-link scenario).
+
+#### Rule: symlinked repository file
+
+When `.zeppelin.toml` is a symlink, the save SHALL be refused with an error that says so, and nothing SHALL be written, neither to the link nor to the file it points to (`own-file-no-follow` in `shared-fileutil`, `repo-config-save` in `shared-config`).
 
 #### Scenario: hard-linked repository file
 
@@ -429,9 +433,16 @@ The new file content SHALL be fully serialised before the repository file is tou
 
 #### Scenario: symlinked repository file
 
-- **GIVEN** the repository `.zeppelin.toml` is a symlink to a shared file
+- **GIVEN** the repository `.zeppelin.toml` was replaced by a symlink to a shared file while the settings screen was open
 - **WHEN** the user saves
-- **THEN** the link is kept and the shared file holds the new content
+- **THEN** an error is shown that says the file is a symbolic link and to replace the link with a regular file
+- **AND** the link is kept, the shared file is unchanged and the screen keeps its unsaved changes
+
+#### Scenario: session on a symlinked repository file
+
+- **GIVEN** the repository `.zeppelin.toml` is a symlink
+- **WHEN** the user runs `zeppelin interactive` or `zeppelin ui`
+- **THEN** the command exits 255 with the configuration error of `toml-parsing` in `shared-config` and the terminal UI does not start
 
 #### Scenario: read-only repository file
 

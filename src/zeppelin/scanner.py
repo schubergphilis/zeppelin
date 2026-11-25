@@ -15,10 +15,18 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from zeppelin.allowlist import apply_allow_list
-from zeppelin.cache import CACHE_FILENAME, ScanCache, compute_config_hash, compute_file_hash
+from zeppelin.allowlist import ALLOW_FILENAME, apply_allow_list, is_allow_file
+from zeppelin.cache import (
+    CACHE_FILENAME,
+    ScanCache,
+    cache_file_problem,
+    compute_config_hash,
+    compute_file_hash,
+    is_cache_file,
+)
 from zeppelin.config import ZeppelinConfig, suppressing_option, symlink_on_named_path
-from zeppelin.fileutil import UNREADABLE, is_regular_file, record_unread
+from zeppelin.fileutil import UNREADABLE, is_regular_file, open_regular, record_unread
+from zeppelin.gitutil import file_at_commit
 from zeppelin.models import (
     NOT_READ_REASONS,
     Category,
@@ -76,11 +84,16 @@ DEFAULT_EXCLUDES = [
     "venv/**",  # Python virtual environment (alternative naming)
     "**/node_modules/**",  # npm / yarn / pnpm packages
     "**/__pycache__/**",  # Python bytecode cache
-    CACHE_FILENAME,  # Zeppelin scan cache (root)
-    f"**/{CACHE_FILENAME}",  # Zeppelin scan cache (subdirectories)
-    ".zeppelin-allow",  # Allow-list files at root (contain accepted match values)
-    "**/.zeppelin-allow",  # Allow-list files in subdirectories
 ]
+
+# Zeppelin's own files, by name, with the one authority for each on whether
+# given content is that file. A scan leaves such a file out only when it is
+# what its name says: an allow file holds accepted match values and a cache
+# holds raw matches, but a name alone would hide anything stored under it.
+OWN_FILES: dict[str, Callable[[bytes], bool]] = {
+    ALLOW_FILENAME: is_allow_file,
+    CACHE_FILENAME: is_cache_file,
+}
 
 
 def build_exclude_patterns(config: ZeppelinConfig) -> list[str]:
@@ -274,6 +287,8 @@ class Scanner:
             finally:
                 phase_timings[name] = time.perf_counter() - phase_start
 
+        cache_file_errors: list[tuple[Path, str]] = []
+
         # Support scanning a single file
         single_file_mode = root.is_file()
         # Single-file, diff (changed_files), and explicit-target (targets) modes
@@ -310,7 +325,7 @@ class Scanner:
                     own_excluded.add(rel.as_posix())
             # sorted() to match _discover_files' deterministic ordering (git
             # diff output order is otherwise carried through unchanged).
-            files.sort()
+            files = self._without_own_files(root, cache_file_errors, sorted(files))
         elif targets is not None:
             # Explicit-target mode. Named regular files enter the set directly
             # (no exclude filtering, mirroring single-file mode); named
@@ -334,6 +349,7 @@ class Scanner:
                         walked.update(
                             self._discover_files(root, start=directory, own_excluded=own_excluded)
                         )
+                    walked = set(self._without_own_files(root, cache_file_errors, sorted(walked)))
             # A set, then sorted: overlap between a named file and a named
             # ancestor directory collapses, and argument order cannot change
             # the file list or its order.
@@ -343,7 +359,14 @@ class Scanner:
         else:
             _progress("Discovering files...")
             with _phase("discovery"):
-                files = self._discover_files(root, own_excluded=own_excluded)
+                files = self._without_own_files(
+                    root,
+                    cache_file_errors,
+                    self._discover_files(root, own_excluded=own_excluded),
+                )
+
+        # A real allow or cache file is left out whatever the patterns say.
+        files_excluded = sum(1 for rel in own_excluded if not self._is_own_file(root, rel))
 
         # History is scanned when the scan walked the root itself, or for a
         # diff scan over its own commits; a single-file or explicit-target scan
@@ -367,7 +390,7 @@ class Scanner:
                 plugins_ran=plugins_ran,
                 plugins_skipped=plugins_skipped,
                 scanned_file_count=len(files),
-                narrowing=self._narrowing(len(own_excluded), False, [], []),
+                narrowing=self._narrowing(files_excluded, False, [], []),
             )
 
         # Load cache (unless disabled)
@@ -378,6 +401,7 @@ class Scanner:
             findings, timings, plugin_errors, files_not_read = self._run_plugins(
                 plugins, context, cache, _progress
             )
+            findings = self._without_own_file_history(root, findings)
         # Metadata keys the pipeline writes are reserved: whatever a plugin
         # stored under them (fresh or replayed from the cache) is dropped here,
         # before context adjustment writes them, so a value printed under one
@@ -427,6 +451,7 @@ class Scanner:
             findings=active,
             suppressed=suppressed,
             allow_errors=allow_errors,
+            cache_file_errors=cache_file_errors,
             timings=timings,
             phase_timings=phase_timings,
             total_seconds=total_seconds,
@@ -437,7 +462,7 @@ class Scanner:
             scanned_file_count=len(files),
             files_not_read=files_not_read,
             narrowing=self._narrowing(
-                len(own_excluded),
+                files_excluded,
                 context.scan_history and not _HISTORY_PLUGINS.isdisjoint(plugins_ran),
                 plugins_ran,
                 suppressed,
@@ -667,6 +692,76 @@ class Scanner:
             options=tuple(options),
         )
 
+    def _without_own_files(
+        self, root: Path, cache_file_errors: list[tuple[Path, str]], files: list[Path]
+    ) -> list[Path]:
+        """Drop each file that is the Zeppelin file its name says (see ``OWN_FILES``).
+
+        Only files with one of those names are read. One that is not what its
+        name says stays in the list and is scanned as ordinary content, and so
+        does one that cannot be read. Named files never pass through here: a
+        file the user names is scanned whatever it holds.
+
+        A cache-named file that stays is added to *cache_file_errors*; an
+        allow-named one is reported by allow-list resolution.
+        """
+        if not self._config.use_default_excludes:
+            return files
+        kept: list[Path] = []
+        for rel in files:
+            is_own = OWN_FILES.get(rel.name)
+            if is_own is not None:
+                data = _read_regular(root / rel)
+                if data is not None and is_own(data):
+                    continue
+                if rel.name == CACHE_FILENAME and data is not None:
+                    reason = cache_file_problem(data) or "not a Zeppelin cache"
+                    cache_file_errors.append((rel, f"{reason}; {self._cache_file_remedy(rel)}"))
+            kept.append(rel)
+        return kept
+
+    def _is_own_file(self, root: Path, rel: str) -> bool:
+        """Whether *rel* is a Zeppelin file that a scan leaves out for what it is."""
+        is_own = OWN_FILES.get(rel.rsplit("/", 1)[-1])
+        if is_own is None or not self._config.use_default_excludes:
+            return False
+        data = _read_regular(root / rel)
+        return data is not None and is_own(data)
+
+    def _cache_file_remedy(self, rel: Path) -> str:
+        """What happens to, or is to be done with, a cache-named file that is not a cache."""
+        if rel != Path(CACHE_FILENAME):
+            return "delete it if it is a leftover of an earlier scan"
+        if self._cache_mode in ("auto", "refresh"):
+            return "this scan rewrites it, and the findings in it are gone on the next scan"
+        return "delete it"
+
+    def _without_own_file_history(self, root: Path, findings: list[Finding]) -> list[Finding]:
+        """Drop history findings in a file that was a Zeppelin file in its commit.
+
+        Plugins filter history by exclude globs, which do not name these
+        files, so every past version of a real allow file arrives here with
+        its accepted match values. The content in the finding's commit
+        decides, as the content on disk does for the working tree; when it
+        cannot be read the finding is kept.
+        """
+        if not self._config.use_default_excludes:
+            return findings
+        verdicts: dict[tuple[str, str], bool] = {}
+        kept: list[Finding] = []
+        for finding in findings:
+            is_own = OWN_FILES.get(finding.file_path.rsplit("/", 1)[-1])
+            if finding.commit is None or is_own is None:
+                kept.append(finding)
+                continue
+            key = (finding.commit, finding.file_path)
+            if key not in verdicts:
+                data = file_at_commit(root, finding.commit, finding.file_path)
+                verdicts[key] = data is not None and is_own(data)
+            if not verdicts[key]:
+                kept.append(finding)
+        return kept
+
     def _dir_prunable(self, rel_dir: str, patterns: list[str]) -> bool:
         """Return True only when descending ``rel_dir`` is provably pointless.
 
@@ -682,8 +777,8 @@ class Scanner:
 
         - segment-only (``build/*``) matches direct files but not nested subtrees;
         - middle-glob (``a/**/c``) matches ``a/c`` but not ``a/c/d``;
-        - literal file patterns (``.zeppelin-cache.json``) match a same-named
-          path but nothing beneath it.
+        - literal file patterns (``notes.txt``) match a same-named path but
+          nothing beneath it.
         """
         shown = escape_undecodable(rel_dir)
         return excludes_whole_tree(rel_dir, patterns) or (
@@ -1271,6 +1366,18 @@ def _noted_files(noted: dict[Path, str], context: ScanContext) -> dict[str, str]
 def _refused_named(path: Path) -> bool:
     """Whether a named scan root or target must not be followed (see ``symlink_on_named_path``)."""
     return symlink_on_named_path(path) is not None
+
+
+def _read_regular(path: Path) -> bytes | None:
+    """The bytes of *path*, or None unless it is a readable regular file (no symlink)."""
+    handle = open_regular(path)
+    if handle is None:
+        return None
+    try:
+        with handle:
+            return handle.read()
+    except OSError:
+        return None
 
 
 def _regular_file_in_tree(root: Path, rel: Path) -> bool:

@@ -607,6 +607,18 @@ class TestScanRecord:
         assert _coverage(without)["files_excluded"] == 2
         assert _coverage(repeated) == EMPTY_SUMMARY
 
+    def test_a_real_allow_file_under_an_own_pattern_does_not_count(self, tmp_path):
+        """It is left out for what it is, with or without the repository's pattern."""
+        repo = tmp_path / "repo"
+        _files(repo, "app.py", "vendor/a.py")
+        (repo / "vendor" / ".zeppelin-allow").write_text(
+            '[[allow]]\nrule_id = "email"\nmatch = "jan@devries.nl"\nreason = "synthetic"\n'
+        )
+        (repo / "vendor" / "sub").mkdir()
+        (repo / "vendor" / "sub" / ".zeppelin-allow").write_text("contact: jan@devries.nl\n")
+
+        assert _scan(tmp_path, VENDOR).narrowing.files_excluded == 2
+
     def test_a_pattern_that_matches_no_file(self, tmp_path):
         """Scenario: a pattern that matches no file"""
         _files(tmp_path / "repo", "app.py")
@@ -1066,12 +1078,12 @@ class TestCountingWalk:
         assert found == self._reference(scanner, tmp_path, tmp_path, ["**/caf\\xe9.lock"])
 
     def test_default_excludes_are_the_other_patterns(self, tmp_path):
-        _files(tmp_path, "vendor/.zeppelin-allow", "vendor/node_modules/x.js", "vendor/a.py")
+        _files(tmp_path, "vendor/__pycache__/a.pyc", "vendor/node_modules/x.js", "vendor/a.py")
         found: set[str] = set()
         self._scanner(["vendor/**"], [])._discover_files(tmp_path, own_excluded=found)
 
         assert found == {"vendor/a.py"}
-        assert ".zeppelin-allow" in DEFAULT_EXCLUDES
+        assert "**/node_modules/**" in DEFAULT_EXCLUDES
 
 
 def _invoke(tmp_path, repo_toml, *args, org_toml=LIGHT_ORG):

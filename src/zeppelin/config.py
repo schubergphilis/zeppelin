@@ -4,14 +4,10 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 .zeppelin.toml -> CLI overrides. Zero configuration is needed to get started.
 """
 
-import contextlib
 import copy
-import errno
 import logging
 import math
 import os
-import secrets
-import shutil
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
@@ -20,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from zeppelin import gitutil
 from zeppelin.cache import CACHE_FILENAME
+from zeppelin.fileutil import read_regular, write_regular
 from zeppelin.models import NarrowedOption
 
 if TYPE_CHECKING:
@@ -706,26 +703,33 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
             )
         else:
             org_path = org_config_dir / ".zeppelin.toml"
-            org_raw = _load_toml_file(org_path, "org config ")
+            org_raw = _load_toml_file(org_path, "org config ", follow_symlinks=True)
             if org_raw is not None:
                 _apply_toml_file(config, org_raw, layer="org", source_path=org_path)
 
     return config
 
 
-def _load_toml_file(path: Path, kind: str) -> dict[str, Any] | None:
+def _load_toml_file(
+    path: Path, kind: str, *, follow_symlinks: bool = False
+) -> dict[str, Any] | None:
     """Parse the ``.zeppelin.toml`` at *path*, or None when there is none.
 
     Anything at the path that cannot be read as a TOML file (a directory, a
-    dangling symlink, no permission, bytes that are not UTF-8) is a
-    configuration error rather than an absent file: skipping it would scan
-    with a layer silently missing.
+    symlink, no permission, bytes that are not UTF-8) is a configuration
+    error rather than an absent file: skipping it would scan with a layer
+    silently missing.
+
+    A symlink is never read, whatever it points to: the repository's file is
+    repository content, and a link would apply settings from a file outside
+    it and quote that file in a parse error. *follow_symlinks* is for the org
+    layer alone, whose directory the operator names on the command line.
     """
     if not os.path.lexists(path):
         return None
     try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
+        data = read_regular(path, follow_symlinks=follow_symlinks)
+        return tomllib.loads(data.decode("utf-8"))
     except tomllib.TOMLDecodeError as e:
         raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
     except UnicodeDecodeError as e:
@@ -885,16 +889,17 @@ def org_scan_scope_risk(
     ``()``, since an empty default would silently disable that check for any
     caller that forgets to pass it.
 
-    Every other check re-parses both ``.zeppelin.toml`` files: the merged
-    config records the resulting values, never which layer supplied them, and
-    only the layer answers the question here. A missing file sets nothing,
-    matching ``load_config``.
+    Every other check re-parses both ``.zeppelin.toml`` files, the way
+    ``load_config`` read them: the merged config records the resulting values,
+    never which layer supplied them, and only the layer answers the question
+    here. A missing file sets nothing.
     """
     if org_config_dir is None:
         return NO_ORG_SCAN_SCOPE_RISK
 
-    repo_raw = _read_toml(root / ".zeppelin.toml")
-    org_raw = _read_toml(org_config_dir / ".zeppelin.toml")
+    repo_raw = _load_toml_file(root / ".zeppelin.toml", "") or {}
+    org_path = org_config_dir / ".zeppelin.toml"
+    org_raw = _load_toml_file(org_path, "org config ", follow_symlinks=True) or {}
 
     return OrgScanScopeRisk(
         # A repo-level plugins.enabled replaces the org's outright, so the
@@ -1144,18 +1149,6 @@ def repo_scan_narrowing(config: ZeppelinConfig, inherited: ZeppelinConfig) -> Re
         detectors_disabled=tuple(detectors_disabled),
         options=tuple(options),
     )
-
-
-def _read_toml(path: Path) -> dict[str, Any]:
-    """Parse a ``.zeppelin.toml``, or an empty mapping when there is none.
-
-    Only reached after ``load_config`` has already parsed the same files, so a
-    syntax error has been raised long before this.
-    """
-    if not path.is_file():
-        return {}
-    with open(path, "rb") as f:
-        return tomllib.load(f)
 
 
 def _apply_shipped_defaults(config: ZeppelinConfig) -> None:
@@ -1830,62 +1823,6 @@ def _merge_into_existing(
     return doc
 
 
-def _overwrite(path: Path, data: bytes) -> None:
-    """Write *data* over the file at *path* in place, then cut it to that length."""
-    with open(path, "r+b", buffering=0) as f:
-        view = memoryview(data)
-        while view:
-            view = view[f.write(view) :]
-        f.truncate()
-        os.fsync(f.fileno())
-
-
-def _write_settings_file(path: Path, data: bytes) -> None:
-    """Write the already-serialised *data* to the settings file at *path*.
-
-    - A symlink is followed: the real file is updated and the link is kept,
-      so a ``.zeppelin.toml`` that points at a shared file keeps doing so.
-    - An existing file that is not writable is refused with
-      ``PermissionError``, as an in-place write would be.
-    - A file with more than one hard link is written in place, so every
-      name sees the new content (replacing it would silently detach this
-      name from the others). The old bytes are kept in memory and written
-      back if the write fails part-way. That restore is best effort: it can
-      itself fail (for example on a full disk), and a reader can see the
-      partial content while it runs.
-    - Otherwise the content goes to a temporary file next to the real file,
-      which then replaces it atomically: readers see the old file or the
-      complete new one, and a failure leaves the old file untouched. The
-      temporary file is created with ``open(..., "xb")`` (umask-derived
-      mode); an existing file's mode is copied over.
-    """
-    target = Path(os.path.realpath(path))
-    if target.exists():
-        if not os.access(target, os.W_OK):
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
-        if target.is_file() and os.stat(target).st_nlink > 1:
-            old = target.read_bytes()
-            try:
-                _overwrite(target, data)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    _overwrite(target, old)
-                raise
-            return
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    try:
-        with open(tmp, "xb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        if target.exists():
-            shutil.copymode(target, tmp)
-        os.replace(tmp, target)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def _uncleared_inherited_entries(
     config: ZeppelinConfig,
     inherited: ZeppelinConfig,
@@ -2123,13 +2060,14 @@ def save_repo_config(
     (used only to report added entries an inherited layer already provides).
     Keys the save does not manage are carried over from the existing file.
     The whole document is serialised before the file is touched and then
-    replaces it atomically (see ``_write_settings_file``), so a failure at any
-    point leaves the existing file as it was; a hard-linked file is written in
-    place and restored best effort.
+    replaces it atomically (see ``fileutil.write_regular``), so a failure at
+    any point leaves the existing file as it was; a hard-linked file is
+    written in place and restored best effort.
 
     Raises:
         ZeppelinConfigError: the existing repository file cannot be read or
-            parsed, or the org configuration is invalid. Nothing is written.
+            parsed (a symlink is never read or written through), or the org
+            configuration is invalid. Nothing is written.
         ModuleNotFoundError: ``tomli_w`` (the ``tui`` extra) is not installed.
         Exception: serialising or writing failed (for example ``TypeError``
             for a value TOML cannot represent, ``OSError`` from the disk).
@@ -2148,11 +2086,14 @@ def save_repo_config(
     inherited = load_inherited_config(org_config_dir)
     managed = _config_to_toml_dict(config, plugin_schemas, inherited=inherited, existing=existing)
     doc = _order_like(_merge_into_existing(existing, managed, plugin_schemas), existing)
-    _write_settings_file(path, tomli_w.dumps(doc).encode("utf-8"))
+    write_regular(path, tomli_w.dumps(doc).encode("utf-8"))
 
     org_raw: dict[str, Any] = {}
     if org_config_dir is not None and _has_org_layer(org_config_dir):
-        org_raw = _load_toml_file(org_config_dir / ".zeppelin.toml", "org config ") or {}
+        org_raw = (
+            _load_toml_file(org_config_dir / ".zeppelin.toml", "org config ", follow_symlinks=True)
+            or {}
+        )
     written_plugins = _table(doc.get("plugins"))
     uncleared, from_shorthand = _uncleared_inherited_entries(config, inherited, existing)
     return RepoConfigSave(

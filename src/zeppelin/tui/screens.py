@@ -21,7 +21,7 @@ from textual.widgets import (
     Static,
 )
 
-from zeppelin.allow_entries import AllowEntry
+from zeppelin.allow_entries import AllowEntry, NotAnAllowFileError
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.config import ZeppelinConfig, suppressing_option
 from zeppelin.models import (
@@ -110,6 +110,12 @@ def _finding_in_scope(finding: Finding, scope_path: str | None) -> bool:
     if scope_path.endswith("/"):
         return finding.display_path.startswith(scope_path)
     return finding.display_path == scope_path
+
+
+def _allow_errors_warning(count: int) -> str:
+    """Banner text for ``.zeppelin-allow`` files that are not allow files."""
+    what = "file is not a valid allow file" if count == 1 else "files are not valid allow files"
+    return f"Warning: {count} .zeppelin-allow {what}; no entry of such a file is used"
 
 
 # -- Main Menu -----------------------------------------------------------------
@@ -682,10 +688,8 @@ class ResultsScreen(ZeppelinScreen):
 
     def on_mount(self) -> None:
         if self.result.allow_errors:
-            n = len(self.result.allow_errors)
-            plural = "s" if n != 1 else ""
             warning = self.query_one("#allow-error-warning", Static)
-            warning.update(f"Warning: {n} .zeppelin-allow file{plural} could not be parsed")
+            warning.update(_allow_errors_warning(len(self.result.allow_errors)))
             warning.display = True
 
         if self.result.plugins_skipped:
@@ -1299,6 +1303,8 @@ class ResultsScreen(ZeppelinScreen):
             AllowListDialog,
             _compute_scope_options,
             append_allow_entry,
+            append_failure_notice,
+            append_refusal_notice,
         )
 
         file_paths = [f.file_path for f in findings_to_allow]
@@ -1320,14 +1326,30 @@ class ResultsScreen(ZeppelinScreen):
                 return
             reason, target_dir, scope_path = result
             allow_file = target_dir / ".zeppelin-allow"
-            for finding in findings_to_allow:
-                append_allow_entry(
-                    allow_file,
-                    finding.rule_id,
-                    finding.match,
-                    reason,
-                    scope_path,
+            refusal = append_refusal_notice(allow_file)
+            if refusal is not None:
+                self.notify(refusal, title="Not added", severity="error", timeout=10, markup=False)
+                return
+            try:
+                for finding in findings_to_allow:
+                    append_allow_entry(
+                        allow_file,
+                        finding.rule_id,
+                        finding.match,
+                        reason,
+                        scope_path,
+                    )
+            except (NotAnAllowFileError, OSError) as exc:
+                self.notify(
+                    append_failure_notice(allow_file, exc),
+                    title="Not added",
+                    severity="error",
+                    timeout=10,
+                    markup=False,
                 )
+                # Entries written before the failure already apply.
+                self.refresh_after_allowlist_write()
+                return
             # Re-resolve the allow-list against the in-memory finding set —
             # picks up exact matches, rule-scoped wildcards, org entries,
             # and inline comments without re-executing plugins or touching
@@ -1832,9 +1854,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         """
         warnings: list[str] = []
         if self.result.allow_errors:
-            n = len(self.result.allow_errors)
-            plural = "s" if n != 1 else ""
-            warnings.append(f"Warning: {n} .zeppelin-allow file{plural} could not be parsed")
+            warnings.append(_allow_errors_warning(len(self.result.allow_errors)))
         invalid = sum(1 for entry in self._entries if entry.invalid is not None)
         if invalid:
             what = (

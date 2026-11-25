@@ -376,6 +376,10 @@ The baseline command SHALL skip findings already covered by existing entries in 
 
 The baseline command SHALL produce valid TOML in `.zeppelin-allow`. Each written entry SHALL round-trip: `rule_id`, `match` and `reason` read back exactly as written for any value, including multi-line matches and values containing control characters (see `pipeline-allow-list` file-writing). Entries written by baseline carry no `path`, so they apply repository-wide.
 
+#### Rule: a symlinked allow file is not written
+
+A root `.zeppelin-allow` that is a symbolic link, whatever it points to, is not an allow file: the command SHALL refuse before scanning as it does for any file that is not one, with the same line and exit code and nothing written (`file-writing` in `pipeline-allow-list`).
+
 #### Scenario: reason is required
 
 - GIVEN the user runs `zeppelin baseline` without `--reason`
@@ -749,7 +753,7 @@ When a `.zeppelin-allow` file could not be parsed, the report SHALL name the fil
 
 The system SHALL exclude `.git/`, `.venv/`, `venv/`, `node_modules/`, and `__pycache__/` from scanning by default.
 
-The system SHALL also exclude Zeppelin's own cache file and `.zeppelin-allow` files by default.
+The system SHALL also leave a `.zeppelin-allow` or `.zeppelin-cache.json` file out of the scan by default, but only when it is what its name says (`zeppelin-named-files` in `pipeline-scanning`); any other file with one of those names is scanned.
 
 The `--no-default-excludes` flag SHALL disable all default path exclusions, causing the scanner to process every file.
 
@@ -764,6 +768,18 @@ The `--no-default-excludes` flag SHALL disable all default path exclusions, caus
 - GIVEN a repository with `.git/` and `.venv/` directories
 - WHEN the user runs `zeppelin scan --no-default-excludes`
 - THEN the scanner configuration has `use_default_excludes` set to False
+
+#### Scenario: a file named like an allow file that is not one turns the scan RED
+
+- GIVEN a repository whose only content is `sub/.zeppelin-allow` holding two quoted `key = "value"` credential lines
+- WHEN the user runs `zeppelin scan --non-interactive`
+- THEN the findings are listed under `sub/.zeppelin-allow` and the exit code is 2
+
+#### Scenario: --no-default-excludes scans a real allow file
+
+- GIVEN a repository whose `.zeppelin-allow` is an allow file with a match value a detector reports
+- WHEN the user runs `zeppelin scan --no-default-excludes`
+- THEN findings are reported in `.zeppelin-allow`
 
 ### Requirement: show-allowed
 

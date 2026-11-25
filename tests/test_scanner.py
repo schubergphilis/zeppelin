@@ -1665,13 +1665,14 @@ class TestPrunedFileDiscovery:
 
     def test_directory_named_like_literal_exclude_not_over_pruned(self, tmp_path):
         """A dir named exactly like a literal file exclude is not pruned."""
-        # .zeppelin-allow is a literal default exclude; here it's a directory.
-        (tmp_path / ".zeppelin-allow").mkdir()
-        (tmp_path / ".zeppelin-allow" / "keep.txt").write_text("kept")
-        scanner = Scanner(ZeppelinConfig())
+        (tmp_path / "notes.txt").mkdir()
+        (tmp_path / "notes.txt" / "keep.txt").write_text("kept")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "notes.txt").write_text("excluded")
+        scanner = Scanner(ZeppelinConfig(exclude_paths=["notes.txt", "**/notes.txt"]))
         result = scanner._discover_files(tmp_path)
         assert result == _reference_discover(scanner, tmp_path)
-        assert Path(".zeppelin-allow/keep.txt") in result
+        assert result == [Path("notes.txt/keep.txt")]
 
     def test_output_is_sorted_and_stable(self, tmp_path):
         """Output is sorted and identical across repeated runs."""
@@ -3485,9 +3486,9 @@ class TestExplicitTargetExpansion:
     def test_named_file_bypasses_a_default_exclude(self, tmp_path, scan_set):
         """Naming an allow-list file scans it — the accepted over-report.
 
-        Both ``.zeppelin-allow`` and ``.zeppelin-cache.json`` are only in the
-        default excludes, so naming one bypasses that. A carve-out would be a
-        path that silently skips a file the user named.
+        A walk leaves a real ``.zeppelin-allow`` or ``.zeppelin-cache.json``
+        out; naming one bypasses that. A carve-out would be a path that
+        silently skips a file the user named.
         """
         (tmp_path / ".zeppelin-allow").write_text("# entries\n")
 

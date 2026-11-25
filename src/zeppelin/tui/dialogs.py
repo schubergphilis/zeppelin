@@ -13,10 +13,15 @@ from textual.containers import Container, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
-from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
+from zeppelin.allow_entries import (
+    NewAllowEntry,
+    NotAnAllowFileError,
+    append_allow_entries,
+    append_refusal,
+)
 from zeppelin.fileutil import decode, open_regular
 from zeppelin.models import AllowSource, Category, Finding
-from zeppelin.pathutil import escape_undecodable, terminal_safe
+from zeppelin.pathutil import escape_undecodable, printable_path, terminal_safe
 from zeppelin.redaction import public_description, public_metadata
 from zeppelin.tui.base import edited, literal, truncate_path
 
@@ -189,6 +194,65 @@ def _compute_scope_options(file_paths: list[str]) -> list[tuple[str | None, str]
 
     options.append((None, "Custom..."))
     return options
+
+
+def append_refusal_notice(allow_file: Path) -> str | None:
+    """The message for refusing to add an entry to *allow_file*, or ``None`` when one may be added.
+
+    Callers check before writing: an entry added to a file that is not an
+    allow file would not be used, and the finding would stay active. The text
+    is terminal-safe; show it with ``markup=False``.
+    """
+    problem = append_refusal(allow_file)
+    if problem is None:
+        return None
+    return append_failure_notice(allow_file, NotAnAllowFileError(allow_file, problem))
+
+
+def append_failure_notice(allow_file: Path, error: NotAnAllowFileError | OSError) -> str:
+    """The message for an entry that was not added to *allow_file* because of *error*.
+
+    ``OSError`` is a file or directory that cannot be written: the file is
+    replaced through a new file next to it, so its directory has to be
+    writable as well. Show it with ``markup=False``.
+    """
+    shown = printable_path(allow_file)
+    if isinstance(error, NotAnAllowFileError):
+        return terminal_safe(
+            f"{shown} is not a Zeppelin allow file, so no entry can be added "
+            f"to it: {error.problem}. Fix or remove the file first."
+        )
+    return terminal_safe(
+        f"No entry can be added to {shown}: {error.strerror or error}. "
+        "The file and its directory must be writable."
+    )
+
+
+def location_refusal(scan_path: Path, target_dir: Path) -> str | None:
+    """Why no allow file may be written in *target_dir*, or ``None`` when one may.
+
+    A location the user types is refused when it leaves the scanned
+    directory, or when a directory on the way from the scan root to it is a
+    symlink: such a link is repository content, and an entry written behind
+    it would put an unmasked match where the link points.
+    """
+    root = scan_path.resolve()
+    outside = f"it lies outside the scanned directory {printable_path(root)}"
+    try:
+        parts = target_dir.relative_to(scan_path).parts
+    except ValueError:
+        return outside
+    current = scan_path
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            return (
+                f"{printable_path(current)} is a symbolic link, "
+                "and an allow file is not written through a link"
+            )
+    if not target_dir.resolve().is_relative_to(root):
+        return outside
+    return None
 
 
 def append_allow_entry(
@@ -370,13 +434,27 @@ class FindingInspectorScreen(Screen):
                 return
             reason, target_dir, scope_path = result
             allow_file = target_dir / ".zeppelin-allow"
-            append_allow_entry(
-                allow_file,
-                self.finding.rule_id,
-                self.finding.match,
-                reason,
-                scope_path,
-            )
+            refusal = append_refusal_notice(allow_file)
+            if refusal is not None:
+                self.notify(refusal, title="Not added", severity="error", timeout=10, markup=False)
+                return
+            try:
+                append_allow_entry(
+                    allow_file,
+                    self.finding.rule_id,
+                    self.finding.match,
+                    reason,
+                    scope_path,
+                )
+            except (NotAnAllowFileError, OSError) as exc:
+                self.notify(
+                    append_failure_notice(allow_file, exc),
+                    title="Not added",
+                    severity="error",
+                    timeout=10,
+                    markup=False,
+                )
+                return
             # Re-resolve the allow-list across the parent ResultsScreen's
             # in-memory findings so the inspected finding (and any others
             # caught by a directory-scoped or org-level entry) update
@@ -848,6 +926,20 @@ class AllowListDialog(ModalScreen[tuple[str, Path, str | None] | None]):
 
         scope_path = self._get_scope_path()
         target_dir = self._get_target_dir()
+        refusal = location_refusal(self.scan_path, target_dir)
+        if refusal is not None:
+            self.notify(
+                terminal_safe(
+                    f"No allow file is written at the location you entered: {refusal}. "
+                    "Choose a directory inside the scanned repository."
+                ),
+                title="Not added",
+                severity="error",
+                timeout=10,
+                markup=False,
+            )
+            self.query_one("#allowlist-location-input", Input).focus()
+            return
         self.dismiss((reason, target_dir, scope_path))
 
     def action_cancel(self) -> None:

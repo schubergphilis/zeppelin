@@ -29,13 +29,16 @@ from zeppelin.allow_entries import (
     AllowEntry,
     ApplyResult,
     NewAllowEntry,
+    NotAnAllowFileError,
     append_allow_entries,
+    append_refusal,
     apply_removals,
     iter_allow_files,
     load_allow_entries_with_errors,
     read_existing_keys,
     redact_match,
 )
+from zeppelin.allowlist import NOT_AN_ALLOW_FILE
 from zeppelin.config import (
     CommandLineOverrides,
     MultiRootError,
@@ -149,6 +152,17 @@ def _exit_config_error(e: ZeppelinConfigError) -> NoReturn:
     raise SystemExit(255) from None
 
 
+def _warn_own_files(result: ScanResult) -> None:
+    """Name, on stderr, each file with a Zeppelin name that is not what the name says."""
+    for path, reason in result.allow_errors:
+        _echo_err(f"Warning: {NOT_AN_ALLOW_FILE % (printable_path(path), reason)}")
+    for path, reason in result.cache_file_errors:
+        _echo_err(
+            f"Warning: {printable_path(path)} is not a valid Zeppelin cache file, "
+            f"so it is scanned as an ordinary file: {reason}"
+        )
+
+
 def _preflight_summary_json_out(path: Path) -> None:
     """Reject an unusable --summary-json-out destination before scanning.
 
@@ -244,6 +258,30 @@ def _exit_symlink_refused(e: SymlinkRefusedError) -> NoReturn:
     """
     _echo_err(f"Error: {e}")
     raise SystemExit(255)
+
+
+def _exit_no_entry_added(allow_file: Path, error: NotAnAllowFileError | OSError) -> NoReturn:
+    """Say in one line why ``baseline`` added no entry to *allow_file*, and exit 1.
+
+    The code ``clean`` uses for an allow file it could not rewrite. Nothing
+    was written: the writer refuses before it writes, or replaces the file
+    in one step.
+    """
+    shown = printable_path(allow_file)
+    if isinstance(error, NotAnAllowFileError):
+        # An entry added to it would not be used, and the file is scanned, so
+        # the entry's own match would come back as a new finding.
+        line = (
+            f"Error: {shown} is not a Zeppelin allow file, so no entry can be added to it: "
+            f"{error.problem}. Fix or remove the file, then run baseline again."
+        )
+    else:
+        line = (
+            f"Error: no entry can be added to {shown}: {error.strerror or error}. "
+            "The file and its directory must be writable; fix that, then run baseline again."
+        )
+    _echo_err(line)
+    raise SystemExit(1)
 
 
 def _exit_nothing_to_scan() -> NoReturn:
@@ -684,9 +722,7 @@ def scan(
         # error, and must not be dressed up as one.
         raise click.UsageError(terminal_safe(str(e))) from None
 
-    if result.allow_errors:
-        for err_path, err_msg in result.allow_errors:
-            _echo_err(f"Warning: Failed to parse {printable_path(err_path)}: {err_msg}")
+    _warn_own_files(result)
 
     # One stderr line covers every output format — keeps stdout (JSON) parseable.
     if result.plugins_skipped:
@@ -1447,6 +1483,10 @@ def baseline(
         raise click.UsageError("--reason must not be blank: every allow entry needs a reason.")
     if _refused_path(path):
         _exit_nothing_to_scan()
+    allow_file = path.resolve() / ".zeppelin-allow"
+    problem = append_refusal(allow_file)
+    if problem is not None:
+        _exit_no_entry_added(allow_file, NotAnAllowFileError(allow_file, problem))
     _configure_logging(verbose)
 
     discover_plugins()
@@ -1460,11 +1500,11 @@ def baseline(
         _exit_fatal_plugin_error(e)
     except SymlinkRefusedError as e:
         _exit_symlink_refused(e)
+    _warn_own_files(result)
 
     min_conf = min_confidence if min_confidence is not None else config.thresholds.low
     candidates = [f for f in result.findings if not f.allowed and f.confidence >= min_conf]
 
-    allow_file = path.resolve() / ".zeppelin-allow"
     existing = read_existing_keys(allow_file)
     # Entries hold the printable spelling (the allow file is UTF-8 TOML), so
     # compare with that: a match carrying a file name that is not valid UTF-8
@@ -1490,12 +1530,16 @@ def baseline(
             _print_line(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
         sys.exit(0)
 
-    append_allow_entries(
-        allow_file,
-        # The printable spelling: the writer refuses text that is not valid
-        # UTF-8, and it is the spelling allow-list matching compares with.
-        [NewAllowEntry(f.rule_id, escape_undecodable(f.match), reason) for f in new_entries],
-    )
+    try:
+        append_allow_entries(
+            allow_file,
+            # The printable spelling: the writer refuses text that is not valid
+            # UTF-8, and it is the spelling allow-list matching compares with.
+            [NewAllowEntry(f.rule_id, escape_undecodable(f.match), reason) for f in new_entries],
+        )
+    except (NotAnAllowFileError, OSError) as e:
+        # Not writable, or no longer an allow file since the check before the scan.
+        _exit_no_entry_added(allow_file, e)
 
     print(f"Added {len(new_entries)} entries to .zeppelin-allow")
     if already_covered:
@@ -1915,7 +1959,7 @@ def _print_org_parse_error(plan: CleanupPlan) -> None:
         return
     file, message = plan.org_parse_error
     print()
-    print("Could not parse the org allow file — no org entry was used as a subsumer:")
+    print("The org allow file is not a Zeppelin allow file — no org entry was used as a subsumer:")
     _print_line(f"  - {printable_path(file)} — {message}")
 
 
@@ -1932,8 +1976,12 @@ def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> Non
 
     if plan.parse_errors:
         print()
-        errors = _plural(len(plan.parse_errors), "allow file", "allow files")
-        print(f"Could not parse {errors} — left unchanged:")
+        errors = _plural(
+            len(plan.parse_errors),
+            "file is not a Zeppelin allow file",
+            "files are not Zeppelin allow files",
+        )
+        print(f"{errors} — left unchanged:")
         for file, message in plan.parse_errors:
             _print_line(f"  - {printable_path(file)} — {message}")
 

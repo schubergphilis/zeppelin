@@ -582,6 +582,9 @@ class ScanResult:
     findings: list[Finding] = field(default_factory=list)
     suppressed: list[Finding] = field(default_factory=list)
     allow_errors: list[tuple[Path, str]] = field(default_factory=list)
+    # Files named like the scan cache that are not a valid cache and were scanned
+    # as ordinary files: (scan-root-relative path, why and what to do about it).
+    cache_file_errors: list[tuple[Path, str]] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
     phase_timings: dict[str, float] = field(default_factory=dict)
     total_seconds: float = 0.0
