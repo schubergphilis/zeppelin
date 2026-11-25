@@ -55,7 +55,8 @@ Confidence model:
 .authinfo: the .netrc values, without the account
     Same token stream (Emacs auth-source, git-credential-netrc).  Both
     readers define ``account`` as a user name or ignore it, so its value is
-    read and not reported.
+    read and not reported.  Emacs takes the value of a ``secret`` keyword as
+    the password, so it is reported as one.
 
 .netrc machine: the .pgpass host tiers
     PRIVATE 0.95, INTERNAL 0.90, PUBLIC 0.70.  The ``default`` entry names no
@@ -345,7 +346,7 @@ _NETRC_SECRET_CONFIDENCE: dict[str, float] = {"password": 0.95, "account": 0.52}
 
 
 def _scan_netrc(
-    text: str, file_path: str, plugin_name: str, *, account_is_secret: bool = True
+    text: str, file_path: str, plugin_name: str, *, authinfo: bool = False
 ) -> list[Finding]:
     """Parse a .netrc token stream and emit SECRET + INFRASTRUCTURE findings.
 
@@ -353,6 +354,7 @@ def _scan_netrc(
     by token. ``default`` and tokens no reader defines are skipped.
     """
     findings: list[Finding] = []
+    password_words = ("password", "secret") if authinfo else ("password",)
     pos = 1 if text.startswith("\ufeff") else 0
     counted = 0
     line = 1
@@ -374,6 +376,8 @@ def _scan_netrc(
     while (token := next_token()) is not None:
         word = token[0]
         keyword = word.lower()
+        if keyword in password_words:
+            keyword = "password"
 
         if word.startswith("#"):
             end = text.find("\n", pos)
@@ -397,11 +401,11 @@ def _scan_netrc(
 
         # A keyword left without a value must not consume the ``password``
         # keyword as its value: the password after it would go unreported.
-        if keyword != "password" and value.lower() == "password":
+        if keyword != "password" and value.lower() in password_words:
             pos, counted, line = before_value
             continue
 
-        if keyword == "password" or (keyword == "account" and account_is_secret):
+        if keyword == "password" or (keyword == "account" and not authinfo):
             if not _should_suppress_password(value):
                 findings.append(
                     Finding(
@@ -443,8 +447,8 @@ def _scan_netrc(
 
 
 def _scan_authinfo(text: str, file_path: str, plugin_name: str) -> list[Finding]:
-    """Parse a .authinfo file: netrc tokens, ``account`` being a user name."""
-    return _scan_netrc(text, file_path, plugin_name, account_is_secret=False)
+    """Parse a .authinfo file: netrc tokens as its readers define them."""
+    return _scan_netrc(text, file_path, plugin_name, authinfo=True)
 
 
 # ---------------------------------------------------------------------------

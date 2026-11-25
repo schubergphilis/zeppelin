@@ -1521,6 +1521,30 @@ class TestAuthinfo:
         # The same line in a .netrc file, where ftp(1) defines the token.
         assert ("netrc-account", 1, "svc_mail") in _secrets(_netrc(tmp_path, content))
 
+    def test_secret_keyword_is_the_password(self, tmp_path):
+        content = (
+            "machine db-01.corp.exampleco.internal login svc_app secret Kq8vAuthSynthValue51x\n"
+        )
+        findings = _netrc(tmp_path, content, name=".authinfo")
+        assert _secrets(findings) == [("netrc-password", 1, "Kq8vAuthSynthValue51x")]
+        assert _hosts(findings) == [(1, "db-01.corp.exampleco.internal")]
+        secret = next(f for f in findings if f.rule_id == "netrc-password")
+        assert secret.confidence == pytest.approx(0.95)
+
+    def test_secret_keyword_in_a_netrc_file_is_an_unknown_token(self, tmp_path):
+        content = (
+            "machine db-01.corp.exampleco.internal login svc_app secret Kq8vAuthSynthValue51x\n"
+            f"machine db-04.corp.exampleco.internal login secret password {NETRC_PW}\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [("netrc-password", 2, NETRC_PW)]
+        assert len(_hosts(findings)) == 2
+
+    def test_login_without_value_does_not_consume_the_secret_keyword(self, tmp_path):
+        content = "machine db-01.corp.exampleco.internal\nlogin\nsecret Kq8vAuthSynthValue51x\n"
+        findings = _netrc(tmp_path, content, name=".authinfo")
+        assert _secrets(findings) == [("netrc-password", 3, "Kq8vAuthSynthValue51x")]
+
     def test_account_value_is_still_consumed(self, tmp_path):
         # "machine" is the account name here, not the start of an entry.
         content = f"machine imap.exampleco.nl account machine password {NETRC_PW}\n"

@@ -227,6 +227,8 @@ A .authinfo file holds the same token stream, read by Emacs auth-source and git-
 
 Both readers define `account` as a user name or ignore it; no reader of .authinfo takes it as a password. That is why its value is read and not reported.
 
+In a .authinfo file, and only there, the system SHALL read the keyword `secret` as `password`: Emacs auth-source takes its value as the password. In a .netrc file `secret` is a token no reader defines.
+
 Emacs also accepts single quotes around a token. The parser does not: a single-quoted password that holds spaces is reported up to its first space.
 
 A .authinfo.gpg file is encrypted and SHALL NOT be parsed.
