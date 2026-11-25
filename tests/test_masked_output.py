@@ -584,6 +584,38 @@ class TestEveryLengthInEveryFormat:
         assert "match" not in result.stdout
 
 
+class TestMaskedThenEscaped:
+    """Masking counts the characters of the real match; escaping is applied to the result."""
+
+    ESC = "\x1b"
+
+    @pytest.fixture
+    def hostile_repo(self, tmp_path) -> Path:
+        root = tmp_path / "repo"
+        root.mkdir()
+        (root / ".zeppelin.toml").write_text('[plugins]\nenabled = ["masking_matrix"]\n')
+        (root / "hostile.matrix").write_text(
+            f"matrix-pii\tpii\t{self.ESC}[2Jjan.devries@exampleco.nl\n"
+            f"matrix-secret\tsecret\t{self.ESC}[2JZq8SyntheticPw3x\n"
+        )
+        return root
+
+    @pytest.mark.parametrize("fmt", ["plain", "rich"])
+    def test_terminal_shows_four_real_characters_escaped(
+        self, hostile_repo, tmp_path, matrix_plugin, fmt
+    ):
+        result, everything = _scan(hostile_repo, tmp_path, *FORMAT_ARGS[fmt])
+        assert self.ESC not in everything
+        # ESC, "[", "2" and "J" are the four characters shown of twenty-eight.
+        assert f" \\x1b[2J{'*' * 24} (len=28)" in result.stdout
+        assert f" {'*' * 20} (len=20)" in result.stdout
+
+    def test_json_holds_the_masked_match_itself(self, hostile_repo, tmp_path, matrix_plugin):
+        result, _ = _scan(hostile_repo, tmp_path, *FORMAT_ARGS["json"])
+        got = {f["rule_id"]: f["match_redacted"] for f in _flat_findings(result.stdout)}
+        assert got == {"matrix-pii": f"{self.ESC}[2J" + "*" * 24, "matrix-secret": "*" * 20}
+
+
 class TestFragmentOfASecretInEveryFormat:
     """SPEC pipeline-classification/secret-line-masking — end to end."""
 

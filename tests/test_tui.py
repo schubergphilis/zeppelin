@@ -810,6 +810,24 @@ class TestResultsScreenWithFindings:
 
         _run(_test())
 
+    def test_masked_prefix_is_counted_on_the_match_and_escaped_for_display(self):
+        async def _test():
+            from textual.widgets import DataTable
+
+            match = "\x1b[2Jjan.devries@exampleco.nl"
+            finding = _finding(rule_id="pii-rule", category=Category.PII, match=match)
+            app = self._make_app(_result(TLPLevel.AMBER, findings=[finding]))
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                table = app.screen.query_one("#results-table", DataTable)
+                # Four characters of twenty-eight: ESC, "[", "2" and "J".
+                assert str(table.get_cell("0", "match")) == "\\x1b[2J" + "*" * 24
+                await pilot.press("m")
+                await pilot.pause()
+                assert str(table.get_cell("0", "match")) == "\\x1b[2Jjan.devries@exampleco.nl"
+
+        _run(_test())
+
     def test_piece_of_a_secret_shows_no_character_until_revealed(self):
         """A host-shaped piece of a password, reported on the line of the secret."""
 
