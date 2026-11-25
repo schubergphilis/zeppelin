@@ -19,20 +19,45 @@ Scan a repository for secrets, PII, and sensitive infrastructure details before 
 | **AMBER** | Findings detected, but no secrets or payment-card data — human review required |
 | **RED** | Secrets / credentials, or payment & cardholder (PCI) data detected — resolve before AI use |
 
-## Install
+## Quickstart
 
-Zeppelin requires Python 3.13 or later. The distribution is named `zeppelin-scanner` (the bare `zeppelin` name on PyPI belongs to an unrelated package); the import package and the command are still `zeppelin`. It is not on PyPI yet, so install it from a release tag on GitHub:
+Before the first scan you need three things:
+
+- **Python 3.13** or later.
+- **The spaCy model `en_core_web_lg`**, used by the default-enabled person-name detector (`presidio_pii`).
+- **[Gitleaks](https://github.com/gitleaks/gitleaks)**, used by the default-enabled secret detector (`gitleaks`).
+
+**1. Install Zeppelin.** The distribution is named `zeppelin-scanner` (the bare `zeppelin` name on PyPI belongs to an unrelated package); the import package and the command are still `zeppelin`. It is not on PyPI yet, so install it from a release tag on GitHub:
 
 ```bash
 pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
 ```
 
-Replace `v4.0.0` with the [release tag](https://github.com/schubergphilis/zeppelin/tags) you want. Drop `[all]` to skip the optional TUI and central-scan extras. Full-coverage scanning also needs the spaCy model and gitleaks, see the [Quick Start](docs/QUICKSTART.md).
+Replace `v4.0.0` with the [release tag](https://github.com/schubergphilis/zeppelin/tags) you want. Drop `[all]` to skip the optional TUI and central-scan extras.
 
-## Usage
+**2. Install the spaCy model** into the same Python environment:
+
+```bash
+python -m spacy download en_core_web_lg
+```
+
+**3. Install gitleaks:**
+
+```bash
+brew install gitleaks   # macOS
+# Linux: download from https://github.com/gitleaks/gitleaks/releases
+```
+
+**4. Scan:**
 
 ```bash
 zeppelin scan /path/to/repo
+```
+
+To try Zeppelin without steps 2 and 3, disable the two detectors explicitly. The scan then has no person-name detection and no provider-specific secret detection, and prints a warning that says so; do not treat its GREEN as a clean result:
+
+```bash
+zeppelin scan /path/to/repo --disable-plugin presidio_pii --disable-plugin gitleaks
 ```
 
 For CI/CD pipelines (plain output, meaningful exit codes, and no scan cache: a `.zeppelin-cache.json` in the checkout is untrusted input):
@@ -41,7 +66,7 @@ For CI/CD pipelines (plain output, meaningful exit codes, and no scan cache: a `
 zeppelin scan . --non-interactive --no-cache
 ```
 
-Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention: `0` = GREEN (no findings), `1` = AMBER (findings, no secrets/PCI), `2` = RED (secrets/credentials or PCI present), `255` = no TLP classification produced (an invalid `.zeppelin.toml`, or a configured detector could not run).
+Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention: `0` = GREEN (no findings), `1` = AMBER (findings, no secrets/PCI), `2` = RED (secrets/credentials or PCI present), `255` = no TLP classification produced (an invalid `.zeppelin.toml`, a configured detector could not run, or Zeppelin crashed), `130` = interrupted (Ctrl-C).
 
 ## Documentation
 
@@ -58,12 +83,7 @@ Detection is language-agnostic: it scans every file in the repository, not just 
 
 ## Gitleaks for secret detection
 
-Secret scanning uses [Gitleaks](https://github.com/gitleaks/gitleaks), which is **enabled by default**. Because a missing secret scanner could let credentials slip into a "GREEN" AI-readiness verdict, Zeppelin **fails loud**: if gitleaks is not installed, the scan aborts rather than silently continuing without it. Install gitleaks, or pass `--disable-plugin gitleaks` to run without secret detection as an explicit, logged choice.
-
-```bash
-brew install gitleaks   # macOS
-# Linux: download from https://github.com/gitleaks/gitleaks/releases
-```
+Secret scanning uses [Gitleaks](https://github.com/gitleaks/gitleaks), which is **enabled by default**; if it is not installed, the scan aborts (exit `255`) rather than report a GREEN that no secret scanner produced.
 
 ---
 

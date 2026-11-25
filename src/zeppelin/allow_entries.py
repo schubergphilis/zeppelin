@@ -6,6 +6,12 @@ into an :class:`AllowEntry` that remembers where it came from, and rewrites
 or removes those blocks in place with line-level TOML surgery so the
 formatting and comments of surrounding entries survive.
 
+Surgery never trusts its own reading of the file. Before anything is cut or
+replaced, every ``[[allow]]`` block must parse on its own to the entry the
+TOML parser found at that position, and the result must parse to exactly the
+entries that were meant to be left. A file that fails either check is left
+byte-identical and the caller is told why.
+
 Coverage — which findings an entry applies to — is not decided here. It is
 delegated to :func:`zeppelin.allowlist.entry_covers`, the single authority
 the scanner also uses, so an entry the scanner is applying is never reported
@@ -433,8 +439,19 @@ def _toml_lines(text: str, *, keepends: bool = False) -> list[str]:
     return [line.removesuffix("\n").removesuffix("\r") for line in lines]
 
 
-_ALLOW_HEADER = re.compile(r"^\s*\[\[allow\]\]\s*$")
-_REASON_LINE = re.compile(r'^(\s*reason\s*=\s*)".*"(.*)$')
+_ALLOW_HEADER = re.compile(
+    r"""^[ \t]*\[\[[ \t]*(?:allow|"allow"|'allow')[ \t]*\]\][ \t]*(?:#.*)?$"""
+)
+_REASON_KEY = re.compile(r"""^[ \t]*(?:reason|"reason"|'reason')[ \t]*=[ \t]*""", re.MULTILINE)
+_TOML_STRING = re.compile(
+    r'''
+      """(?:[^"\\]|\\.|"{1,2}(?!"))*"{3,5}
+    | \'\'\'(?:[^']|'{1,2}(?!'))*'{3,5}
+    | "(?:[^"\\\n]|\\.)*"
+    | '[^'\n]*'
+    ''',
+    re.VERBOSE | re.DOTALL,
+)
 _COMMENT_LINE = re.compile(r"^\s*#")
 
 
@@ -448,62 +465,88 @@ def _is_comment(line: str) -> bool:
     return bool(_COMMENT_LINE.match(line))
 
 
-def _entry_layout(lines: list[str]) -> tuple[list[int], list[int]]:
-    """Header line and end-of-own-lines of every ``[[allow]]`` block.
-
-    An entry's own lines run from its ``[[allow]]`` header to its last key
-    line. Trailing blank and comment lines are excluded: a comment run
-    documents the block that follows it, so it belongs to the next entry, not
-    to the one above it.
-    """
-    headers = [index for index, line in enumerate(lines) if _ALLOW_HEADER.match(line)]
-    own_ends: list[int] = []
-    for position, header in enumerate(headers):
-        end = headers[position + 1] if position + 1 < len(headers) else len(lines)
-        while end > header + 1 and (_is_blank(lines[end - 1]) or _is_comment(lines[end - 1])):
-            end -= 1
-        own_ends.append(end)
-    return headers, own_ends
-
-
-def _find_block_bounds(lines: list[str], target_index: int) -> tuple[int, int] | None:
-    """Find the line range [start, end) of the Nth ``[[allow]]`` block.
-
-    The range spans the entry's own header and key lines only. Returns
-    ``None`` if the target index is out of range.
-    """
-    headers, own_ends = _entry_layout(lines)
-    if not 0 <= target_index < len(headers):
+def _parsed(text: str) -> dict[str, object] | None:
+    """The TOML document *text* holds, ``None`` when it does not parse."""
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
         return None
-    return (headers[target_index], own_ends[target_index])
 
 
-def _comment_run_start(lines: list[str], header: int) -> int:
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    """Where the ``[[allow]]`` blocks of a file sit, by line index.
+
+    An entry's own lines run from its header to ``own_ends``. The blank and
+    comment lines after them belong to no entry: a comment run documents the
+    block that follows it, not the one above it.
+    """
+
+    headers: list[int]
+    own_ends: list[int]
+    preamble_end: int
+    """End of the own lines of whatever precedes the first header."""
+
+    def floor(self, index: int) -> int:
+        """First line that can be a comment or blank line above entry *index*."""
+        return self.own_ends[index - 1] if index else self.preamble_end
+
+
+def _entry_layout(lines: list[str]) -> _Layout:
+    """Locate the header and the own lines of every ``[[allow]]`` block."""
+    headers = [index for index, line in enumerate(lines) if _ALLOW_HEADER.match(line)]
+    ends = [*headers[1:], len(lines)]
+    return _Layout(
+        headers=headers,
+        own_ends=[_own_end(lines, start, end) for start, end in zip(headers, ends, strict=True)],
+        preamble_end=_own_end(lines, 0, headers[0] if headers else len(lines)),
+    )
+
+
+def _own_end(lines: list[str], start: int, end: int) -> int:
+    """End of ``lines[start:end]`` without its trailing blank and comment lines.
+
+    A line that reads as blank or as a comment can be the content of a
+    multi-line string, its last line included (``# tail'''``). The tail is
+    therefore only given up where what is left still parses to the same
+    document: the lines after that point are then read from outside any
+    string, and are what they look like.
+    """
+    own = end
+    while own > start and (_is_blank(lines[own - 1]) or _is_comment(lines[own - 1])):
+        own -= 1
+    if own == end:
+        return end
+    whole = _parsed("\n".join(lines[start:end]))
+    if whole is None:
+        return end
+    while own < end and _parsed("\n".join(lines[start:own])) != whole:
+        own += 1
+    return own
+
+
+def _comment_run_start(lines: list[str], header: int, floor: int) -> int:
     """First line of the comment run immediately above *header*.
 
     A blank line between the run and the header detaches it: such a run is a
-    file header that documents no entry, and is always retained.
+    file header that documents no entry, and is always retained. The run
+    never reaches above *floor*, where the text of the previous entry ends.
     """
     start = header
-    while start > 0 and _is_comment(lines[start - 1]):
+    while start > floor and _is_comment(lines[start - 1]):
         start -= 1
     return start
 
 
-def _documented_block(
-    lines: list[str],
-    headers: list[int],
-    own_ends: list[int],
-    index: int,
-) -> range:
+def _documented_block(lines: list[str], layout: _Layout, index: int) -> range:
     """Entry indices documented by the comment run above entry *index*.
 
     A run documents the whole block of entries that follows it, up to the next
     comment run or the end of the file — not only the first of them.
     """
     last = index
-    for position in range(index + 1, len(headers)):
-        gap = range(own_ends[position - 1], headers[position])
+    for position in range(index + 1, len(layout.headers)):
+        gap = range(layout.own_ends[position - 1], layout.headers[position])
         if any(_is_comment(lines[line_index]) for line_index in gap):
             break
         last = position
@@ -512,8 +555,7 @@ def _documented_block(
 
 def _removal_range(
     lines: list[str],
-    headers: list[int],
-    own_ends: list[int],
+    layout: _Layout,
     index: int,
     removing: set[int],
 ) -> tuple[int, int]:
@@ -526,41 +568,43 @@ def _removal_range(
     which keeps a detached file-header comment from re-attaching itself to
     whatever now follows.
     """
-    start = headers[index]
-    end = own_ends[index]
+    start = layout.headers[index]
+    end = layout.own_ends[index]
+    floor = layout.floor(index)
 
-    run_start = _comment_run_start(lines, start)
+    run_start = _comment_run_start(lines, start, floor)
     if run_start < start and all(
-        member in removing for member in _documented_block(lines, headers, own_ends, index)
+        member in removing for member in _documented_block(lines, layout, index)
     ):
         start = run_start
 
     if end < len(lines) and _is_blank(lines[end]):
         end += 1
-    elif _takes_blank_above(lines, start):
+    elif _takes_blank_above(lines, start, floor):
         start -= 1
     return (start, end)
 
 
-def _takes_blank_above(lines: list[str], start: int) -> bool:
+def _takes_blank_above(lines: list[str], start: int, floor: int) -> bool:
     """Whether the blank line above *start* can go with the entry below it.
 
     Only when there is one, and taking it would not glue a detached comment
     run onto whatever ends up following it.
     """
-    if start == 0 or not _is_blank(lines[start - 1]):
+    if start <= floor or not _is_blank(lines[start - 1]):
         return False
-    return not (start > 1 and _is_comment(lines[start - 2]))
+    return not (start - 1 > floor and _is_comment(lines[start - 2]))
 
 
-def _removal_ranges(lines: list[str], indices: Iterable[int]) -> list[tuple[int, int]]:
+def _removal_ranges(
+    lines: list[str], layout: _Layout, indices: Iterable[int]
+) -> list[tuple[int, int]]:
     """Merged line ranges to delete for the given entry indices, in order."""
-    headers, own_ends = _entry_layout(lines)
-    removing = {index for index in indices if 0 <= index < len(headers)}
+    removing = {index for index in indices if 0 <= index < len(layout.headers)}
 
     merged: list[tuple[int, int]] = []
     for index in sorted(removing):
-        start, end = _removal_range(lines, headers, own_ends, index, removing)
+        start, end = _removal_range(lines, layout, index, removing)
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
@@ -584,113 +628,128 @@ def _delete_ranges(lines: list[str], ranges: list[tuple[int, int]]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Reading and writing for surgery
+# ---------------------------------------------------------------------------
+
+
+def _read_allow_text(path: Path) -> str:
+    """The file as the TOML parser reads it: UTF-8, line endings untouched."""
+    return path.read_bytes().decode("utf-8")
+
+
+def _write_allow_text(path: Path, text: str) -> None:
+    """Replace the file with *text*, byte for byte."""
+    path.write_bytes(text.encode("utf-8"))
+
+
+# ---------------------------------------------------------------------------
 # Editing
 # ---------------------------------------------------------------------------
 
 
-def _raw_entry_at(text: str, index: int) -> object:
-    """The raw TOML value of the *index*-th ``allow`` entry in *text*.
+def _with_reason(entry: AllowEntry, new_reason: str) -> tuple[str, dict[str, object]]:
+    """The file's text with the reason of *entry* set, and the entry it then holds.
 
-    ``None`` when the text does not parse, has no allow list, or has no
-    entry at that position.
+    Raises ``ValueError`` saying why when the entry or its reason cannot be
+    located, or when no rewrite parses back to exactly the other entries
+    unchanged and this one with *new_reason*.
     """
+    where = f"entry {entry.index_in_file + 1} in {entry.source_file_rel}"
     try:
-        raw_entries = tomllib.loads(text).get("allow", [])
-    except tomllib.TOMLDecodeError:
-        return None
-    if not isinstance(raw_entries, list) or index >= len(raw_entries):
-        return None
-    return raw_entries[index]
+        text = _read_allow_text(entry.source_file)
+    except OSError as exc:
+        raise ValueError(f"{entry.source_file_rel} could not be read: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{entry.source_file_rel} can no longer be parsed: {exc}") from exc
+    mismatch = _position_mismatch(text, (entry,))
+    if mismatch is not None:
+        raise ValueError(f"{entry.source_file_rel} {mismatch}")
+
+    raw_entries = tomllib.loads(text)["allow"]
+    raw = raw_entries[entry.index_in_file]
+    if "reason" in raw and not isinstance(raw["reason"], str):
+        raise ValueError(f"its reason is not a quoted string; correct {where} by hand")
+    edited = {**raw, "reason": new_reason}
+    expected = [*raw_entries]
+    expected[entry.index_in_file] = edited
+
+    for candidate in _reason_rewrites(text, entry.index_in_file, raw.get("reason"), new_reason):
+        if _rewrite_damage(candidate, expected) is None:
+            return candidate, edited
+    raise ValueError(f"its reason could not be set in place; correct {where} by hand")
+
+
+def _reason_rewrites(
+    text: str, index: int, old_reason: str | None, new_reason: str
+) -> Iterator[str]:
+    """Candidate texts with the reason of the *index*-th block replaced or inserted.
+
+    A ``reason =`` line can also be the content of another key's multi-line
+    string, so every string after one that parses to *old_reason* is offered
+    and the caller keeps the rewrite that parses to what it expects. Any of
+    the four TOML string styles is replaced by a single-line basic string.
+    *old_reason* is ``None`` for an entry that has no reason yet.
+    """
+    lines = _toml_lines(text, keepends=True)
+    layout = _entry_layout([line.rstrip("\n\r") for line in lines])
+    escaped = escape_toml_string(new_reason)
+
+    if old_reason is None:
+        own_end = layout.own_ends[index]
+        newline = "\r\n" if "\r\n" in text else "\n"
+        if lines[own_end - 1].endswith("\n"):
+            added = f"reason = {escaped}{newline}"
+        else:
+            added = f"{newline}reason = {escaped}"
+        yield "".join([*lines[:own_end], added, *lines[own_end:]])
+        return
+
+    block_start = sum(len(line) for line in lines[: layout.headers[index]])
+    block_end = sum(len(line) for line in lines[: layout.own_ends[index]])
+    for key in _REASON_KEY.finditer(text, block_start, block_end):
+        value = _TOML_STRING.match(text, key.end(), block_end)
+        if value is not None and _parsed(f"v = {value.group()}") == {"v": old_reason}:
+            yield text[: value.start()] + escaped + text[value.end() :]
 
 
 def reason_edit_refusal(entry: AllowEntry) -> str | None:
     """Why the reason of *entry* cannot be edited in place, or ``None`` if it can.
 
-    :func:`edit_entry_reason` replaces a reason it recognises and inserts one
-    where there is none. A ``reason`` key holding something other than a
-    string (``reason = true``) is neither: inserting a second ``reason`` key
-    would make the whole file unparseable, so that no entry in it applies.
-    Such an entry has to be corrected in the file by hand.
+    :func:`edit_entry_reason` replaces a reason it can locate and inserts one
+    where there is none. It refuses a file whose entries it cannot locate
+    unambiguously, and a ``reason`` key holding something other than a string
+    (``reason = true``): such an entry has to be corrected in the file by hand.
     """
     try:
-        text = entry.source_file.read_text()
-    except OSError as exc:
-        return f"{entry.source_file_rel} could not be read: {exc}"
-    raw = _raw_entry_at(text, entry.index_in_file)
-    if not isinstance(raw, dict):
-        return f"entry {entry.index_in_file + 1} could not be found in {entry.source_file_rel}"
-    if "reason" in raw and not isinstance(raw["reason"], str):
-        return (
-            f"its reason is not a quoted string; correct entry {entry.index_in_file + 1} "
-            f"in {entry.source_file_rel} by hand"
-        )
+        _with_reason(entry, entry.reason)
+    except ValueError as exc:
+        return str(exc)
     return None
 
 
 def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
     """Rewrite the reason field of an allow entry in its source file.
 
-    Uses line-level surgery: finds the Nth ``[[allow]]`` block and
-    replaces its ``reason = "..."`` line. If no reason line exists, one
-    is inserted after the last known key in the block.
+    The entry is located from a parse of the file (see
+    :func:`_position_mismatch`) and its reason string, in whichever TOML
+    string style it is written, is replaced by *new_reason* as a single-line
+    basic string. If the entry has no reason, one is inserted after its last
+    key. Everything else in the file is kept byte for byte.
 
-    Raises ``ValueError`` without touching the file when
-    :func:`reason_edit_refusal` refuses the entry. After the write the
-    entry's validity is re-read from the file, so an entry that was invalid
-    only for want of a reason becomes valid, and one invalid for another
-    reason stays invalid.
+    Raises ``ValueError`` without touching the file when the entry cannot be
+    located, when its reason is not a string, or when the result would not
+    parse back to exactly the entries expected. After the write the entry
+    carries the new reason and the validity the file now gives it, so an
+    entry that was invalid only for want of a reason becomes valid, and one
+    invalid for another reason stays invalid.
     """
-    refusal = reason_edit_refusal(entry)
-    if refusal is not None:
-        raise ValueError(refusal)
-    lines = _toml_lines(entry.source_file.read_text(), keepends=True)
-
-    bounds = _find_block_bounds(
-        [ln.rstrip("\n\r") for ln in lines],
-        entry.index_in_file,
-    )
-    if bounds is None:
-        logger.warning("Could not locate entry %d in %s", entry.index_in_file, entry.source_file)
-        return
-
-    start, end = bounds
-    escaped = escape_toml_string(new_reason)
-    replaced = False
-
-    for i in range(start, end):
-        stripped = lines[i].rstrip("\n\r")
-        m = _REASON_LINE.match(stripped)
-        if m:
-            # Preserve the original line ending
-            ending = lines[i][len(stripped) :]
-            lines[i] = f"{m.group(1)}{escaped}{m.group(2)}{ending}"
-            replaced = True
-            break
-
-    if not replaced:
-        # No reason line found -- insert one after the last key line in the block
-        insert_at = start + 1
-        for i in range(start + 1, end):
-            stripped = lines[i].rstrip("\n\r").strip()
-            if stripped and not _ALLOW_HEADER.match(stripped):
-                insert_at = i + 1
-            else:
-                break
-        # Determine line ending from surrounding lines
-        ending = "\n"
-        if start < len(lines):
-            existing = lines[start]
-            if existing.endswith("\r\n"):
-                ending = "\r\n"
-        lines.insert(insert_at, f"reason = {escaped}{ending}")
-
-    text = "".join(lines)
-    entry.source_file.write_text(text)
+    text, edited = _with_reason(entry, new_reason)
+    try:
+        _write_allow_text(entry.source_file, text)
+    except OSError as exc:
+        raise ValueError(f"{entry.source_file_rel} could not be written: {exc}") from exc
     entry.reason = new_reason
-    raw = _raw_entry_at(text, entry.index_in_file)
-    entry.invalid = (
-        entry_validity_error(raw) if raw is not None else "an entry that could not be re-read"
-    )
+    entry.invalid = entry_validity_error(edited)
 
 
 # ---------------------------------------------------------------------------
@@ -698,60 +757,31 @@ def edit_entry_reason(entry: AllowEntry, new_reason: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _file_has_allow_entries(text: str) -> bool:
-    """Return True if the text contains at least one ``[[allow]]`` header."""
-    return any(_ALLOW_HEADER.match(line) for line in _toml_lines(text))
-
-
 def remove_entry(entry: AllowEntry) -> bool:
     """Remove an allow entry from its source file.
 
-    Returns ``True`` if the file was deleted because it became empty
-    (or had no remaining ``[[allow]]`` entries).
+    Returns ``True`` if the file was deleted because no entry was left in it.
+    Raises ``ValueError`` saying why, with the file untouched, when the entry
+    cannot be removed (see :func:`apply_removals`).
     """
-    text = entry.source_file.read_text()
-    lines = _toml_lines(text, keepends=True)
-    plain_lines = [line.rstrip("\n\r") for line in lines]
-
-    ranges = _removal_ranges(plain_lines, [entry.index_in_file])
-    if not ranges:
-        logger.warning("Could not locate entry %d in %s", entry.index_in_file, entry.source_file)
-        return False
-
-    remaining = _delete_ranges(lines, ranges)
-    if not remaining.strip() or not _file_has_allow_entries(remaining):
-        entry.source_file.unlink()
-        return True
-
-    entry.source_file.write_text(remaining)
-    return False
+    outcome = _apply_to_file(entry.source_file, (entry,))
+    if not outcome.applied:
+        raise ValueError(f"{entry.source_file_rel} {outcome.detail}")
+    return outcome.outcome is ApplyOutcome.DELETED
 
 
-def remove_entries_bulk(entries: list[AllowEntry]) -> list[Path]:
-    """Remove multiple entries. Returns list of files that were deleted.
+def shift_positions(entries: Iterable[AllowEntry], removed: Iterable[AllowEntry]) -> None:
+    """Renumber *entries* still in a file that *removed* were cut from.
 
-    Groups entries by source file and cuts every removal range of that file
-    in one pass, so the ranges are all measured against the same unmodified
-    line numbering.
+    Every entry below a removed one moved up, and a caller that keeps entries
+    across removals would otherwise aim its next edit at the old position.
     """
-    deleted_files: list[Path] = []
-
-    for source_file, file_entries in _group_by_file(entries).items():
-        if not source_file.exists():
-            continue
-
-        lines = _toml_lines(source_file.read_text(), keepends=True)
-        plain_lines = [line.rstrip("\n\r") for line in lines]
-        ranges = _removal_ranges(plain_lines, [e.index_in_file for e in file_entries])
-
-        remaining = _delete_ranges(lines, ranges)
-        if not remaining.strip() or not _file_has_allow_entries(remaining):
-            source_file.unlink()
-            deleted_files.append(source_file)
-        else:
-            source_file.write_text(remaining)
-
-    return deleted_files
+    gone: dict[Path, list[int]] = {}
+    for entry in removed:
+        gone.setdefault(entry.source_file, []).append(entry.index_in_file)
+    for entry in entries:
+        above = sum(1 for index in gone.get(entry.source_file, ()) if index < entry.index_in_file)
+        entry.index_in_file -= above
 
 
 def _group_by_file(entries: Iterable[AllowEntry]) -> dict[Path, list[AllowEntry]]:
@@ -782,8 +812,6 @@ class ApplyOutcome(StrEnum):
 
 
 _APPLIED = frozenset({ApplyOutcome.REWRITTEN, ApplyOutcome.DELETED})
-
-_CUT_WOULD_LOSE_RETAINED = "would have lost entries that must be retained"
 
 
 @dataclass(frozen=True, slots=True)
@@ -854,12 +882,14 @@ def apply_removals(entries: Sequence[AllowEntry]) -> ApplyResult:
     minutes, in which time someone else's edit shifts every later position.
     A file whose entry at a removal position no longer carries the classified
     ``rule_id``, ``match`` and ``path`` is left entirely alone rather than cut
-    at stale offsets, and so is one that no longer parses.
+    at stale offsets, and so is one that no longer parses or whose entries
+    cannot be located unambiguously (see :func:`_position_mismatch`).
 
-    Every rewrite is verified against the file on disk afterwards: the cut is
-    line surgery but a scan reads the file through a TOML parser, and a file
-    that stops parsing suppresses nothing at all. A file whose retained
-    entries did not survive verbatim is restored and reported as failed.
+    Every rewrite is verified before the file is replaced: the cut is line
+    surgery but a scan reads the file through a TOML parser, and a file that
+    stops parsing suppresses nothing at all. A result that would not parse to
+    exactly the retained entries is never written and the file is reported as
+    failed.
 
     A file left with no entries is deleted. Nothing is printed and no
     process exit is decided here: the outcomes are returned so the caller can
@@ -876,27 +906,34 @@ def apply_removals(entries: Sequence[AllowEntry]) -> ApplyResult:
 def _apply_to_file(path: Path, entries: tuple[AllowEntry, ...]) -> FileOutcome:
     """Remove every given entry from one allow file, or leave the file alone."""
     try:
-        text = path.read_text()
+        text = _read_allow_text(path)
     except FileNotFoundError:
         return FileOutcome(path, ApplyOutcome.SKIPPED, entries, "no longer exists")
     except OSError as exc:
         return FileOutcome(path, ApplyOutcome.FAILED, entries, f"could not be read: {exc}")
+    except UnicodeDecodeError as exc:
+        return FileOutcome(path, ApplyOutcome.SKIPPED, entries, f"can no longer be parsed: {exc}")
 
     mismatch = _position_mismatch(text, entries)
     if mismatch is not None:
         return FileOutcome(path, ApplyOutcome.SKIPPED, entries, mismatch)
 
-    retained = _retained_raw_entries(text, entries)
+    raw_entries = tomllib.loads(text)["allow"]
+    removing = {entry.index_in_file for entry in entries}
+    retained = [raw for index, raw in enumerate(raw_entries) if index not in removing]
     lines = _toml_lines(text, keepends=True)
     plain_lines = [line.rstrip("\n\r") for line in lines]
-    ranges = _removal_ranges(plain_lines, [entry.index_in_file for entry in entries])
+    layout = _entry_layout(plain_lines)
+    ranges = _removal_ranges(plain_lines, layout, removing)
     remaining = _delete_ranges(lines, ranges)
 
-    if not remaining.strip() or not _file_has_allow_entries(remaining):
-        if retained:
-            # The cut left no entry behind while some had to survive; deleting
-            # the file here would put them beyond recovery.
-            return FileOutcome(path, ApplyOutcome.FAILED, entries, _CUT_WOULD_LOSE_RETAINED)
+    damage = _rewrite_damage(remaining, retained) or _leftover_damage(
+        plain_lines, layout.headers, ranges, {index: raw_entries[index] for index in removing}
+    )
+    if damage is not None:
+        return FileOutcome(path, ApplyOutcome.FAILED, entries, damage)
+
+    if not retained:
         try:
             path.unlink()
         except OSError as exc:
@@ -904,61 +941,54 @@ def _apply_to_file(path: Path, entries: tuple[AllowEntry, ...]) -> FileOutcome:
         return FileOutcome(path, ApplyOutcome.DELETED, entries)
 
     try:
-        path.write_text(remaining)
+        _write_allow_text(path, remaining)
     except OSError as exc:
         return FileOutcome(path, ApplyOutcome.FAILED, entries, f"could not be written: {exc}")
-
-    damage = _rewrite_damage(path, retained)
-    if damage is None:
-        return FileOutcome(path, ApplyOutcome.REWRITTEN, entries)
-
-    try:
-        path.write_text(text)
-    except OSError as exc:
-        return FileOutcome(
-            path,
-            ApplyOutcome.FAILED,
-            entries,
-            f"{damage}, and the original could not be restored: {exc}",
-        )
-    return FileOutcome(path, ApplyOutcome.FAILED, entries, f"{damage} — the original was restored")
+    return FileOutcome(path, ApplyOutcome.REWRITTEN, entries)
 
 
-def _retained_raw_entries(text: str, entries: tuple[AllowEntry, ...]) -> list[object]:
-    """The raw TOML entries of *text* that are not being removed, in file order.
+def _leftover_damage(
+    lines: list[str],
+    headers: list[int],
+    ranges: list[tuple[int, int]],
+    removed: dict[int, object],
+) -> str | None:
+    """Why a cut would leave text of a removed entry behind, or ``None``.
 
-    Safe to parse unguarded: ``_position_mismatch`` has already established
-    that *text* parses and that ``allow`` is a list.
+    The parser does not see comments, so the tail of a removed value can
+    survive as a line that reads as one while the entries still compare
+    equal. What is cut from a removed block, from its header on, therefore
+    has to parse on its own to that entry: nothing of it is then left.
     """
-    raw_entries = tomllib.loads(text).get("allow", [])
-    removing = {entry.index_in_file for entry in entries}
-    return [raw for index, raw in enumerate(raw_entries) if index not in removing]
+    block_ends = [*headers[1:], len(lines)]
+    for index, raw in removed.items():
+        header = headers[index]
+        cut_end = next((end for start, end in ranges if start <= header < end), header)
+        cut = "\n".join(lines[header : min(cut_end, block_ends[index])])
+        if _parsed(cut) != {"allow": [raw]}:
+            return "would keep part of a removed entry after the rewrite"
+    return None
 
 
-def _rewrite_damage(path: Path, retained: list[object]) -> str | None:
-    """Why the rewritten file no longer holds *retained*, or ``None`` if it does.
+def _rewrite_damage(rewritten: str, expected: list[object]) -> str | None:
+    """Why *rewritten* would not hold exactly *expected*, or ``None`` if it would.
 
-    Position bookkeeping reconciles two readings of the same file — the TOML
-    parser's and the ``[[allow]]`` header regex's — and they can agree on the
-    entry count while disagreeing on where those entries start. Re-reading the
-    result closes that whole class at once: what a scan will suppress tomorrow
-    is exactly what the parser finds in this file now.
+    Surgery reconciles two readings of the same file, the TOML parser's and
+    the ``[[allow]]`` header pattern's. Parsing the result before it replaces
+    the file closes that whole class at once: what a scan will suppress
+    tomorrow is exactly what the parser finds in this text now.
     """
-    try:
-        rewritten = path.read_text()
-    except OSError as exc:
-        return f"could not be re-read after the rewrite: {exc}"
     try:
         data = tomllib.loads(rewritten)
-    except Exception as exc:
-        return f"no longer parses after the rewrite: {exc}"
-    if data.get("allow", []) != retained:
-        return "no longer holds the entries that were to be retained"
+    except tomllib.TOMLDecodeError as exc:
+        return f"would no longer parse after the rewrite: {exc}"
+    if data.get("allow", []) != expected:
+        return "would no longer hold the entries it is meant to after the rewrite"
     return None
 
 
 def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None:
-    """Why the file no longer holds what was classified, or ``None`` if it does."""
+    """Why the entries cannot be located in *text*, or ``None`` if they can."""
     try:
         data = tomllib.loads(text)
     except Exception as exc:
@@ -968,11 +998,9 @@ def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None
     if not isinstance(raw_entries, list):
         return "no longer holds an allow list"
 
-    # Line surgery cuts [[allow]] blocks, so any other spelling of the array
-    # would leave the entries in place while the write reported success.
-    headers = sum(1 for line in _toml_lines(text) if _ALLOW_HEADER.match(line))
-    if headers != len(raw_entries):
-        return "no longer writes its entries as [[allow]] blocks"
+    problem = _layout_problem(text, raw_entries)
+    if problem is not None:
+        return problem
 
     for entry in entries:
         position = entry.index_in_file
@@ -987,6 +1015,39 @@ def _position_mismatch(text: str, entries: tuple[AllowEntry, ...]) -> str | None
     return None
 
 
+_NOT_BLOCKS = "does not write every entry as an [[allow]] block of its own; change it by hand"
+
+
+def _layout_problem(text: str, raw_entries: list[object]) -> str | None:
+    """Why the ``[[allow]]`` header lines of *text* do not delimit *raw_entries*.
+
+    Surgery works on header-delimited blocks while identities come from the
+    parse, so each block has to parse on its own to the entry at its position.
+    That rules out any other spelling of the array (``allow = [{...}]``), a
+    header the pattern does not recognise, and a header-shaped line inside a
+    multi-line string, whatever the two counts happen to be. It also rules out
+    a table that is not an entry after the entries: it would be cut along
+    with the entry above it.
+    """
+    lines = _toml_lines(text, keepends=True)
+    headers = [
+        index for index, line in enumerate(lines) if _ALLOW_HEADER.match(line.rstrip("\n\r"))
+    ]
+    if len(headers) != len(raw_entries):
+        return _NOT_BLOCKS
+    for start, end, raw in zip(headers, [*headers[1:], len(lines)], raw_entries, strict=True):
+        block = _parsed("".join(lines[start:end]))
+        if block is None or block.get("allow") != [raw]:
+            return _NOT_BLOCKS
+        others = sorted(key for key in block if key != "allow")
+        if others:
+            return (
+                f"holds a table that is not an allow entry ({', '.join(others)}) "
+                "after its entries; change it by hand"
+            )
+    return None
+
+
 def _same_entry(entry: AllowEntry, raw: dict[str, object]) -> bool:
     """Whether a raw TOML entry is the one that was classified.
 
@@ -994,10 +1055,13 @@ def _same_entry(entry: AllowEntry, raw: dict[str, object]) -> bool:
     invalid entry holding a non-string field is still recognised in place.
     Validity is compared too: the rendering makes ``match = 123`` and
     ``match = "123"`` read alike, and only the first may be removed as invalid.
+    The reason is compared so that, of two entries alike in everything else,
+    the one that moved into a vacated position is not taken for the other.
     """
     return (
         field_text(raw.get("rule_id", "")) == entry.rule_id
         and field_text(raw.get("match", "")) == entry.match
+        and field_text(raw.get("reason", "")) == entry.reason
         and _path_text(raw.get("path")) == entry.path
         and (entry_validity_error(raw) is None) == (entry_problem(entry) is None)
     )

@@ -14,11 +14,11 @@ import pytest
 
 from zeppelin.allow_entries import (
     AllowEntry,
+    apply_removals,
     edit_entry_reason,
     load_allow_entries,
     mark_stale_entries,
     redact_match,
-    remove_entries_bulk,
     remove_entry,
 )
 from zeppelin.allowlist import apply_allow_list
@@ -936,16 +936,16 @@ class TestRemoveEntry:
 
 
 # ---------------------------------------------------------------------------
-# remove_entries_bulk
+# apply_removals on several entries
 # ---------------------------------------------------------------------------
 
 
 class TestRemoveEntriesBulk:
-    """remove_entries_bulk removes multiple entries and returns deleted file paths."""
+    """apply_removals removes multiple entries and reports the deleted files."""
 
     def test_empty_list_returns_empty(self, tmp_path):
-        result = remove_entries_bulk([])
-        assert result == []
+        result = apply_removals([])
+        assert result.files == ()
 
     def test_removes_multiple_entries_from_same_file(self, tmp_path):
         allow_file = tmp_path / ".zeppelin-allow"
@@ -974,8 +974,8 @@ class TestRemoveEntriesBulk:
                 index_in_file=1,
             ),
         ]
-        deleted = remove_entries_bulk(entries)
-        assert deleted == []  # file still has one entry left
+        result = apply_removals(entries)
+        assert result.deleted == ()  # file still has one entry left
         content = allow_file.read_text()
         assert "aaa" not in content
         assert "bbb" not in content
@@ -1007,8 +1007,8 @@ class TestRemoveEntriesBulk:
                 index_in_file=1,
             ),
         ]
-        deleted = remove_entries_bulk(entries)
-        assert allow_file in deleted
+        result = apply_removals(entries)
+        assert [file.path for file in result.deleted] == [allow_file]
         assert not allow_file.exists()
 
     def test_removes_entries_across_different_files(self, tmp_path):
@@ -1040,10 +1040,10 @@ class TestRemoveEntriesBulk:
                 index_in_file=0,
             ),
         ]
-        deleted = remove_entries_bulk(entries)
+        result = apply_removals(entries)
         assert not file_a.exists()
         assert not file_b.exists()
-        assert len(deleted) == 2
+        assert len(result.deleted) == 2
 
     def test_handles_reverse_index_order_correctly(self, tmp_path):
         """Entries passed in ascending index order must still be removed cleanly."""
@@ -1074,7 +1074,7 @@ class TestRemoveEntriesBulk:
                 index_in_file=2,
             ),
         ]
-        remove_entries_bulk(entries)
+        apply_removals(entries)
         content = allow_file.read_text()
         assert "aaa" not in content
         assert "ccc" not in content
@@ -1093,8 +1093,9 @@ class TestRemoveEntriesBulk:
             source_file_rel="ghost/.zeppelin-allow",
             index_in_file=0,
         )
-        deleted = remove_entries_bulk([entry])
-        assert deleted == []
+        result = apply_removals([entry])
+        assert result.deleted == ()
+        assert result.removed_entries == ()
 
 
 # ---------------------------------------------------------------------------

@@ -23,6 +23,7 @@ from zeppelin.models import (
     TLPLevel,
     TrustLevel,
 )
+from zeppelin.tui.base import truncate_path
 from zeppelin.tui.screens import (
     AllowListManagementScreen,
     ComingSoonScreen,
@@ -30,7 +31,6 @@ from zeppelin.tui.screens import (
     ResultsScreen,
     _sort_key,
     _summary_line,
-    _truncate_path,
 )
 
 # ---------------------------------------------------------------------------
@@ -757,7 +757,7 @@ class TestResultsScreenWithFindings:
                 await pilot.pause()
                 results = app.screen
                 table = results.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "match") == "*" * length
+                assert str(table.get_cell("0", "match")) == "*" * length
 
                 # The allow-list dialog names the finding by its masked match.
                 await pilot.press("a")
@@ -773,7 +773,7 @@ class TestResultsScreenWithFindings:
 
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell("0", "match") == secret
+                assert str(table.get_cell("0", "match")) == secret
 
                 # The inspector is the review surface: the exact match.
                 await pilot.press("enter")
@@ -803,10 +803,10 @@ class TestResultsScreenWithFindings:
             async with app.run_test(headless=True, size=(200, 50)) as pilot:
                 await pilot.pause()
                 table = app.screen.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "match") == masked
+                assert str(table.get_cell("0", "match")) == masked
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell("0", "match") == match
+                assert str(table.get_cell("0", "match")) == match
 
         _run(_test())
 
@@ -836,10 +836,10 @@ class TestResultsScreenWithFindings:
                     for i, f in enumerate(results._sorted_findings)
                     if f.rule_id == "internal-hostname"
                 )
-                assert table.get_cell(str(idx), "match") == "*" * len(piece)
+                assert str(table.get_cell(str(idx), "match")) == "*" * len(piece)
                 await pilot.press("M")
                 await pilot.pause()
-                assert table.get_cell(str(idx), "match") == piece
+                assert str(table.get_cell(str(idx), "match")) == piece
 
         _run(_test())
 
@@ -858,7 +858,7 @@ class TestResultsScreenWithFindings:
                 # Press m to reveal.
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell("0", "match") == "t0p_s3cr3t_p4ssphr4s3"
+                assert str(table.get_cell("0", "match")) == "t0p_s3cr3t_p4ssphr4s3"
 
         _run(_test())
 
@@ -906,8 +906,8 @@ class TestResultsScreenWithFindings:
             async with app.run_test(headless=True) as pilot:
                 await pilot.pause()
                 table = app.screen.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "rule") == "credit_card"
-                assert table.get_cell("1", "rule") == "private-ip"
+                assert str(table.get_cell("0", "rule")) == "credit_card"
+                assert str(table.get_cell("1", "rule")) == "private-ip"
 
         _run(_test())
 
@@ -959,7 +959,7 @@ class TestResultsScreenWithFindings:
                 table = app.screen.query_one("#results-table", DataTable)
                 # Only the active finding appears; the allowed one does not.
                 assert table.row_count == 1
-                assert table.get_cell("0", "rule") == "aws-key"
+                assert str(table.get_cell("0", "rule")) == "aws-key"
 
         _run(_test())
 
@@ -1053,7 +1053,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 table = app.screen.query_one("#results-table", DataTable)
@@ -1078,7 +1078,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
             assert cache_file.stat().st_mtime == mtime_before
@@ -1105,7 +1105,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
                 table = app.screen.query_one("#results-table", DataTable)
                 assert table.row_count == 0
@@ -1130,7 +1130,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 # All these should be filtered out of the footer
@@ -1197,7 +1197,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "222222224"\nreason = "fixture"\n'
                 )
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 2
@@ -1319,57 +1319,57 @@ class TestSettingsSavePropagation:
 
 
 # ---------------------------------------------------------------------------
-# Phase 5 Step 2 — _truncate_path
+# Phase 5 Step 2 — truncate_path
 # ---------------------------------------------------------------------------
 
 
 class TestTruncatePath:
-    """_truncate_path produces compact file:line strings for the results table."""
+    """truncate_path produces compact file:line strings for the results table."""
 
     def test_long_path_is_truncated(self):
         # src/app/utils/data/users.csv has 5 segments — triggers truncation
-        result = _truncate_path("src/app/utils/data/users.csv", 3)
+        result = truncate_path("src/app/utils/data/users.csv", 3)
         assert result == "src/[..]/data/users.csv:3"
 
     def test_short_path_is_not_truncated(self):
         # config/.env has 2 segments — below the 3-segment threshold
-        result = _truncate_path("config/.env", 5)
+        result = truncate_path("config/.env", 5)
         assert result == "config/.env:5"
 
     def test_exactly_three_segments_not_truncated(self):
         # a/b/c.py has exactly 3 segments — boundary, should not truncate
-        result = _truncate_path("a/b/c.py", 7)
+        result = truncate_path("a/b/c.py", 7)
         assert result == "a/b/c.py:7"
 
     def test_deep_path_keeps_first_and_last_two(self):
         # a/b/c/d/e/f.py has 6 segments — show a/[..]/e/f.py
-        result = _truncate_path("a/b/c/d/e/f.py", 10)
+        result = truncate_path("a/b/c/d/e/f.py", 10)
         assert result == "a/[..]/e/f.py:10"
 
     def test_single_segment_path(self):
         # file.py has 1 segment — no truncation possible
-        result = _truncate_path("file.py", 1)
+        result = truncate_path("file.py", 1)
         assert result == "file.py:1"
 
     def test_none_line_number_renders_as_question_mark(self):
-        result = _truncate_path("a/b/c.py", None)
+        result = truncate_path("a/b/c.py", None)
         assert result.endswith(":?")
 
     def test_none_line_number_short_path(self):
-        result = _truncate_path("file.py", None)
+        result = truncate_path("file.py", None)
         assert result == "file.py:?"
 
     def test_truncated_path_none_line_number(self):
         # Truncated + None line number
-        result = _truncate_path("src/app/utils/data/users.csv", None)
+        result = truncate_path("src/app/utils/data/users.csv", None)
         assert result == "src/[..]/data/users.csv:?"
 
     def test_marker_present_in_truncated(self):
-        result = _truncate_path("src/app/utils/data/users.csv", 3)
+        result = truncate_path("src/app/utils/data/users.csv", 3)
         assert "[..]" in result
 
     def test_marker_absent_in_short_path(self):
-        result = _truncate_path("config/.env", 5)
+        result = truncate_path("config/.env", 5)
         assert "[..]" not in result
 
 
@@ -1864,7 +1864,7 @@ class TestReadSourceContext:
 
 
 class TestFormatSourceContext:
-    """_format_source_context produces Rich-marked-up text for the inspector."""
+    """_format_source_context produces styled text for the inspector."""
 
     def test_empty_context_returns_not_available(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -1877,14 +1877,18 @@ class TestFormatSourceContext:
 
         ctx = [(1, "normal line", False), (2, "SECRET = x", True), (3, "normal", False)]
         result = _format_source_context(ctx)
-        assert "[bold reverse]" in result
+        highlighted = [
+            result.plain[s.start : s.end] for s in result.spans if s.style == "bold reverse"
+        ]
+        assert highlighted == [" 2 "]
 
     def test_non_finding_lines_use_dim(self):
         from zeppelin.tui.dialogs import _format_source_context
 
         ctx = [(1, "normal line", False), (2, "SECRET = x", True)]
         result = _format_source_context(ctx)
-        assert "[dim]" in result
+        dimmed = [result.plain[s.start : s.end] for s in result.spans if s.style == "dim"]
+        assert dimmed == [" 1 "]
 
     def test_line_numbers_are_present(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -1895,13 +1899,14 @@ class TestFormatSourceContext:
         assert "11" in result
         assert "12" in result
 
-    def test_rich_brackets_in_source_are_escaped(self):
+    def test_brackets_in_source_are_shown_as_written(self):
         from zeppelin.tui.dialogs import _format_source_context
 
-        # Source text containing '[' must be escaped so Rich does not interpret it
-        ctx = [(1, "value = [1, 2, 3]", False)]
+        # Source text is never read as markup, whatever brackets it holds.
+        ctx = [(1, "value = [1, 2, 3] [bold]x[/bold] \\[/]", False)]
         result = _format_source_context(ctx)
-        assert "\\[" in result
+        assert result.plain == " 1  value = [1, 2, 3] [bold]x[/bold] \\[/]"
+        assert [s.style for s in result.spans] == ["dim"]
 
     def test_output_is_multiline_for_multiple_context_lines(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -2517,17 +2522,17 @@ class TestCredentialedUrlInResultsAndInspector:
 
                 # Masked by default, for every row.
                 for idx, finding in enumerate(results._sorted_findings):
-                    assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                    assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 # --- the credential finding -------------------------------
                 secret_idx = await self._put_cursor_on(pilot, results, "connection-string")
                 await pilot.press("m")
                 await pilot.pause()
                 # Unmask reveals the raw match, as it always has; only this row.
-                assert table.get_cell(str(secret_idx), "match") == self.URL
+                assert str(table.get_cell(str(secret_idx), "match")) == self.URL
                 for idx, finding in enumerate(results._sorted_findings):
                     if idx != secret_idx:
-                        assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                        assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 await pilot.press("enter")
                 await pilot.pause()
@@ -2552,10 +2557,10 @@ class TestCredentialedUrlInResultsAndInspector:
                 # --- its INFRASTRUCTURE sibling ----------------------------
                 host_idx = await self._put_cursor_on(pilot, results, "connection-string-host")
                 # On the line of the credential: no character of it is shown.
-                assert table.get_cell(str(host_idx), "match") == "*" * len(self.HOST)
+                assert str(table.get_cell(str(host_idx), "match")) == "*" * len(self.HOST)
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell(str(host_idx), "match") == self.HOST
+                assert str(table.get_cell(str(host_idx), "match")) == self.HOST
 
                 await pilot.press("enter")
                 await pilot.pause()
@@ -6866,7 +6871,7 @@ class TestResultsScreenRescanContinuity:
                 # Row 0 must still be masked
                 assert "s3cr3t_aaaa" not in str(table.get_cell("0", "match"))
                 # Row 1 must be revealed
-                assert table.get_cell("1", "match") == "s3cr3t_bbbb"
+                assert str(table.get_cell("1", "match")) == "s3cr3t_bbbb"
 
         _run(_test())
 
@@ -6891,7 +6896,7 @@ class TestResultsScreenRescanContinuity:
                 await pilot.pause()
                 # Row 0 is in the valid range and must be unmasked
                 table = app.screen.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "match") == "s3cr3t_aaaa"
+                assert str(table.get_cell("0", "match")) == "s3cr3t_aaaa"
                 # The screen must not have raised an exception — if we get
                 # here without an error the stale index was silently dropped
 
@@ -7728,7 +7733,7 @@ class TestTrustLevelFilter:
         """Both filters on: only non-allowed, non-LOW findings are visible.
 
         Uses an allow-list file so the finding becomes allowed at runtime via
-        _refresh_after_allowlist_write (matching how the TUI allow-lists work).
+        refresh_after_allowlist_write (matching how the TUI allow-lists work).
         """
 
         async def _test():
@@ -7768,7 +7773,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 1
@@ -7815,7 +7820,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "111111110"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 2
@@ -7863,7 +7868,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "222222224"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 2
@@ -7910,7 +7915,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "333333336"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 3
@@ -7956,7 +7961,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "444444440"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 table = app.screen.query_one("#results-table", DataTable)
@@ -8026,7 +8031,7 @@ class TestTrustLevelFilter:
                     'match = "10.30.40.59"\n'
                     'reason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 # hide_allowed is off, so the now-allowed LOW row would
@@ -8326,7 +8331,7 @@ class TestTrustLevelFilter:
                 await pilot.pause()
                 await pilot.press("m")  # reveal the LOW finding's match
                 await pilot.pause()
-                assert table.get_cell("1", "match") == "10.30.40.54"
+                assert str(table.get_cell("1", "match")) == "10.30.40.54"
 
                 await pilot.press("3")  # hide LOW
                 await pilot.pause()
@@ -8336,7 +8341,7 @@ class TestTrustLevelFilter:
                 await pilot.pause()
                 assert table.row_count == 2
                 # Still unmasked — the real match is displayed in cleartext
-                assert table.get_cell("1", "match") == "10.30.40.54"
+                assert str(table.get_cell("1", "match")) == "10.30.40.54"
                 # The other row is still masked
                 assert "s3cr3t-unmask-01" not in str(table.get_cell("0", "match"))
 
@@ -8540,7 +8545,7 @@ class TestTrustLevelFilter:
                     'match = "10.10.11.12"\n'
                     'reason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert app.screen.check_action("toggle_hide_allowed", ()) is True
@@ -8577,7 +8582,7 @@ class TestTrustLevelFilter:
                 assert table.row_count == 0
                 assert screen._visible_trust == set()
 
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert screen._visible_trust == set()

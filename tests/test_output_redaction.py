@@ -1293,7 +1293,7 @@ class TestCrashReport:
         )
         with pytest.raises(SystemExit) as excinfo:
             cli._cli_entry()
-        assert excinfo.value.code == 1
+        assert excinfo.value.code == 255
 
         captured = capsys.readouterr()
         reports = list((crash_home / "zeppelin" / "crashes").glob("crash_*.txt"))

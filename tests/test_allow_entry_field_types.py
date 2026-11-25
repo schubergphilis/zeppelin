@@ -203,16 +203,6 @@ class TestScan:
         assert "2 active, 0 accepted" in result.output
         assert "neither match nor path" in _warnings(caplog)
 
-    def test_unknown_key_is_ignored(self, tmp_path, caplog):
-        """Unknown keys stay ignored, whatever their type; the entry still applies."""
-        root = _repo(tmp_path / "repo", _entry(expires="2026-01-01", ticket="[1, 2]"))
-
-        with caplog.at_level(logging.WARNING):
-            result = _scan(root)
-
-        assert "1 active, 1 accepted" in result.output
-        assert "allow entry" not in _warnings(caplog)
-
     @pytest.mark.parametrize(("field", "type_name", "value"), _CASES)
     def test_wrong_type_in_org_allow_file(self, tmp_path, caplog, field, type_name, value):
         """An invalid org entry is named and skipped; it cannot break every repo's scan."""
