@@ -290,7 +290,7 @@ Each finding has a confidence score (0.0–1.0) that reflects how certain the de
 | **LOW** | 0.4–0.6 | Shown | `--hide-low-trust` to hide in terminal/plain |
 | **SUPPRESSED** | < 0.4 | Hidden | `--show-suppressed` to reveal |
 
-LOW-trust findings are reported but do not affect TLP classification. CONFIRMED and REVIEW findings apply their category's TLP level.
+LOW-trust findings are reported but do not affect TLP classification. CONFIRMED and REVIEW findings apply their category's TLP level. A finding that a plugin's suppression list set aside is SUPPRESSED whatever its confidence (see [Finding counts](#finding-counts)).
 
 **Important**: the trust level does NOT downgrade a finding's TLP. A REVIEW-level secret is still a possible RED finding — not an AMBER one. The difference between CONFIRMED and REVIEW is whether a human needs to verify the match, not how severely it is classified.
 
@@ -571,7 +571,7 @@ After context adjustment, confidence thresholds determine each finding's trust l
 | CONFIRMED | >= 0.8 | Applies its category's TLP level |
 | REVIEW | 0.6 – 0.8 | Applies its category's TLP level; flagged for review |
 | LOW | 0.4 – 0.6 | Reported, but does NOT affect TLP classification |
-| SUPPRESSED | < 0.4 | Hidden by default; shown with `--show-suppressed` |
+| SUPPRESSED | < 0.4, or set aside by a plugin's suppression list | Hidden by default; shown with `--show-suppressed` |
 
 TLP is determined by category + rule, not confidence:
 

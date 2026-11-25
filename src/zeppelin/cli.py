@@ -1504,7 +1504,7 @@ def baseline(
         loc = f"{f.display_path}:{f.line_number or '?'}"
         _print_line(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
 
-    # --min-confidence cannot reach a finding a suppression list suppressed.
+    # A finding a suppression list set aside is not a low-confidence finding.
     below = sum(1 for f in result.suppressed if suppressing_option(f) is None)
     if below:
         print(

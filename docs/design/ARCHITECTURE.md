@@ -539,7 +539,7 @@ The `result-json` payload includes a top-level `scan_mode` field (`"full"`, `"di
 | `counts.active_by_trust.review` | Active findings at REVIEW trust level |
 | `counts.active_by_trust.low` | Active findings at LOW trust level |
 | `counts.allowed` | Allow-listed findings |
-| `counts.suppressed` | Findings below the confidence threshold (not classified) |
+| `counts.suppressed` | Findings below the confidence threshold, and findings a plugin's suppression list set aside (not classified) |
 
 The invariant `counts.active == counts.active_by_trust.confirmed + counts.active_by_trust.review + counts.active_by_trust.low` always holds.
 
@@ -553,7 +553,7 @@ The invariant `counts.active == counts.active_by_trust.confirmed + counts.active
 |---|---|
 | `counts_by_category.active` | Finding counts from `active_findings` (not allow-listed), broken down by category |
 | `counts_by_category.allowed` | Finding counts from `allowed_findings` (allow-listed), broken down by category |
-| `counts_by_category.suppressed` | Finding counts from `suppressed` (below confidence threshold), broken down by category |
+| `counts_by_category.suppressed` | Finding counts from `suppressed` (below the confidence threshold, or set aside by a suppression list), broken down by category |
 
 All three sub-objects always include all four category keys (`SECRET`, `PII`, `INFRASTRUCTURE`, `CUSTOM`) with zero values when no findings of that category were found. This makes the field stable for consumers that rely on fixed keys.
 
@@ -1034,6 +1034,8 @@ The confidence score (0.0-1.0) from each plugin answers one question: "How sure 
 | **0.6 - 0.8 (medium)** | REVIEW | Finding applies its natural TLP level but is flagged for human review. |
 | **0.4 - 0.6 (low)** | LOW | Reported but does NOT affect TLP classification. |
 | **< 0.4** | SUPPRESSED | Hidden by default (shown with `--show-suppressed` flag). |
+
+A finding that a plugin's suppression list set aside is SUPPRESSED whatever its confidence (see "Public Metadata Keys").
 
 **Critical design rule**: confidence never changes a finding's TLP level. Category + rule_id determine TLP deterministically:
 - SECRET → RED (always)

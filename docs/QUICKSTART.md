@@ -288,7 +288,7 @@ zeppelin scan . -v
 ## Show or hide specific trust levels
 
 ```bash
-# Show SUPPRESSED findings (below the low confidence threshold)
+# Show SUPPRESSED findings (below the low confidence threshold, or set aside by a plugin's suppression list)
 zeppelin scan . --show-suppressed
 
 # Hide LOW-trust findings from the terminal table (display filter only — TLP unaffected)
