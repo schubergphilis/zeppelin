@@ -1005,6 +1005,8 @@ class RepoNarrowing:
     configured value other than the repository's own exclude patterns, which
     the scanner needs to count the files they leave out.
 
+    ``exclude_paths`` keeps a pattern as often as the repository's file lists
+    it, so that the same pattern given by another source can be told apart.
     ``options`` does not hold ``exclude_paths``: whether the patterns narrowed
     a scan depends on the files of that scan.
     """
@@ -1133,8 +1135,9 @@ def repo_scan_narrowing(config: ZeppelinConfig, inherited: ZeppelinConfig) -> Re
             direction = _PLUGIN_OPTION_NARROWS.get((plugin_name, canonical))
             note(option, direction, value, base, plugin_name)
 
+    inherited_excludes = set(inherited.exclude_paths)
     return RepoNarrowing(
-        exclude_paths=tuple(_string_list(own.get("exclude_paths"))),
+        exclude_paths=tuple(p for p in config.exclude_paths if p not in inherited_excludes),
         plugins_disabled=plugins_disabled,
         detectors_disabled=tuple(detectors_disabled),
         options=tuple(options),

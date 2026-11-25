@@ -18,9 +18,9 @@ Every narrowing has an entry in `options`: a scan was narrowed exactly when `opt
 
 #### Rule: files excluded
 
-A file counts when it is a regular file (not a symbolic link) that an own exclude pattern of the repository matches and no other exclude pattern in effect matches: not a default exclude, not a pattern of the org layer, not a pattern given with `--exclude`. It is the number of files the scan would have scanned without the repository's patterns. Counted files are never opened.
+A file counts when it is a regular file (not a symbolic link) that an own exclude pattern of the repository matches and no other exclude pattern in effect matches: not a default exclude, not a pattern of the org layer, not a pattern given with `--exclude`. It is the number of files the scan would have scanned without the repository's patterns. A pattern the repository lists that another source gives too, in the same spelling, stays in effect from that source, so the files it covers do not count. Counted files are never opened.
 
-`options` holds `exclude_paths` with `added` when at least one file counts, or when the repository has own patterns and the scan covered git history: history paths are filtered by the same patterns and are not counted.
+`options` holds `exclude_paths` with `added` when at least one file counts, or when the repository has an own pattern that no other source gives and a plugin scanned git history in this scan: history paths are filtered by the same patterns and are not counted.
 
 #### Rule: every scan mode
 
@@ -77,6 +77,12 @@ A scan served from the cache SHALL give the same record as a scan without the ca
 - WHEN it is scanned with `--exclude 'docs/**'`
 - THEN `narrowing` is empty
 
+#### Scenario: an own pattern that another source also gives
+
+- GIVEN a repository with `node_modules/a.js` and `vendor/b.py`, whose file sets `exclude_paths = ["**/node_modules/**", "vendor/**"]`
+- WHEN it is scanned with `--exclude 'vendor/**'`
+- THEN `narrowing` is empty, and `node_modules` is not walked
+
 #### Scenario: a pattern that matches no file
 
 - GIVEN a repository file with `exclude_paths = ["build/**"]` and no `build` directory
@@ -86,8 +92,9 @@ A scan served from the cache SHALL give the same record as a scan without the ca
 #### Scenario: own patterns and a history scan
 
 - GIVEN the same repository scanned with `scan_history = true`
-- WHEN the scan covers git history
+- WHEN gitleaks runs and scans git history
 - THEN `files_excluded` is 0 and `options` holds `exclude_paths` with `added`
+- AND when no plugin that scans history runs, `narrowing` is empty
 
 #### Scenario: changed-files scan
 

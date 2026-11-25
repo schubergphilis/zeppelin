@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -123,6 +124,10 @@ class SymlinkRefusedError(ValueError):
     for a scan that did not run. Raised before any side effect: no cache read
     or write, no plugin load.
     """
+
+
+# The plugins that read ScanContext.scan_history.
+_HISTORY_PLUGINS = frozenset({"gitleaks"})
 
 
 class _OtherExcludes:
@@ -291,7 +296,7 @@ class Scanner:
             # symlinked directory, so nothing outside the tree, no FIFO, special
             # or missing path reaches the readers.
             patterns = self._build_exclude_patterns()
-            other = self._other_excludes(patterns)
+            other = self._other_excludes()
             files = []
             for rel in changed_files:
                 if not self._is_excluded(rel.as_posix(), patterns):
@@ -432,7 +437,10 @@ class Scanner:
             scanned_file_count=len(files),
             files_not_read=files_not_read,
             narrowing=self._narrowing(
-                len(own_excluded), context.scan_history, plugins_ran, suppressed
+                len(own_excluded),
+                context.scan_history and not _HISTORY_PLUGINS.isdisjoint(plugins_ran),
+                plugins_ran,
+                suppressed,
             ),
         )
 
@@ -499,7 +507,7 @@ class Scanner:
         no other pattern wholly excludes: it is enumerated, never read.
         """
         patterns = self._build_exclude_patterns()
-        other = self._other_excludes(patterns) if own_excluded is not None else None
+        other = self._other_excludes() if own_excluded is not None else None
         if other is not None and start is not None and start != root:
             # The walk does not pass the directories above its start.
             above = start.relative_to(root).parts
@@ -559,12 +567,25 @@ class Scanner:
                 files.append(Path(relative))
         return sorted(files)
 
-    def _other_excludes(self, patterns: list[str]) -> "_OtherExcludes | None":
-        """The patterns of *patterns* that are not the repository's own, or None if all are."""
-        own = set(self._config.repo_narrowing.exclude_paths)
+    def _other_excludes(self) -> "_OtherExcludes | None":
+        """The exclude patterns in effect without the repository's own, or None if it has none.
+
+        An own pattern is taken out once per time the repository lists it: the
+        same text as a default exclude, or given again with ``--exclude``,
+        stays in effect from that other source.
+        """
+        own = Counter(self._config.repo_narrowing.exclude_paths)
         if not own:
             return None
-        return _OtherExcludes([pattern for pattern in patterns if pattern not in own])
+        others: list[str] = []
+        for pattern in self._config.exclude_paths:
+            if own[pattern] > 0:
+                own[pattern] -= 1
+            else:
+                others.append(pattern)
+        if self._config.use_default_excludes:
+            others.extend(DEFAULT_EXCLUDES)
+        return _OtherExcludes(others)
 
     def _other_excludes_file(self, relative: str, name: str, other: "_OtherExcludes") -> bool:
         """Whether a pattern other than the repository's own excludes the file *relative*.
@@ -621,7 +642,9 @@ class Scanner:
         ran = set(plugins_ran)
         options: list[NarrowedOption] = []
         # History paths are filtered by the same patterns and cannot be counted.
-        if repo.exclude_paths and (files_excluded or history_scanned):
+        other = self._other_excludes()
+        adds_a_pattern = other is not None and not set(repo.exclude_paths) <= set(other.patterns)
+        if files_excluded or (history_scanned and adds_a_pattern):
             options.append(NarrowedOption("exclude_paths", "added"))
         plugins_disabled = tuple(name for name in repo.plugins_disabled if name not in ran)
         for entry in repo.options:

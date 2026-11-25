@@ -599,21 +599,57 @@ class TestScanRecord:
 
         assert narrowing.narrowing.files_excluded == 1
 
+    def test_own_pattern_repeated_on_the_command_line(self, tmp_path):
+        _two_vendor_files(tmp_path)
+        without = _invoke(tmp_path, VENDOR, "--format", "json")
+        repeated = _invoke(tmp_path, VENDOR, "--format", "json", "--exclude", "vendor/**")
+
+        assert _coverage(without)["files_excluded"] == 2
+        assert _coverage(repeated) == EMPTY_SUMMARY
+
     def test_a_pattern_that_matches_no_file(self, tmp_path):
         """Scenario: a pattern that matches no file"""
         _files(tmp_path / "repo", "app.py")
         assert _scan(tmp_path, 'exclude_paths = ["build/**"]\n').narrowing == ScanNarrowing()
 
-    def test_own_patterns_and_a_history_scan(self, tmp_path):
+    HISTORY = 'exclude_paths = ["build/**"]\nscan_history = true\n'
+
+    def test_own_patterns_and_a_history_scan(self, tmp_path, monkeypatch):
         """Scenario: own patterns and a history scan"""
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        seen: list[bool] = []
+        monkeypatch.setattr(
+            GitleaksPlugin, "scan", lambda self, context: seen.append(context.scan_history) or []
+        )
         _files(tmp_path / "repo", "app.py")
         narrowing = _scan(
-            tmp_path, 'exclude_paths = ["build/**"]\nscan_history = true\n'
+            tmp_path, self.HISTORY, org_toml='[plugins]\nenabled = ["gitleaks"]\n'
         ).narrowing
 
+        assert seen == [True]
         assert narrowing.files_excluded == 0
         assert _options(narrowing) == [("exclude_paths", "added")]
         assert narrowing_details(narrowing) == ["exclude_paths: patterns added"]
+
+    def test_history_switched_on_but_no_plugin_scans_it(self, tmp_path):
+        _files(tmp_path / "repo", "app.py")
+        assert _scan(tmp_path, self.HISTORY).narrowing == ScanNarrowing()
+
+    def test_history_scan_with_an_own_pattern_that_is_a_default_exclude(
+        self, tmp_path, monkeypatch
+    ):
+        from zeppelin.plugins.gitleaks import GitleaksPlugin
+
+        monkeypatch.setattr(GitleaksPlugin, "scan", lambda self, context: [])
+        _files(tmp_path / "repo", "app.py", "node_modules/a.js")
+        narrowing = _scan(
+            tmp_path,
+            'exclude_paths = ["**/node_modules/**"]\nscan_history = true\n',
+            org_toml='[plugins]\nenabled = ["gitleaks"]\n',
+        ).narrowing
+
+        assert narrowing == ScanNarrowing()
 
     def test_changed_files_scan(self, tmp_path):
         """Scenario: changed-files scan"""
@@ -873,10 +909,10 @@ class TestCountingWalk:
         return Scanner(config, cache_mode="off")
 
     @staticmethod
-    def _reference(scanner: Scanner, root: Path, start: Path, own: list[str]) -> set[str]:
+    def _reference(scanner: Scanner, root: Path, start: Path, others: list[str]) -> set[str]:
         """Every regular file the full set excludes and the other patterns do not."""
         patterns = scanner._build_exclude_patterns()
-        others = [p for p in patterns if p not in own]
+        others = [*others, *DEFAULT_EXCLUDES]
         found = set()
         for dirpath, dirnames, filenames in os.walk(start):
             dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
@@ -951,6 +987,7 @@ class TestCountingWalk:
             (["a/**/c", "a/**"], ["**/c"]),
             (["vendor/**", "node_modules"], ["**/gen/**/*.py"]),
             (["**/node_modules/**", "pkg/**"], []),
+            (["vendor/**", ".git/**"], ["vendor/**"]),
             (["pkg/**"], ["**"]),
             (["pkg/**"], ["pkg/**/**"]),
             (["*"], ["?.py"]),
@@ -975,8 +1012,33 @@ class TestCountingWalk:
         for start in starts:
             found: set[str] = set()
             files = scanner._discover_files(tmp_path, start=start, own_excluded=found)
-            assert found == self._reference(scanner, tmp_path, start, own), (start, own, others)
+            assert found == self._reference(scanner, tmp_path, start, others), (start, own, others)
             assert files == scanner._discover_files(tmp_path, start=start)
+
+    def test_own_pattern_spelled_like_a_default_exclude(self, tmp_path, monkeypatch):
+        _files(tmp_path, "app.py", "node_modules/pkg/a.js", "node_modules/pkg/b.js")
+        entered: list[str] = []
+        real_scandir = os.scandir
+
+        def scandir(path="."):
+            entered.append(Path(path).relative_to(tmp_path).as_posix())
+            return real_scandir(path)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        found: set[str] = set()
+        scanner = self._scanner(["**/node_modules/**"], [])
+        files = scanner._discover_files(tmp_path, own_excluded=found)
+
+        assert files == [Path("app.py")]
+        assert found == set()
+        assert "node_modules" not in entered
+
+    def test_own_pattern_listed_twice_still_counts(self, tmp_path):
+        _files(tmp_path, "app.py", "vendor/a.py")
+        found: set[str] = set()
+        self._scanner(["vendor/**", "vendor/**"], [])._discover_files(tmp_path, own_excluded=found)
+
+        assert found == {"vendor/a.py"}
 
     def test_start_directory_inside_a_default_excluded_tree(self, tmp_path):
         _files(tmp_path, "node_modules/pkg/a.js", "node_modules/pkg/sub/b.js")
@@ -1001,7 +1063,7 @@ class TestCountingWalk:
         scanner._discover_files(tmp_path, own_excluded=found)
 
         assert found == {"vendor/a.py"}
-        assert found == self._reference(scanner, tmp_path, tmp_path, ["vendor/**"])
+        assert found == self._reference(scanner, tmp_path, tmp_path, ["**/caf\\xe9.lock"])
 
     def test_default_excludes_are_the_other_patterns(self, tmp_path):
         _files(tmp_path, "vendor/.zeppelin-allow", "vendor/node_modules/x.js", "vendor/a.py")

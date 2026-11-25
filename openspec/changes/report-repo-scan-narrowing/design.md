@@ -118,7 +118,7 @@ Comparison rules: numbers by `<` and `>`; a limit set where the inherited value 
 
 ### 5. Excluded files are counted during discovery, without reading them
 
-The scanner splits the exclude patterns in effect into the repository's own (`config.repo_narrowing.exclude_paths`) and the rest (defaults, org, `--exclude`). When there are no own patterns the walk is the one of today. Otherwise:
+The scanner splits the exclude patterns in effect into the repository's own (`config.repo_narrowing.exclude_paths`) and the rest (defaults, org, `--exclude`). The split is by source, not by text: the record keeps an own pattern as often as the repository's file lists it, and the rest is the configured list with each of those taken out once, plus the default excludes. A repository that copies `**/node_modules/**` into its own file, or a run that repeats a repository pattern with `--exclude`, therefore still has that pattern in the rest, and nothing is counted or walked for it. When there are no own patterns the walk is the one of today. Otherwise:
 
 - a directory that the full set wholly excludes is pruned from the main walk as today; when the rest does not wholly exclude it, its subtree is enumerated by a second, counting walk (`os.scandir`, no `stat`, no open) that still prunes what the rest wholly excludes, so a `node_modules` or `.git` inside it is not entered;
 - a file that the full set excludes is not returned, as today; when the rest does not exclude it and it is a regular file, its path goes into a set.
@@ -141,7 +141,7 @@ Cost. Nothing changes for a repository without own patterns, such as the private
 
 ### 6. Own patterns and git history
 
-gitleaks filters history findings by the same patterns, and a path in history need not exist any more, so it cannot be counted as a file. When the repository has own patterns and the scan covered history, `exclude_paths` is listed even with `files_excluded` 0. Otherwise a deleted file with a secret under an own pattern would again be hidden without a trace.
+gitleaks filters history findings by the same patterns, and a path in history need not exist any more, so it cannot be counted as a file. When the repository has an own pattern that is not also in the rest and a plugin that scans history ran (`gitleaks`; the flag alone is not enough), `exclude_paths` is listed even with `files_excluded` 0. Otherwise a deleted file with a secret under an own pattern would again be hidden without a trace.
 
 ### 7. Findings suppressed by a list the repository extended
 
