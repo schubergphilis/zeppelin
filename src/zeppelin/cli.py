@@ -254,18 +254,50 @@ def _resolve_scan_mode(
     return "full" if Path(toplevel).resolve() == scan_root else "partial"
 
 
-class _InterruptExits130(click.Command):
-    """Exit 130 on Ctrl-C instead of click's 1, which `scan` uses for AMBER."""
+def _discard_stdout() -> None:
+    """Point stdout at the null device, so the flush at shutdown cannot fail again."""
+    with contextlib.suppress(OSError, ValueError):
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+
+
+class _ScanCommand(click.Command):
+    """Keep exit 1 for AMBER: click exits 1 on Ctrl-C, a closed stdout and an abort.
+
+    Ctrl-C exits 130. Output that could not be written and the other aborts exit
+    255: no classification reached the reader. Usage errors keep click's exit 2.
+    """
 
     def invoke(self, ctx: click.Context) -> object:
         try:
-            return super().invoke(ctx)
+            try:
+                rv = super().invoke(ctx)
+            except SystemExit:
+                # A closed pipe surfaces here, not as exit 120 at interpreter shutdown.
+                sys.stdout.flush()
+                raise
+            sys.stdout.flush()
+            return rv
         except KeyboardInterrupt:
             click.echo("\nAborted!", err=True)
             raise SystemExit(130) from None
+        except BrokenPipeError:
+            _discard_stdout()
+            with contextlib.suppress(OSError):
+                click.echo("Error: the scan output could not be written (broken pipe).", err=True)
+            raise SystemExit(255) from None
+        except (click.Abort, EOFError):
+            click.echo("\nAborted!", err=True)
+            raise SystemExit(255) from None
+        except click.ClickException as e:
+            if isinstance(e, click.UsageError):
+                raise
+            e.show()
+            raise SystemExit(255) from None
 
 
-@main.command(cls=_InterruptExits130)
+@main.command(cls=_ScanCommand)
 @click.argument(
     "paths",
     nargs=-1,

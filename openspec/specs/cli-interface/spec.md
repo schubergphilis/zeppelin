@@ -37,6 +37,13 @@ The scan command SHALL exit with code 130, after an `Aborted!` line on stderr
 and without writing a crash file, when it is interrupted (Ctrl-C, SIGINT)
 before it exits. Click's default for an interrupt is 1, which reads as AMBER.
 
+The scan command SHALL exit with code 255, with one line on stderr and without
+a traceback or crash file, when its output cannot be written to stdout (for
+example a pipe closed by `head`), whether the write fails while rendering or
+when stdout is flushed at exit. No classification reached the reader. Click's
+`Abort`, `EOFError` and non-usage `ClickException` paths SHALL also exit 255
+from scan; usage errors keep Click's exit 2.
+
 The exit code SHALL reflect the TLP level regardless of the output format selected.
 
 #### Scenario: GREEN scan exits 0
@@ -83,6 +90,13 @@ The exit code SHALL reflect the TLP level regardless of the output format select
 - WHEN the user presses Ctrl-C
 - THEN the process prints `Aborted!` on stderr and exits with code 130
 - AND no crash file is written
+
+#### Scenario: closed stdout exits 255
+
+- GIVEN a repository whose full scan exits 2 (RED)
+- WHEN the user runs `set -o pipefail; zeppelin scan --non-interactive | head -c 100`, with terminal, JSON or SARIF output
+- THEN the scan exits with code 255, not 1 or 2
+- AND stderr holds one error line, no traceback, and no crash file is written
 
 #### Scenario: exit code consistent across output formats
 
