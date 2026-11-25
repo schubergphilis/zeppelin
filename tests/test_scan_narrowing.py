@@ -628,11 +628,11 @@ class TestScanRecord:
 
     def test_own_patterns_and_a_history_scan(self, tmp_path, monkeypatch):
         """Scenario: own patterns and a history scan"""
-        from zeppelin.plugins.gitleaks import GitleaksPlugin
-
+        # The class the registry holds: other tests reload the plugin module.
+        gitleaks = type(registry.get("gitleaks"))
         seen: list[bool] = []
         monkeypatch.setattr(
-            GitleaksPlugin, "scan", lambda self, context: seen.append(context.scan_history) or []
+            gitleaks, "scan", lambda self, context: seen.append(context.scan_history) or []
         )
         _files(tmp_path / "repo", "app.py")
         narrowing = _scan(
@@ -651,9 +651,9 @@ class TestScanRecord:
     def test_history_scan_with_an_own_pattern_that_is_a_default_exclude(
         self, tmp_path, monkeypatch
     ):
-        from zeppelin.plugins.gitleaks import GitleaksPlugin
-
-        monkeypatch.setattr(GitleaksPlugin, "scan", lambda self, context: [])
+        # The class the registry holds: other tests reload the plugin module.
+        gitleaks = type(registry.get("gitleaks"))
+        monkeypatch.setattr(gitleaks, "scan", lambda self, context: [])
         _files(tmp_path / "repo", "app.py", "node_modules/a.js")
         narrowing = _scan(
             tmp_path,
