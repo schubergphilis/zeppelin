@@ -8,6 +8,7 @@ addresses, and cloud identifiers used here are synthetic.
 import tempfile
 from pathlib import Path
 
+from tests import binary_samples
 from zeppelin.models import Category, ScanContext
 from zeppelin.plugins.base import ScannerPlugin
 from zeppelin.plugins.infrastructure import InfrastructurePlugin
@@ -53,7 +54,7 @@ class TestPluginInterface:
         """SPEC plugins-infrastructure/plugin-configuration: name and version."""
         plugin = InfrastructurePlugin()
         assert plugin.name == "infrastructure"
-        assert plugin.version == "0.2.3"
+        assert plugin.version == "0.2.4"
 
     def test_categories(self):
         """SPEC plugins-infrastructure/plugin-configuration: protocol compliance — categories."""
@@ -155,12 +156,25 @@ class TestPluginScan:
 
         with tempfile.TemporaryDirectory() as tmp:
             bin_path = Path(tmp) / "data.bin"
-            # Embed a null byte to trigger binary detection, followed by an IP
-            bin_path.write_bytes(b"\x00\x01\x02 10.1.2.3 192.168.5.5")
+            bin_path.write_bytes(binary_samples.png("hosts 10.1.2.3 192.168.5.5"))
             ctx = ScanContext(root=Path(tmp), files=[Path("data.bin")])
             findings = plugin.scan(ctx)
 
         assert findings == []
+
+    def test_text_with_a_stray_nul_byte_is_scanned(self):
+        """SPEC plugins-infrastructure/plugin-configuration: text with a stray NUL byte."""
+        plugin = InfrastructurePlugin()
+        plugin.configure({})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "hosts.dat").write_bytes(b"\x00db01 10.1.2.3\n")
+            ctx = ScanContext(root=Path(tmp), files=[Path("hosts.dat")])
+            findings = plugin.scan(ctx)
+
+        assert [(f.rule_id, f.match, f.line_number) for f in findings] == [
+            ("private-ip", "10.1.2.3", 1)
+        ]
 
     def test_oversized_files_skipped(self):
         """SPEC plugins-infrastructure/plugin-configuration: oversized files are skipped."""

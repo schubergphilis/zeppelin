@@ -405,7 +405,7 @@ class RegexPiiPlugin:
     """
 
     name = "regex_pii"
-    version = "0.2.0"
+    version = "0.2.1"
     categories: ClassVar[list[Category]] = [Category.PII]
 
     def __init__(self) -> None:

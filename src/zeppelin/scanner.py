@@ -15,9 +15,11 @@ from pathlib import Path
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.cache import CACHE_FILENAME, ScanCache, compute_config_hash, compute_file_hash
 from zeppelin.config import ZeppelinConfig, symlink_on_named_path
-from zeppelin.fileutil import is_regular_file
+from zeppelin.fileutil import UNREADABLE, is_regular_file, record_unread
 from zeppelin.models import (
+    NOT_READ_REASONS,
     Category,
+    FileNotRead,
     Finding,
     PluginError,
     PluginSkip,
@@ -308,7 +310,7 @@ class Scanner:
         cache = ScanCache.load(cache_path) if self._cache_mode != "off" else ScanCache()
 
         with _phase("plugins"):
-            findings, timings, plugin_errors = self._run_plugins(
+            findings, timings, plugin_errors, files_not_read = self._run_plugins(
                 plugins, context, cache, _progress
             )
         # Metadata keys the pipeline writes are reserved: whatever a plugin
@@ -365,6 +367,7 @@ class Scanner:
             plugin_errors=plugin_errors,
             pre_dedup_findings=pre_dedup_findings,
             scanned_file_count=len(files),
+            files_not_read=files_not_read,
         )
 
     @staticmethod
@@ -565,7 +568,7 @@ class Scanner:
         context: ScanContext,
         cache: ScanCache,
         progress: Callable[[str], None] = lambda _msg: None,
-    ) -> tuple[list[Finding], dict[str, float], list[PluginError]]:
+    ) -> tuple[list[Finding], dict[str, float], list[PluginError], list[FileNotRead]]:
         """Execute each plugin and collect all findings.
 
         When caching is enabled and a plugin supports it, files whose content
@@ -574,17 +577,21 @@ class Scanner:
         Only changed/new files are passed to the plugin for scanning.
 
         Returns the collected findings, a ``name -> seconds`` mapping of each
-        plugin's ``scan()`` wall-clock time, and the non-fatal plugin failures.
+        plugin's ``scan()`` wall-clock time, the non-fatal plugin failures, and
+        the files a plugin asked the shared reader for and did not get.
         A plugin gets no timing entry if its ``scan()`` was never invoked (fully
         cached) or raised (caught below).
 
         A plugin that raises contributes nothing to the findings — its cache
         hits are only extended onto the result once the whole plugin body has
-        succeeded, so they are discarded along with its fresh results.
+        succeeded, so they are discarded along with its fresh results. The same
+        holds for the files it did not read.
         """
         all_findings: list[Finding] = []
         timings: dict[str, float] = {}
         errors: list[PluginError] = []
+        # file -> plugin -> reason
+        not_read: dict[str, dict[str, str]] = {}
 
         # Pre-compute file hashes once, shared across all plugins
         file_hashes: dict[str, str] = {}
@@ -608,7 +615,8 @@ class Scanner:
 
                 if not use_cache:
                     start = time.perf_counter()
-                    findings = plugin.scan(context)
+                    with record_unread() as noted:
+                        findings = plugin.scan(context)
                     elapsed = time.perf_counter() - start
                     timings[plugin.name] = elapsed
                     logger.info(
@@ -618,6 +626,8 @@ class Scanner:
                     )
                     logger.info("Plugin %r scan took %.3fs", plugin.name, elapsed)
                     all_findings.extend(findings)
+                    for fp, reason in _noted_files(noted, context).items():
+                        not_read.setdefault(fp, {})[plugin.name] = reason
                     continue
 
                 config_hash = compute_config_hash(self._config.plugin_config(plugin.name))
@@ -625,6 +635,7 @@ class Scanner:
                 # Split files into cache hits and misses
                 cached_findings: list[Finding] = []
                 missed_files: list[Path] = []
+                unread: dict[str, str] = {}
 
                 for rel_path in context.files:
                     fp = str(rel_path)
@@ -634,12 +645,14 @@ class Scanner:
                         continue
 
                     hit = (
-                        cache.lookup(fp, plugin.name, fh, plugin.version, config_hash)
+                        cache.lookup_entry(fp, plugin.name, fh, plugin.version, config_hash)
                         if serve_hits
                         else None
                     )
                     if hit is not None:
-                        cached_findings.extend(hit)
+                        cached_findings.extend(hit.findings)
+                        if hit.not_read is not None:
+                            unread[fp] = hit.not_read
                     else:
                         missed_files.append(rel_path)
 
@@ -652,12 +665,16 @@ class Scanner:
                         exclude_patterns=context.exclude_patterns,
                     )
                     start = time.perf_counter()
-                    fresh_findings = plugin.scan(reduced_context)
+                    with record_unread() as noted:
+                        fresh_findings = plugin.scan(reduced_context)
                     elapsed = time.perf_counter() - start
                     timings[plugin.name] = elapsed
                     logger.info("Plugin %r scan took %.3fs", plugin.name, elapsed)
+                    fresh_unread = _noted_files(noted, reduced_context)
                 else:
                     fresh_findings = []
+                    fresh_unread = {}
+                unread.update(fresh_unread)
 
                 # Store fresh results in cache
                 # Group fresh findings by file so we can store per-file entries
@@ -670,8 +687,14 @@ class Scanner:
                     fh = file_hashes.get(fp)
                     if fh is None:
                         continue
+                    reason = fresh_unread.get(fp)
+                    # Unreadable is a state of this moment, not of the hashed content.
+                    if reason == UNREADABLE:
+                        continue
                     file_findings = fresh_by_file.get(fp, [])
-                    cache.store(fp, plugin.name, fh, plugin.version, config_hash, file_findings)
+                    cache.store(
+                        fp, plugin.name, fh, plugin.version, config_hash, file_findings, reason
+                    )
 
                 total = len(cached_findings) + len(fresh_findings)
                 logger.info(
@@ -684,6 +707,8 @@ class Scanner:
                 )
                 all_findings.extend(cached_findings)
                 all_findings.extend(fresh_findings)
+                for fp, reason in unread.items():
+                    not_read.setdefault(fp, {})[plugin.name] = reason
 
             except FatalPluginError:
                 # Fatal plugin errors (cannot-start or failed-to-complete) are
@@ -693,7 +718,15 @@ class Scanner:
             except Exception as exc:
                 logger.exception("Plugin %r failed during scan", plugin.name)
                 errors.append(PluginError(name=plugin.name, message=str(exc)))
-        return all_findings, timings, errors
+        files_not_read = [
+            FileNotRead(
+                path=fp,
+                reason=min(reasons.values(), key=NOT_READ_REASONS.index),
+                plugins=tuple(reasons),
+            )
+            for fp, reasons in sorted(not_read.items())
+        ]
+        return all_findings, timings, errors, files_not_read
 
     def _deduplicate(self, findings: list[Finding]) -> list[Finding]:
         """Remove duplicate findings (same id from overlapping plugins).
@@ -982,6 +1015,17 @@ def _worst_tlp(a: TLPLevel, b: TLPLevel) -> TLPLevel:
     """Return the worst (most restrictive) TLP level."""
     order = {TLPLevel.GREEN: 0, TLPLevel.AMBER: 1, TLPLevel.RED: 2}
     return a if order[a] >= order[b] else b
+
+
+def _noted_files(noted: dict[Path, str], context: ScanContext) -> dict[str, str]:
+    """The files of *context* among the paths ``record_unread`` noted, with the reason."""
+    if not noted:
+        return {}
+    return {
+        str(rel_path): noted[path]
+        for rel_path in context.files
+        if (path := context.root / rel_path) in noted
+    }
 
 
 def _refused_named(path: Path) -> bool:

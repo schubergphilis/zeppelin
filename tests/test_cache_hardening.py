@@ -94,7 +94,7 @@ class TestCacheFileIsNeverFollowed:
         assert other.read_text() == "other content\n"
         cache = repo / CACHE_FILENAME
         assert not cache.is_symlink()
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 3
 
     def test_cache_is_not_written_through_a_symlinked_directory(self, tmp_path):
         real = tmp_path / "real"
@@ -117,7 +117,7 @@ class TestCacheFileIsNeverFollowed:
         _scanner().scan(repo)
 
         assert stat.S_IMODE(cache.stat().st_mode) == 0o600
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 3
 
     def test_no_temporary_file_is_left_behind(self, tmp_path):
         repo = _repo(tmp_path / "repo")
@@ -213,7 +213,7 @@ class TestCacheEntryValidation:
         result = _scanner().scan(repo)
 
         assert result.tlp_level == TLPLevel.RED
-        assert json.loads((repo / CACHE_FILENAME).read_text())["version"] == 2
+        assert json.loads((repo / CACHE_FILENAME).read_text())["version"] == 3
 
     def test_malformed_cache_does_not_crash_the_cli(self, tmp_path):
         path, data = _saved_cache(tmp_path)
@@ -565,7 +565,7 @@ class TestTemporaryFile:
         _scanner().scan(repo)  # writes the cache
         _scanner().scan(repo)  # replaces it
         cache = repo / CACHE_FILENAME
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 3
         assert stat.S_IMODE(cache.stat().st_mode) == 0o600
         assert sorted(p.name for p in repo.iterdir()) == [CACHE_FILENAME, "app.py", "notes.txt"]
 
@@ -587,7 +587,7 @@ class TestTemporaryFile:
         (repo / CACHE_FILENAME).write_text("{}")
         _scanner().scan(repo)
         cache = repo / CACHE_FILENAME
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 3
         assert stat.S_IMODE(cache.stat().st_mode) == 0o600
         assert sorted(p.name for p in repo.iterdir()) == [CACHE_FILENAME, "app.py", "notes.txt"]
 

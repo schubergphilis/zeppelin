@@ -114,7 +114,7 @@ The first 8192 bytes, cut to an even length, have the UTF-16 shape in a byte ord
 - the decoded text holds no control character (U+0000 to U+001F, U+007F to U+009F) other than tab, line feed, form feed and carriage return;
 - the units with a NUL high byte (a character below U+0100: in text these are the spaces, digits, punctuation, line ends and Latin letters) outnumber the units made of two printable ASCII bytes (0x20 to 0x7E), which is what 8-bit text looks like when it is read two bytes at a time.
 
-Both byte orders are tried. When both have the shape, the order with more spaces, tabs and line ends is taken, then the order with more units with a NUL high byte; when they are still equal, the bytes do not have the UTF-16 shape.
+Both byte orders are tried. When both have the shape, the order with more spaces, tabs and line ends (U+0020, U+0009, U+000A, U+000D and no other character) is taken, then the order with more units with a NUL high byte; when they are still equal, the bytes do not have the UTF-16 shape.
 
 Text without a byte order mark that fails the last test in both orders (Chinese or Japanese prose, in which few characters are below U+0100 and many look like two ASCII bytes) is not recognised and falls to rules 4 and 5.
 

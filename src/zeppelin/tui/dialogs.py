@@ -14,7 +14,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
-from zeppelin.fileutil import open_regular
+from zeppelin.fileutil import decode, open_regular
 from zeppelin.models import AllowSource, Category, Finding
 from zeppelin.pathutil import escape_undecodable, terminal_safe
 from zeppelin.redaction import public_description, public_metadata
@@ -51,7 +51,7 @@ def _read_source_context(
 
     try:
         with fh:
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+            lines = decode(fh.read()).splitlines()
     except Exception:
         return []
 

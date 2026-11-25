@@ -1206,7 +1206,7 @@ class SecretsRegexPlugin:
     # matched URL / connection string), and JWT ``alg`` / ``typ`` are a
     # vocabulary. Bumped so cached findings with the old metadata are not
     # replayed. Detection is unchanged.
-    version = "0.1.9"
+    version = "0.1.10"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     # Values printed in reports (see zeppelin.redaction). Connection strings:
     # the scheme on both findings, and the host class on the INFRASTRUCTURE

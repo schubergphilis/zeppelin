@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from zeppelin.fileutil import BINARY, TOO_LARGE, UNREADABLE
 from zeppelin.pathutil import escape_undecodable
 
 
@@ -219,6 +220,59 @@ def format_skipped_plugins(skips: list[PluginSkip]) -> str:
     return f"{n} {noun} did not run: {details}"
 
 
+@dataclass(frozen=True, slots=True)
+class FileNotRead:
+    """A scanned file whose content at least one plugin asked for and did not get.
+
+    Diagnostic only — recorded in ``ScanResult.files_not_read``. ``reason`` is
+    one of ``NOT_READ_REASONS``; when plugins differ, the first of them in that
+    order. ``plugins`` names the plugins that did not read the file.
+    """
+
+    path: str
+    reason: str
+    plugins: tuple[str, ...]
+
+
+# Reason codes in the order every output lists them, with their wording.
+_NOT_READ_LABELS = {
+    BINARY: "binary",
+    TOO_LARGE: "over the size limit",
+    UNREADABLE: "unreadable",
+}
+NOT_READ_REASONS = tuple(_NOT_READ_LABELS)
+
+
+def not_read_label(reason: str) -> str:
+    """Human-readable rendering of a ``FileNotRead.reason`` code."""
+    return _NOT_READ_LABELS.get(reason, reason)
+
+
+def count_files_not_read(files: list[FileNotRead]) -> dict[str, int]:
+    """Number of files per reason code, every code present."""
+    counts = dict.fromkeys(NOT_READ_REASONS, 0)
+    for entry in files:
+        counts[entry.reason] = counts.get(entry.reason, 0) + 1
+    return counts
+
+
+def files_not_read_summary(files: list[FileNotRead]) -> dict:
+    """The counts every machine output carries: the total and the number per reason."""
+    return {"total": len(files), "by_reason": count_files_not_read(files)}
+
+
+def format_files_not_read(files: list[FileNotRead]) -> str:
+    """Render the files that were not read as one sentence (no prefix)."""
+    n = len(files)
+    noun = "file" if n == 1 else "files"
+    details = ", ".join(
+        f"{count} {not_read_label(reason)}"
+        for reason, count in count_files_not_read(files).items()
+        if count
+    )
+    return f"{n} {noun} not read: {details}"
+
+
 def format_plugin_errors(errors: list[PluginError]) -> str:
     """Render plugin errors as a single human-readable sentence (no prefix).
 
@@ -294,6 +348,10 @@ class ScanResult:
     excludes and regular-file filtering). It is ``None`` for the no-plugins
     early return; otherwise it reflects the final file set. Diagnostic only —
     used by the diff-scan banner to report how many files were scanned.
+
+    ``files_not_read`` lists, ordered by path, the scanned files that a plugin
+    asked the shared reader for and did not get (see :class:`FileNotRead`).
+    Diagnostic only, same contract as ``timings``.
     """
 
     tlp_level: TLPLevel
@@ -308,6 +366,7 @@ class ScanResult:
     plugin_errors: list[PluginError] = field(default_factory=list)
     pre_dedup_findings: list[Finding] = field(default_factory=list)
     scanned_file_count: int | None = None
+    files_not_read: list[FileNotRead] = field(default_factory=list)
 
     @property
     def active_findings(self) -> list[Finding]:

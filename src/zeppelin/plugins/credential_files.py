@@ -350,7 +350,7 @@ class CredentialFilesPlugin:
     # the registry finding no longer stores the Docker ``auths`` key
     # (``registry_key``). Bumped so cached findings with the old metadata are
     # not replayed. Detection is unchanged.
-    version = "0.1.2"
+    version = "0.1.3"
     categories: ClassVar[list[Category]] = [Category.SECRET, Category.INFRASTRUCTURE]
     # Values printed in reports (see zeppelin.redaction): two fixed
     # vocabularies. ``host_class`` is on the host / registry (INFRASTRUCTURE)

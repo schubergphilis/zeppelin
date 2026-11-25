@@ -646,7 +646,7 @@ class TestPluginInterface:
         # stores host[:port] instead of the Docker auths key as written.
         # Cached findings with the old metadata must not be replayed, so the
         # version is pinned here. Detection is unchanged.
-        assert CredentialFilesPlugin().version == "0.1.2"
+        assert CredentialFilesPlugin().version == "0.1.3"
 
     def test_categories(self):
         plugin = CredentialFilesPlugin()

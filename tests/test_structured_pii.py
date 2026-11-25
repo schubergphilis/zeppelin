@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import binary_samples
 from zeppelin.models import Category, ScanContext, Severity
 from zeppelin.plugins.base import ScannerPlugin
 from zeppelin.plugins.structured_pii import StructuredPiiPlugin
@@ -71,7 +72,7 @@ class TestPluginInterface:
     def test_name_and_version(self):
         plugin = StructuredPiiPlugin()
         assert plugin.name == "structured_pii"
-        assert plugin.version == "0.2.1"
+        assert plugin.version == "0.2.2"
 
     def test_categories(self):
         plugin = StructuredPiiPlugin()
@@ -715,8 +716,9 @@ class TestEdgeCases:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bin_path = root / "data.csv"
-            # Null byte triggers binary detection
-            bin_path.write_bytes(b"\x00\x01\x02first_name,last_name\nAlice,Jansen\n")
+            bin_path.write_bytes(
+                binary_samples.zip_archive("first_name,last_name\nAlice,Jansen\n")
+            )
             ctx = ScanContext(root=root, files=[Path("data.csv")])
             findings = plugin.scan(ctx)
 

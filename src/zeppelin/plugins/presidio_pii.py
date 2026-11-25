@@ -463,7 +463,7 @@ class PresidioPiiPlugin:
     # caches written by the old code, where an unavailable plugin returned (and
     # cached) empty findings; replaying those under strict-init would silently
     # skip presidio for unchanged files — the exact failure mode this prevents.
-    version = "0.3.2"
+    version = "0.3.3"
     categories: ClassVar[list[Category]] = [Category.PII]
     # Values printed in reports (see zeppelin.redaction): the entity type and
     # recognizer name (fixed vocabularies), scores, counts and a flag. None of
