@@ -1690,6 +1690,60 @@ path = 'tests/'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@api.exampleco.nl/v1/users/feature-test@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'USER@exampleco.nl'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'x-test@mq-01.corp.exampleco.internal'
+path = 'openspec/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://ci:Zr7Pw7x@api.exampleco.nl/u/a-test@exampleco.nl\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://ci:Zr7Pw7x@api.exampleco.nl/u/jan@exampleco.nl\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'https://deploy:Zq8SynthPw3x@api.exampleco.nl{path}\n'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string'
+match = 'jdbc:oracle:thin:u/p@(" * 45_000 + " jan.devries@exampleco.nl\n"'
+path = 'tests/'
+reason = 'Synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'connection-string-host'
+match = 'api.exampleco.nl{path}\n'
+path = 'tests/'
+reason = 'Host from synthetic connection string in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'email'
+match = 'a-test@exampleco.nl'
+path = 'tests/'
+reason = 'Synthetic example email address in documentation or test fixture'
+
+[[allow]]
 rule_id = 'iban'
 match = 'NL91 ABNA 0417 1643 00'
 reason = 'Synthetic IBAN in spec example or test fixture'
