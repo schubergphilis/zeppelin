@@ -26,6 +26,7 @@ Current state that shapes the approach:
 - Making a forged but well-formed cache detectable. That needs a key or a cache outside the tree (the separate cache-integrity issue).
 - Symlinks named `.zeppelin-allow` or `.zeppelin.toml`, and atomic writes of those files: the next change in this stack. Today's behaviour is kept and stated below.
 - The Claude Code hook examples (see Decisions, "Named files").
+- Refusing to append a new entry to a file that is not an allow file (see Decisions, "Appending is unchanged").
 
 ## Decisions
 
@@ -58,7 +59,7 @@ Reason texts (one line, never a value): `invalid TOML: <tomllib message>`; `not 
 
 All four call `read_allow_file` and keep their own handling of the result: scan-time resolution and the TUI/`clean` loader add `(path, reason)` to their error lists, the org loader returns it as its error, `read_existing_keys` logs and returns no keys. Each logs one warning: `<path> is not a Zeppelin allow file, so its entries are not used: <reason>`. `_load_allow_files` no longer needs its own `"allow" not in data` branch.
 
-**Appending.** Before this change every file that parsed as TOML took new entries and used them. Now a file with a stray top-level key is not an allow file, so an entry appended to it would be written and never used, while `baseline` prints "Added N entries". `allow_entries.append_refusal(allow_file: Path) -> str | None` returns the reason when the file exists and is not an allow file. `baseline` calls it before the scan and exits 1 with `Error: <path> is not a Zeppelin allow file, so no entry can be added: <reason>`, also with `--dry-run` (a preview of a write that cannot happen is wrong too). The two TUI call sites that append (results screen, finding inspector) call it before writing and show the same text as an error notification. This also ends the old behaviour of appending to a file that does not parse. Alternative considered: keep appending and rely on the warning of the next scan. Rejected: the command would report success for a write that has no effect.
+**Appending is unchanged.** `baseline` and the TUI allow dialog append a new entry to whatever file is there. `file-writing` requires exactly that for a file with encoding errors ("so that a file with encoding errors does not prevent adding new entries"), and such a file was never usable by the scan. The new case is a file with a stray top-level key: its entries were used until now, and an entry appended to it is written and not used. The user is told during the same command: the scan that `baseline` and the TUI run reports the file (logger warning on stderr, TUI banner), and `read_existing_keys` logs the same line. Alternative considered: refuse to append to a file that is not an allow file. It is the better behaviour, but it reverses a requirement and a scenario of `file-writing` for files that do not decode, which the issue does not ask for; it is recorded as a follow-up decision.
 
 The line-level surgery in `allow_entries` (`_position_mismatch`, `_rewrite_damage`, ...) keeps its direct `tomllib` use: it re-checks text of a file that was already loaded through the shared function, and compares entries; it does not decide what an allow file is.
 
@@ -104,9 +105,11 @@ Tightening single fields (hashes must be 64 hex digits, a version pattern) was c
 
 The four name globs leave `DEFAULT_EXCLUDES`. `Scanner` gains one check, `own file`: for a relative path whose last segment is one of the two names, read the bytes with `open_regular` (no symlink) and ask `is_allow_file` or `is_cache_file`. It is applied only when `use_default_excludes` is true, which keeps `--no-default-excludes` meaning "scan everything, real allow files included".
 
+The check is a step of `Scanner.scan` on the list that discovery returned, not a part of `_discover_files`. `pruned-file-discovery` (`performance`) requires `_discover_files` to return exactly what a full walk filtered by the exclude patterns returns, and that stays true: the method keeps filtering by patterns only. In explicit-target mode the step runs on the walked files before they are merged with the named files, which are never filtered.
+
 | Path | Before | After |
 |---|---|---|
-| Full scan, walked directory target | name glob | `own file` check in `_discover_files`, after the glob and `lstat` checks |
+| Full scan, walked directory target | name glob | `own file` check on the files `_discover_files` returned |
 | `--changed-since` | name glob | same check in the changed-file filter |
 | File named as scan root or as a target | always scanned (named files bypass excludes) | unchanged: always scanned |
 | `--no-default-excludes` | always scanned | unchanged |

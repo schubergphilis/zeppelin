@@ -18,9 +18,9 @@ The system SHALL define an **allow file** as UTF-8 TOML whose top level has no k
 
 No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect: the parser's message for invalid TOML; for other top-level keys, at most three of them, with non-ASCII and control characters written as escapes, and never a value.
 
-#### Rule: no entry is added to a file that is not an allow file
+#### Rule: what "parse" means for an allow file
 
-An entry appended to such a file would not be used. `zeppelin baseline` SHALL refuse before it scans, name the file and the reason on stderr, write nothing and exit non-zero, also with `--dry-run`. The TUI SHALL refuse to add an entry to such a file, with an error notification that names the file and the reason, and SHALL leave the file and the finding unchanged. A file that does not exist yet is created as before.
+Wherever a requirement says that a `.zeppelin-allow` file "cannot be parsed", "fails to parse", "could not be parsed" or is "unparseable", it SHALL be read as "is not an allow file" under this requirement, and "parses" or "is valid" as "is an allow file". A file that is valid TOML but not an allow file is therefore treated by every such requirement (`parse-error-reporting`, `parse-error-display`, the `clean` requirements) as a file that failed to parse.
 
 #### Rule: an allow file is trusted content
 
@@ -58,19 +58,18 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 - WHEN a repository is scanned with that org config
 - THEN the finding is not marked as allowed and an error names the org file and the key `version`
 
-#### Scenario: baseline refuses to add to a file that is not an allow file
+#### Scenario: baseline reads no existing entry from a file that is not an allow file
 
-- GIVEN a root `.zeppelin-allow` with `title = "accepted"` above its entries, or one that is not valid TOML
-- WHEN `zeppelin baseline --reason "initial"` runs, with or without `--dry-run`
-- THEN it exits non-zero with a message naming the file and the reason
-- AND the file is byte-for-byte unchanged
+- GIVEN a root `.zeppelin-allow` with a top-level key other than `allow` and an entry for a current finding
+- WHEN `zeppelin baseline` runs
+- THEN that finding is not counted as already covered
+- AND a warning on stderr names the file and says its entries are not used
 
-#### Scenario: the TUI refuses to add to a file that is not an allow file
+#### Scenario: a banner is shown for valid TOML that is not an allow file
 
-- GIVEN a `.zeppelin-allow` with a top-level key other than `allow`
-- WHEN the user confirms the allow dialog with that file as the target
-- THEN an error notification names the file and the reason
-- AND the file is byte-for-byte unchanged and the finding stays active
+- GIVEN a `.zeppelin-allow` holding `title = "accepted"` above a valid entry
+- WHEN the scan results screen or the manage allow-list screen loads
+- THEN the warning banner of `parse-error-display` is displayed
 
 #### Scenario: content nested too deep to parse is not an allow file
 
