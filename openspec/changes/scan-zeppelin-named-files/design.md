@@ -26,7 +26,6 @@ Current state that shapes the approach:
 - Making a forged but well-formed cache detectable. That needs a key or a cache outside the tree (the separate cache-integrity issue).
 - Symlinks named `.zeppelin-allow` or `.zeppelin.toml`, and atomic writes of those files: the next change in this stack. Today's behaviour is kept and stated below.
 - The Claude Code hook examples (see Decisions, "Named files").
-- What `baseline` and the TUI do when asked to append to a file that is not an allow file. They append, as they do today for a file that does not parse; the next scan names the file.
 
 ## Decisions
 
@@ -44,6 +43,7 @@ A file is an allow file when its bytes decode as UTF-8, parse as TOML, the top-l
 | Any other top-level key (`title = "x"`, `[settings]`, `Allow`) | no | The decided rule. This is the reproduction: `key = "value"` lines parse as TOML. |
 | `allow` is a table or a scalar (`[allow]`) | no | Already reported and not used; now also scanned. Reason text stays `ALLOW_NOT_AN_ARRAY`. |
 | Invalid TOML, not UTF-8, binary | no | |
+| Content the parser cannot finish (`x = [[[[...` nested 200000 deep raises `RecursionError` in `tomllib`) | no | The decision runs during discovery, where an exception would abort the scan. Every exception out of the parser is caught and becomes the reason `invalid TOML: nested too deeply`. The scan-time loader lets this one escape today; routing it through the shared function fixes that as well. |
 | Larger than any size | judged like any other | The loaders read the whole file today with no limit; a limit would be a new failure for a large baseline. The plugins' own size and binary rules then apply to a file that is scanned. |
 | Directory with that name | not read as a file | Loaders report "cannot be read", as they report an `OSError` today. Files inside it are ordinary files. |
 | Symlink with that name | scan: never read. Loaders: followed | Unchanged. Discovery keeps regular files only. The loaders use a plain `open`, so they follow the link and use its entries when the target is an allow file. The next change refuses it. |
@@ -58,6 +58,8 @@ Reason texts (one line, never a value): `invalid TOML: <tomllib message>`; `not 
 
 All four call `read_allow_file` and keep their own handling of the result: scan-time resolution and the TUI/`clean` loader add `(path, reason)` to their error lists, the org loader returns it as its error, `read_existing_keys` logs and returns no keys. Each logs one warning: `<path> is not a Zeppelin allow file, so its entries are not used: <reason>`. `_load_allow_files` no longer needs its own `"allow" not in data` branch.
 
+**Appending.** Before this change every file that parsed as TOML took new entries and used them. Now a file with a stray top-level key is not an allow file, so an entry appended to it would be written and never used, while `baseline` prints "Added N entries". `allow_entries.append_refusal(allow_file: Path) -> str | None` returns the reason when the file exists and is not an allow file. `baseline` calls it before the scan and exits 1 with `Error: <path> is not a Zeppelin allow file, so no entry can be added: <reason>`, also with `--dry-run` (a preview of a write that cannot happen is wrong too). The two TUI call sites that append (results screen, finding inspector) call it before writing and show the same text as an error notification. This also ends the old behaviour of appending to a file that does not parse. Alternative considered: keep appending and rely on the warning of the next scan. Rejected: the command would report success for a write that has no effect.
+
 The line-level surgery in `allow_entries` (`_position_mismatch`, `_rewrite_damage`, ...) keeps its direct `tomllib` use: it re-checks text of a file that was already loaded through the shared function, and compares entries; it does not decide what an allow file is.
 
 Today a TOML error is reported as `Warning: Failed to parse <path>: Invalid value (at line 1, column 21)`. The same file now gives `Warning: <path> is not a Zeppelin allow file, so its entries are not used: invalid TOML: Invalid value (at line 1, column 21)`. One message for every way a file fails, and it says the consequence. The logger line the loader already emits next to it is reworded the same way; there is no added line.
@@ -69,6 +71,8 @@ Where it appears: stderr, in every output format (unchanged channel, `ScanResult
 `zeppelin.cache.parse_cache_file(data: bytes) -> tuple[dict[str, dict[str, CacheEntry]], int] | None` returns `None` when the bytes are not a cache in the current format, else the entries that validate and the number that were rejected. `is_cache_file(data: bytes) -> bool` is true when the result is not `None` and nothing was rejected. `ScanCache.load` reads the file as before (descriptor-relative, no symlink) and builds itself from `parse_cache_file`.
 
 "A cache in the current format": UTF-8 JSON without a repeated object key at any level; a top-level object with exactly `version` and `entries`; `version` is the integer `_CACHE_VERSION` (not `true`, not `2.0`); `entries` is an object. "Valid cache": in addition every file maps to an object of plugin entries and every entry passes `_entry_from_dict` (`cache-entry-validation`).
+
+The whole decision is wrapped the way the loader is today: any exception while decoding or parsing (`RecursionError` for `[` repeated 200000 times, `MemoryError`) means "not a cache". The decision now runs during discovery for a file of this name in any directory, so it must not raise.
 
 Repeated keys must be refused: `{"version": 2, "entries": {<anything>}, "entries": {}}` otherwise parses to an empty, valid cache while the first `entries` holds arbitrary text. `json.loads` gets an `object_pairs_hook` that raises on a repeat. Trailing data, a byte-order mark and invalid UTF-8 already fail to parse.
 

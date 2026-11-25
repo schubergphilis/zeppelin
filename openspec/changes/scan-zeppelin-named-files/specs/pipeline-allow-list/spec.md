@@ -10,12 +10,17 @@ The system SHALL define an **allow file** as UTF-8 TOML whose top level has no k
 
 - An empty file, a file holding only comments or whitespace, `allow = []`, and an `allow` written as an inline array are allow files.
 - Entries are not judged here. An allow file with invalid entries, including an array member that is not a table, stays an allow file; each invalid entry is reported by `entry-validity` and by nothing else.
-- Not an allow file: invalid TOML; bytes that are not UTF-8; any top-level key other than `allow`, compared exactly (`Allow`, `title = "..."`, a `[settings]` table); an `allow` that is a table or a scalar; a path that cannot be read as a file.
+- Not an allow file: invalid TOML, including content the parser cannot finish (nesting too deep to parse); bytes that are not UTF-8; any top-level key other than `allow`, compared exactly (`Allow`, `title = "..."`, a `[settings]` table); an `allow` that is a table or a scalar; a path that cannot be read as a file.
 - There is no size limit, as for the loaders before this requirement.
+- No content SHALL make the decision raise: whatever the parser cannot handle is "not an allow file", with a reason.
 
 #### Rule: a file that is not an allow file
 
 No consumer SHALL use any entry of it. It SHALL be reported, with its path and a reason, wherever a file that fails to parse is reported: the errors of allow-list resolution (so the CLI warning and the TUI banners) and the `clean` report, which leaves it unchanged. The reason SHALL name the first defect: the parser's message for invalid TOML; for other top-level keys, at most three of them, with non-ASCII and control characters written as escapes, and never a value.
+
+#### Rule: no entry is added to a file that is not an allow file
+
+An entry appended to such a file would not be used. `zeppelin baseline` SHALL refuse before it scans, name the file and the reason on stderr, write nothing and exit non-zero, also with `--dry-run`. The TUI SHALL refuse to add an entry to such a file, with an error notification that names the file and the reason, and SHALL leave the file and the finding unchanged. A file that does not exist yet is created as before.
 
 #### Rule: an allow file is trusted content
 
@@ -53,11 +58,26 @@ An allow file is committed and reviewed. Its content, including `match` values, 
 - WHEN a repository is scanned with that org config
 - THEN the finding is not marked as allowed and an error names the org file and the key `version`
 
-#### Scenario: baseline reads no existing entry from a file that is not an allow file
+#### Scenario: baseline refuses to add to a file that is not an allow file
 
-- GIVEN a root `.zeppelin-allow` with a top-level key other than `allow` and an entry for a current finding
-- WHEN `zeppelin baseline` runs
-- THEN that finding is not counted as already covered
+- GIVEN a root `.zeppelin-allow` with `title = "accepted"` above its entries, or one that is not valid TOML
+- WHEN `zeppelin baseline --reason "initial"` runs, with or without `--dry-run`
+- THEN it exits non-zero with a message naming the file and the reason
+- AND the file is byte-for-byte unchanged
+
+#### Scenario: the TUI refuses to add to a file that is not an allow file
+
+- GIVEN a `.zeppelin-allow` with a top-level key other than `allow`
+- WHEN the user confirms the allow dialog with that file as the target
+- THEN an error notification names the file and the reason
+- AND the file is byte-for-byte unchanged and the finding stays active
+
+#### Scenario: content nested too deep to parse is not an allow file
+
+- GIVEN `sub/.zeppelin-allow` holding `x = ` followed by `[` repeated 200000 times
+- WHEN a scan runs
+- THEN the scan completes with its TLP exit code
+- AND the file is reported as not an allow file and is in the scanned file set
 
 #### Scenario: clean leaves a file that is not an allow file unchanged
 

@@ -18,6 +18,8 @@ A file is a valid cache only when ALL of the following hold:
 - `entries` maps each file path to an object that maps each plugin name to an entry;
 - every entry passes `cache-entry-validation`. One rejected entry makes the whole file not a valid cache.
 
+No content SHALL make the decision raise: a file the parser cannot handle (nesting that exhausts the recursion limit, a file too large for memory) is not a valid cache, as `json-persistence` already requires of the loader.
+
 #### Rule: one definition for the scan and the loader
 
 The scan's decision and the cache loader SHALL use one definition of a cache in the current format and of a valid entry. The loader SHALL start with an empty cache for a file that is not a cache in the current format (unparseable, repeated key, other top-level keys, another version), and SHALL still load the valid entries of a file whose only defect is rejected entries (`json-persistence`); such a file is scanned as ordinary content in the same run.
@@ -43,6 +45,12 @@ A valid cache is not proof that the scanner wrote it (`untrusted-cache`). Its fi
 - GIVEN a root `.zeppelin-cache.json` holding a credential in text that is not JSON
 - WHEN a scan runs
 - THEN the credential is reported in `.zeppelin-cache.json`
+
+#### Scenario: deeply nested file named like a cache does not crash discovery
+
+- GIVEN `sub/.zeppelin-cache.json` holding `[` repeated 200000 times
+- WHEN a scan runs
+- THEN the scan completes with its TLP exit code and the file is in the scanned file set
 
 #### Scenario: JSON that is not a cache is scanned
 

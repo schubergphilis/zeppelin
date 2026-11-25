@@ -21,6 +21,7 @@ Reproduced on the unmodified code with the real CLI (`zeppelin scan <dir> --non-
   - **Cache file** (`.zeppelin-cache.json`, any directory): skipped only when it is a valid cache in the current format, with every entry valid. A file that is not is scanned, with a one-line warning.
 - One shared function per file kind decides "is this a Zeppelin allow file" and "is this a Zeppelin cache file". The scan and every loader (scan-time allow-list resolution, the org allow file, `baseline`, `clean`, the TUI allow-list screen, the cache loader) use it, so a file is never skipped by the scan while being treated as something else by a loader.
 - **BREAKING** for a hand-edited allow file with a top-level key other than `allow` (a stray `title = "..."`, a `[settings]` table): it is no longer an allow file. Its entries stop applying, the file is scanned, and the warning names the key. Until now such keys were ignored.
+- `zeppelin baseline` and the TUI allow dialog refuse to add an entry to an existing `.zeppelin-allow` that is not an allow file, and say why. Such an entry would not be used; until now it was appended, also to a file that did not parse.
 - An allow file whose `allow` key is a table or a scalar (`[allow]` written for `[[allow]]`) was reported and not used; it is now also scanned.
 - The four name patterns leave the default exclude globs. The rule that replaces them applies wherever those globs applied: a full scan, a walked directory target, `--changed-since`, and git history findings (judged by the file's content in the commit that holds the finding). `--no-default-excludes` switches it off together with the globs, as before.
 - Unchanged, and now stated: a file named on the command line is always scanned; a valid allow file's `match`, `reason` and comment text is trusted content and is not scanned; `.zeppelin.toml` is scanned everywhere; a symlink with one of these names is never scanned, and the allow-list loaders still read through it (a later change deals with that).
@@ -41,11 +42,12 @@ None.
 - `pipeline-allow-list`: a new requirement defines what an allow file is, as the single authority for the scan and all loaders; `directory-scoped-files` refers to it.
 - `pipeline-cache`: `cache-file-excluded` skips only a valid cache in the current format and defines that.
 - `cli-interface`: `default-excludes` and `allowlist-parse-error-warnings` follow the rule; the warning text changes.
+- `pipeline-allow-cleanup`: `cleanup-org-subsumption` uses an org allow file's entries only when it is an allow file.
 - `shared-gitutil`: a helper that reads a file's content at a commit, for judging history findings.
 
 ## Impact
 
-- Scanner components: `src/zeppelin/scanner.py` (discovery, diff mode, history findings, `DEFAULT_EXCLUDES`), `src/zeppelin/allowlist.py` and `src/zeppelin/allow_entries.py` (the shared allow-file function and its four callers), `src/zeppelin/cache.py` (the shared cache-file function and the loader), `src/zeppelin/gitutil.py`, `src/zeppelin/cli.py` and `src/zeppelin/tui/screens.py` (warning wording).
+- Scanner components: `src/zeppelin/scanner.py` (discovery, diff mode, history findings, `DEFAULT_EXCLUDES`), `src/zeppelin/allowlist.py` and `src/zeppelin/allow_entries.py` (the shared allow-file function and its four callers), `src/zeppelin/cache.py` (the shared cache-file function and the loader), `src/zeppelin/gitutil.py`, `src/zeppelin/cli.py` and `src/zeppelin/tui/screens.py` (warning wording, and the refusal to add an entry to a file that is not an allow file).
 - Plugins: no plugin code changes and no plugin `version` is bumped. Working-tree findings of every plugin, gitleaks included, already follow the scan's file set. A file that is newly scanned has no cache entry, and a file that is skipped is never looked up, so no stale cached result can be replayed.
 - Public Python names: `zeppelin.scanner.DEFAULT_EXCLUDES` loses four patterns; `zeppelin.allowlist` and `zeppelin.cache` gain the shared functions.
 - Documentation: `docs/USERMANUAL.md`, `docs/design/ARCHITECTURE.md`.
