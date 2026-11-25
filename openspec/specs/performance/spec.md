@@ -54,24 +54,23 @@ The total SHALL be surfaced as a dedicated `total_seconds: float` field on `Scan
 
 ### Requirement: bounded-binary-read
 
-`read_text` SHALL reject a binary file without reading it fully into memory. When the first binary-sniff window (the leading 512 bytes) contains a null byte, `read_text` SHALL return `None` after reading at most that window, and MUST NOT read the remainder of the file.
+`read_text` SHALL reject a binary file without reading it fully into memory. The text-or-binary decision (`binary-detection` in `shared-fileutil`) uses the sniff window, the leading 8192 bytes: for a binary file `read_text` SHALL return `None` after reading at most that window, and MUST NOT read the remainder of the file.
 
-This requirement constrains read volume only. The observable result of `read_text` for every input MUST remain identical to the prior implementation:
+This requirement constrains read volume only:
 
-- a text file (no null byte in the first 512 bytes) is decoded with `utf-8` and `errors="replace"`, returning byte-identical text;
 - a file exceeding the size limit returns `None` via the `stat()` size guard, without being opened for reading;
 - an unreadable file (raising `OSError`) returns `None`;
-- the 512-byte null-sniff threshold and its boundary behavior are unchanged.
+- a text file is read once, in full, and decoded as `utf8-text-reading` in `shared-fileutil` says.
 
 #### Scenario: large binary rejected without full read
 
-- **WHEN** `read_text` is called on a file within the size limit whose first 512 bytes contain a null byte and whose total size far exceeds 512 bytes
+- **WHEN** `read_text` is called on a binary file within the size limit whose total size far exceeds the sniff window
 - **THEN** it returns `None` and reads at most the leading sniff window — it does not read the entire file into memory
 
 #### Scenario: text file decoded byte-identically
 
-- **WHEN** `read_text` is called on a non-binary UTF-8 file within the size limit
-- **THEN** it returns the same decoded string the prior whole-file-read implementation produced
+- **WHEN** `read_text` is called on a UTF-8 file within the size limit that holds no NUL byte and no byte order mark
+- **THEN** it returns the UTF-8 decoding of the whole file, with invalid bytes replaced
 
 #### Scenario: oversized file rejected by size guard
 

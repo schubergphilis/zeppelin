@@ -6,6 +6,8 @@ The system SHALL read a file and return its contents as text, decoded with the e
 
 The system SHALL replace any bytes that are not valid in that encoding with the Unicode replacement character (U+FFFD) rather than raising an error.
 
+#### Rule: byte order mark and NUL characters
+
 The system SHALL leave a byte order mark out of the returned text, and SHALL return a space in place of every NUL character (U+0000): the NUL is dropped, and the words on either side of it stay apart.
 
 #### Rule: positions refer to the decoded text
@@ -96,15 +98,17 @@ Every component that turns a finding's line number back into a line of the file 
 
 ### Requirement: binary-detection
 
-The system SHALL decide from the first bytes of a file whether it is text, and in which encoding, by the first of these rules that applies:
+The system SHALL decide from the first bytes of a file whether it is text, and in which encoding, by the first rule of the order below that applies.
+
+The system SHALL return None for any file identified as binary.
+
+#### Rule: order
 
 1. It starts with a byte order mark for UTF-32, UTF-16 or UTF-8 (UTF-32 is tested before UTF-16): text in that encoding.
 2. None of its first 512 bytes is NUL: text, UTF-8.
 3. Its first 8192 bytes have the UTF-16 shape (see the rule below): text, UTF-16 in that byte order.
 4. Its first 8192 bytes hold at most 8 NUL bytes: text, UTF-8.
 5. Otherwise: binary.
-
-The system SHALL return None for any file identified as binary.
 
 #### Rule: UTF-16 shape
 

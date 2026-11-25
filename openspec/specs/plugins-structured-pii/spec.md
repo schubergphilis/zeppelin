@@ -358,7 +358,7 @@ The system SHALL expose config_schema() returning ConfigOption for: pii_dataset_
 
 The system SHALL skip files larger than max_file_size (default 16 MB).
 
-The system SHALL skip binary files (null bytes in content).
+The system SHALL skip binary files (see `binary-detection` in `shared-fileutil`).
 
 All confidence values, the pii_dataset threshold, max_file_size, and sibling boost parameters are configurable via .zeppelin.toml. The plugin exposes a config_schema() for TUI rendering.
 
@@ -378,9 +378,15 @@ All confidence values, the pii_dataset threshold, max_file_size, and sibling boo
 
 #### Scenario: binary file skipped
 
-- GIVEN a file named "data.csv" containing null bytes
+- GIVEN a binary file named "data.csv"
 - WHEN the plugin scans
 - THEN no findings are produced
+
+#### Scenario: UTF-16 CSV is scanned
+
+- GIVEN a CSV saved as UTF-16 with header "first_name,last_name" and one data row
+- WHEN the plugin scans
+- THEN findings are produced for both columns, on line 2
 ### Requirement: false-positive-hints-suppression
 
 The plugin SHALL suppress a finding when any word from `false_positive_hints` appears (case-insensitive, word-level) in the value. Suppression applies in CSV, JSON, and YAML paths. Multi-word hint entries require ALL words to be present (AND semantics).
