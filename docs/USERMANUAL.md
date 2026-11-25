@@ -1768,7 +1768,7 @@ presidio_pii, secrets_regex, structured_pii — not enabled by configuration.
 
 This distinction holds through `--org-config` too: if your repository's own `.zeppelin.toml` independently sets `plugins.enabled` — whether or not `--org-config` is also supplied — the plugins it omits remain standing configuration and are evaluated normally. Only a plugin dropped by the org layer alone, with your own configuration silent on the matter, counts as the anomalous case above.
 
-A `presidio_pii.technical_terms` or `false_positive_hints` term contributed by `--org-config` does **not** trigger any guard above: that option only penalizes a finding's confidence, it does not set the finding aside, and staleness is judged from the pre-deduplication set, which already includes below-threshold findings. Only `structured_pii.false_positive_hints` takes a finding out of that set.
+A `presidio_pii.technical_terms` or `false_positive_hints` term contributed by `--org-config` does **not** trigger any guard above: that option only penalizes a finding's confidence, it does not set the finding aside, and staleness is judged from the pre-deduplication set, which already includes below-threshold findings. Of the hint and term lists, only `structured_pii.false_positive_hints` takes a finding out of that set. The gitleaks placeholder list does so too; when the org config sets `suppress_placeholder_values` and the repository does not, the per-plugin option guard above covers it.
 
 ### Org-level entries (`--org-config`)
 
