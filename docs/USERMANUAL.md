@@ -275,7 +275,7 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data. Human review required. |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected. Do not expose to AI tooling until resolved. |
 
-The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned.
+The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned. So does a crash (an unexpected error; Zeppelin names the crash report it saved), and an interrupted scan (Ctrl-C) exits **130**.
 
 ### Confidence and trust levels
 
@@ -1839,7 +1839,8 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, or `--summary-json-out` cannot be written |
+| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, `--summary-json-out` cannot be written, or Zeppelin crashed (the message names the crash report it saved) |
+| 130  | —         | The scan was interrupted (Ctrl-C); no TLP classification was produced |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
 

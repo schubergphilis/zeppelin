@@ -412,7 +412,7 @@ class ScanningScreen(ZeppelinScreen):
         except FatalPluginError as exc:
             # In a TUI session, surface the fatal plugin failure as a toast and
             # pop back to the main menu so other features (allow-list editor,
-            # settings) remain reachable. Non-interactive `scan` still exits 1.
+            # settings) remain reachable. Non-interactive `scan` still exits 255.
             self.app.call_from_thread(self._on_fatal_plugin_error, exc)
         except SymlinkRefusedError as exc:
             self.app.call_from_thread(self._on_symlink_refused, exc)

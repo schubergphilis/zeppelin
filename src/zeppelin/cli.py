@@ -74,6 +74,7 @@ console = Console()
 #   GREEN (no findings)                        -> 0
 #   AMBER (findings, no secrets/PCI)           -> 1
 #   RED   (secrets/credentials or PCI present) -> 2
+# No classification produced (error or crash) -> 255; interrupted (Ctrl-C) -> 130.
 EXIT_CODES = {
     TLPLevel.GREEN: 0,
     TLPLevel.AMBER: 1,
@@ -253,7 +254,18 @@ def _resolve_scan_mode(
     return "full" if Path(toplevel).resolve() == scan_root else "partial"
 
 
-@main.command()
+class _InterruptExits130(click.Command):
+    """Exit 130 on Ctrl-C instead of click's 1, which `scan` uses for AMBER."""
+
+    def invoke(self, ctx: click.Context) -> object:
+        try:
+            return super().invoke(ctx)
+        except KeyboardInterrupt:
+            click.echo("\nAborted!", err=True)
+            raise SystemExit(130) from None
+
+
+@main.command(cls=_InterruptExits130)
 @click.argument(
     "paths",
     nargs=-1,
@@ -1812,7 +1824,7 @@ def _launch_tui(
             'Install with: pip install "zeppelin[tui]"',
             err=True,
         )
-        raise SystemExit(1) from None
+        raise SystemExit(255) from None
 
     discover_plugins()
 

@@ -118,7 +118,8 @@ Every Match value ends with `(len=N)` — the exact length of the underlying mat
 | **GREEN** | 0 | No findings — safe for AI tooling |
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data — human review required |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected — resolve before AI use |
-| —         | 255 | No classification produced — for example an invalid `.zeppelin.toml` (the error names the file and key) or a detector that could not run |
+| —         | 255 | No classification produced — for example an invalid `.zeppelin.toml` (the error names the file and key), a detector that could not run, or a crash |
+| —         | 130 | Interrupted (Ctrl-C) — no classification produced |
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention.
 
@@ -144,7 +145,7 @@ jobs:
       - uses: schubergphilis/zeppelin/.github/actions/scan@main
 ```
 
-The action installs Zeppelin, gitleaks, and presidio automatically. It fails on any non-GREEN result (exit 1 for AMBER, exit 2 for RED) and on a run that produced no classification (exit 255: an invalid configuration or a fatal plugin error).
+The action installs Zeppelin, gitleaks, and presidio automatically. It fails on any non-GREEN result (exit 1 for AMBER, exit 2 for RED) and on a run that produced no classification (exit 255: an invalid configuration, a fatal plugin error or a crash).
 
 **Prerequisite:** In the Zeppelin repo, enable **Settings > Actions > General > Access > "Accessible from repositories in the organization"**.
 

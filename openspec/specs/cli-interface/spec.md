@@ -33,6 +33,10 @@ the org or repo `.zeppelin.toml` cannot be loaded (invalid TOML, or a value
 rejected by configuration validation). Nothing is scanned in this case, so no
 TLP exit code (0/1/2) is emitted.
 
+The scan command SHALL exit with code 130, after an `Aborted!` line on stderr
+and without writing a crash file, when it is interrupted (Ctrl-C, SIGINT)
+before it exits. Click's default for an interrupt is 1, which reads as AMBER.
+
 The exit code SHALL reflect the TLP level regardless of the output format selected.
 
 #### Scenario: GREEN scan exits 0
@@ -72,6 +76,13 @@ The exit code SHALL reflect the TLP level regardless of the output format select
 - GIVEN an `--org-config` directory whose `.zeppelin.toml` contains `scan_history = "false"`
 - WHEN the user runs `zeppelin scan`, `zeppelin baseline`, or `zeppelin clean` with `--org-config`
 - THEN the process exits with code 255
+
+#### Scenario: interrupted scan exits 130
+
+- GIVEN a scan in progress
+- WHEN the user presses Ctrl-C
+- THEN the process prints `Aborted!` on stderr and exits with code 130
+- AND no crash file is written
 
 #### Scenario: exit code consistent across output formats
 
@@ -1091,15 +1102,20 @@ The system SHALL include the file path in the warning message.
 - **AND** entries from the valid file are applied normally
 
 ### Requirement: unhandled-exception-exit
-On any unhandled exception in a CLI command, the system SHALL exit with code 1 and print a user-friendly message to stderr. The raw Python traceback SHALL NOT be printed to stderr; it SHALL be written to a crash file instead.
+On any unhandled exception in a CLI command, the system SHALL exit with code 255 and print a user-friendly message to stderr. The raw Python traceback SHALL NOT be printed to stderr; it SHALL be written to a crash file instead.
 
-Note: exit code 1 is already used for AMBER-level scan results (see `scan-exit-codes`). Crash exits also use code 1. Both represent failure states; CI pipelines that distinguish RED findings from crashes MUST inspect stderr for the crash message pattern rather than relying on the exit code alone.
+255 is outside the TLP range (0/1/2), as in `scan-exit-codes`: a crashed scan produced no TLP classification, and exit 1 would read as AMBER to a CI gate that tolerates AMBER.
 
 #### Scenario: Unhandled exception in CLI command prints friendly message
 - **WHEN** a CLI command raises an unhandled exception
 - **THEN** the process SHALL print a one-line error summary and crash file path to stderr
-- **AND** the process SHALL exit with code 1
+- **AND** the process SHALL exit with code 255
 - **AND** no raw Python traceback SHALL appear on stderr
+
+#### Scenario: Exception inside a scan exits 255
+- **GIVEN** an exception that escapes the scanner during `zeppelin scan --non-interactive`
+- **WHEN** the crash handler reports it
+- **THEN** the process SHALL exit with code 255, not 1
 
 #### Scenario: Unhandled exception in CLI command writes crash file
 - **WHEN** a CLI command raises an unhandled exception
@@ -1107,16 +1123,24 @@ Note: exit code 1 is already used for AMBER-level scan results (see `scan-exit-c
 - **AND** the stderr message SHALL include the full path to that crash file
 
 ### Requirement: unhandled-exception-tui-exit
-On any unhandled exception in the TUI, the system SHALL restore the terminal, print a user-friendly message to stderr, and exit with code 1.
+On any unhandled exception in the TUI, the system SHALL restore the terminal, print a user-friendly message to stderr, and exit with code 255.
+
+When the `tui` extra is not installed, the `interactive` and `ui` commands SHALL print a line on stderr naming the extra and how to install it, and exit with code 255.
 
 #### Scenario: TUI crash restores terminal before printing message
 - **WHEN** an unhandled exception terminates the TUI
 - **THEN** the terminal SHALL be in its normal (non-alternate-screen) state when the crash message is printed
 - **AND** the message SHALL be legible to the user without any terminal reset required
 
-#### Scenario: TUI crash exits with code 1
+#### Scenario: TUI crash exits with code 255
 - **WHEN** an unhandled exception terminates the TUI
-- **THEN** the process SHALL exit with code 1
+- **THEN** the process SHALL exit with code 255
+
+#### Scenario: TUI extra not installed
+- **GIVEN** an installation without the `tui` extra
+- **WHEN** the user runs `zeppelin interactive` or `zeppelin ui`
+- **THEN** the process SHALL print `pip install "zeppelin[tui]"` guidance on stderr
+- **AND** the process SHALL exit with code 255
 
 ### Requirement: version-flag
 `zeppelin --version` SHALL print `zeppelin, version <version>` to stdout and exit with code 0, without writing a crash file.

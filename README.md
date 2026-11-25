@@ -66,7 +66,7 @@ For CI/CD pipelines (plain output, meaningful exit codes, and no scan cache: a `
 zeppelin scan . --non-interactive --no-cache
 ```
 
-Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention: `0` = GREEN (no findings), `1` = AMBER (findings, no secrets/PCI), `2` = RED (secrets/credentials or PCI present), `255` = no TLP classification produced (an invalid `.zeppelin.toml`, or a configured detector could not run).
+Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention: `0` = GREEN (no findings), `1` = AMBER (findings, no secrets/PCI), `2` = RED (secrets/credentials or PCI present), `255` = no TLP classification produced (an invalid `.zeppelin.toml`, a configured detector could not run, or Zeppelin crashed), `130` = interrupted (Ctrl-C).
 
 ## Documentation
 
