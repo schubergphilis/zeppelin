@@ -514,8 +514,8 @@ Plain text output. Use this in CI/CD pipelines where rich formatting would produ
 ```
 TLP: RED
 Findings: 2 active, 0 allowed
-  PII bsn data/seed.csv:12 (95%) 1234**** (len=8)
-  SECRET github-pat .env:1 (85%) ghp_************************************ (len=40)
+  PII bsn data/seed.csv:12 (95%) 12******* (len=9)
+  SECRET github-pat .env:1 (85%) **************************************** (len=40)
 ```
 
 File names that are not valid UTF-8 are printed with each undecodable byte as `\xNN` (for example `schl\xfcssel.jks`), in this and every other output format, and in warnings and `zeppelin clean` output; see [Mechanism 2](#mechanism-2-zeppelin-allow-files) for using that name in an allow entry.
@@ -524,7 +524,20 @@ gitleaks reports such names with the replacement character `�` in place of eac
 
 A finding reported under such a shared name is never dropped while a scanned file has that name, and a guess is always marked `[ambiguous-file]`. The price is one possible false alarm: if the secret sits only in a file you excluded (or, in a diff scan, did not change) and a scanned file shares its reported name, the scanned file gets the finding, marked `[ambiguous-file]`, with a note that a file outside the scan shares the name and may be the one that holds it. Zeppelin does not read files outside the scan and cannot tell which of the two gitleaks meant, so it reports rather than assumes. If the scanned file is clean, add an allow entry for the finding, rename one of the files, or remove the secret from the excluded file.
 
-Every finding line ends with `(len=N)` — the exact character count of the raw match, alongside the redacted value. Since the redacted value only ever shows the first 4 characters, the length is a far more reliable fingerprint for matching a log line to a specific finding than counting trailing asterisks when allow-listing from CI output alone. The same suffix appears in the rich terminal table's Match column.
+Every finding line ends with `(len=N)` — the exact character count of the raw match, alongside the redacted value. Since the redacted value shows at most the first 4 characters, the length is a far more reliable fingerprint for matching a log line to a specific finding than counting trailing asterisks when allow-listing from CI output alone. The same suffix appears in the rich terminal table's Match column.
+
+**How much of a match is shown.** The redacted value is one asterisk per hidden character, in every output format and in `--verbose` logs:
+
+- A SECRET finding, and a card number, shows no character at all, whatever its length. So does every other finding on the same line as one (and every finding in a file that holds a secret without a line number, such as a Docker `config.json`): a detector can report a piece of a password as a host name or an e-mail address, and its first characters would be the password's. Such a finding is still reported under its own category; only its match is masked completely.
+- Any other finding shows a quarter of its match, at most four characters, and nothing when that would be a single character:
+
+  | Match length | 1-7 | 8-11 | 12-15 | 16 and longer |
+  |---|---|---|---|---|
+  | Characters shown | 0 | 2 | 3 | 4 |
+
+- The match of an allow entry (`zeppelin clean`, the allow-list screen of the TUI) shows no character: an entry names a rule, not a category.
+
+Secrets of the same length therefore have the same redacted value; tell them apart by rule, file, line and, in JSON, `id`. To see a match in full, unmask it in the TUI.
 
 ### JSON (`--format json`)
 
@@ -549,8 +562,8 @@ Every finding line ends with `(len=N)` — the exact character count of the raw 
       "trust_level": "confirmed",
       "file_path": "data/seed.csv",
       "line_number": 12,
-      "match_redacted": "1234****",
-      "match_length": 8,
+      "match_redacted": "12*******",
+      "match_length": 9,
       "description": "Dutch Burgerservicenummer (BSN)",
       "plugin": "regex_pii",
       "allowed": false,
@@ -633,16 +646,16 @@ File-type context adjustments also record their reason in `metadata`:
 }
 ```
 
-A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
+A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is replaced by asterisks (no visible prefix here, whatever the category), and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
 
-> **Where host names appear.** Only as the match of an INFRASTRUCTURE finding, which is masked like every match. A finding for a credential carries no host — not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `docker-auth-registry`), and that finding's metadata holds no copy of the host, no port and no source either: only the scheme or format and a host class. To see the host in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
+> **Where host names appear.** Only as the match of an INFRASTRUCTURE finding, which is masked like every match — completely when it is on the line of a credential, as in the example below. A finding for a credential carries no host — not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `docker-auth-registry`), and that finding's metadata holds no copy of the host, no port and no source either: only the scheme or format and a host class. To see the host in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
 
 For a connection string this means the password finding carries the scheme and nothing about the host, and the host finding carries the scheme and the host's class:
 
 ```json
 {
   "rule_id": "connection-string",
-  "match_redacted": "post**********************************************************************",
+  "match_redacted": "**************************************************************************",
   "match_length": 74,
   "metadata": { "scheme": "postgres" }
 }
@@ -651,7 +664,7 @@ For a connection string this means the password finding carries the scheme and n
 ```json
 {
   "rule_id": "connection-string-host",
-  "match_redacted": "db-0*************************",
+  "match_redacted": "*****************************",
   "match_length": 29,
   "metadata": { "scheme": "postgres", "host_class": "internal" }
 }
@@ -1108,7 +1121,7 @@ In a database/broker connection string on a remote host only layers 2 and 3 appl
 With `scan_history = true` (see [Full example](#full-example)), gitleaks runs twice: once over the files on disk, as always, and once over every commit reachable in the repository. Files that are not committed yet are still scanned. A secret that was committed and later deleted or replaced is reported, even though the file is no longer there:
 
 ```
-  SECRET github-pat [history] old/.env:1 CONFIRMED (95%) ghp_************************************ (len=40)
+  SECRET github-pat [history] old/.env:1 CONFIRMED (95%) **************************************** (len=40)
 ```
 
 - A finding from history is marked `[history]` in the terminal, plain output and TUI. In JSON its `commit` field holds the full commit SHA, and its description ends with `[found in git history, commit <first 12 characters of the SHA>; the file and line are as of that commit]`.
@@ -1445,18 +1458,18 @@ $ zeppelin clean --dry-run
 Root: /path/to/repo
 
 Invalid (1) — rejected by the allow-list engine, suppresses nothing
-  - email  jan.*******************  in .zeppelin-allow (entry 6) — has no reason (mandatory)
+  - email  ***********************  in .zeppelin-allow (entry 6) — has no reason (mandatory)
 
 Duplicate (1) — same rule, match and scope as a retained entry
-  - bsn  1234*****  in .zeppelin-allow (entry 2)
-      kept: bsn  1234*****  in .zeppelin-allow (entry 1)
+  - bsn  *********  in .zeppelin-allow (entry 2)
+      kept: bsn  *********  in .zeppelin-allow (entry 1)
 
 Subsumed (1) — a retained entry covers strictly more
-  - bsn  1234*****  path=data/seed.csv  in .zeppelin-allow (entry 4)
-      covered by: bsn  1234*****  in .zeppelin-allow (entry 1)
+  - bsn  *********  path=data/seed.csv  in .zeppelin-allow (entry 4)
+      covered by: bsn  *********  in .zeppelin-allow (entry 1)
 
 Stale (1) — covers no finding in this scan
-  - bsn  9999*****  in .zeppelin-allow (entry 5)
+  - bsn  *********  in .zeppelin-allow (entry 5)
 
 DRY RUN — would remove 4 entries. 2 entries retained. No file was modified.
 ```
@@ -1610,8 +1623,8 @@ $ zeppelin clean --org-config ../org-config --dry-run
 Root: /path/to/repo
 
 Org-subsumed (1) — an org-level allow entry covers strictly more
-  - aws-account-id  1234********  path=src/  in .zeppelin-allow (entry 1)
-      covered by: aws-account-id  1234********  (repo-wide)  in the org allow list
+  - aws-account-id  ************  path=src/  in .zeppelin-allow (entry 1)
+      covered by: aws-account-id  ************  (repo-wide)  in the org allow list
   These findings are now suppressed only while --org-config is supplied:
   a 'zeppelin scan' without it has nothing left covering them.
 
@@ -2687,7 +2700,7 @@ Findings are displayed in a table with the following columns:
 | File:Line | File path and line number. Long paths are truncated (see below) |
 | Trust | `CONFIRMED`, `REVIEW`, or `LOW` |
 | Confidence | Confidence percentage |
-| Match | The matched value, masked by default |
+| Match | The matched value, masked by default (see [How much of a match is shown](#non-interactive---non-interactive)); `m` shows it in full |
 
 The default sort order is Category ascending: RED-category findings (SECRET, PII) first, then AMBER (INFRASTRUCTURE), then by file path within each group. The Category column header shows `▲` from the moment the screen opens. To change the sort interactively, use sort mode (see [Sort mode](#sort-mode) below).
 
@@ -2855,7 +2868,7 @@ The dialog overlay looks like this:
 ```
 ┌─ Allow-list ──────────────────────────────────────┐
 │                                                   │
-│  Finding: BSN "1234****" in src/[..]/users.csv:3  │
+│  Finding: bsn "12*******" in src/[..]/users.csv:3 │
 │                                                   │
 │  Reason (required):                               │
 │    > Test fixture with synthetic data             │
@@ -2938,19 +2951,19 @@ The screen lists all allow entries found in `.zeppelin-allow` files under the sc
 │  12 entries across 3 files │ 2 stale │ 1 inline                         │
 │                                                                         │
 │  ▸ .zeppelin-allow  (project root)                         3 entries    │
-│      bsn         1234****   "Test fixture with syn..."     LOCAL        │
-│      email       jan@****   "RFC 2606 reserved dom..."     LOCAL        │
-│    ⚠ phone       +31 6****  "Old test phone number"   LOCAL ⚠ STALE     │
+│      bsn         *********  "Test fixture with syn..."     LOCAL        │
+│      email       *********  "RFC 2606 reserved dom..."     LOCAL        │
+│    ⚠ phone       *********  "Old test phone number"   LOCAL ⚠ STALE     │
 │                                                                         │
 │  ▸ src/tests/.zeppelin-allow                               2 entries    │
-│      ssn         123-4****  "Anonymized test fixtu..."     LOCAL        │
-│      bsn         9876****   "Synthetic BSN for int..."     LOCAL        │
+│      ssn         *********  "Anonymized test fixtu..."     LOCAL        │
+│      bsn         *********  "Synthetic BSN for int..."     LOCAL        │
 │                                                                         │
 │  ▸ Inline source comments (read-only)                      1 entries    │
-│      private-ip  10.0.****  "VPC CIDR, dev only"   main.tf:2  INLINE   │
+│      private-ip  *********  "VPC CIDR, dev only"   main.tf:2  INLINE   │
 │                                                                         │
 ├─────────────────────────────────────────────────────────────────────────┤
-│  Entry: bsn "1234****" — reason: "Test fixture with synthetic data"     │
+│  Entry: bsn "*********" — reason: "Test fixture with synthetic data"    │
 ├─────────────────────────────────────────────────────────────────────────┤
 │  ↑↓ Navigate │ Space Select │ R Same rule │ S Stale │ D Delete selected │
 │  e Edit reason │ d Delete │ m Unmask │ r Re-scan │ Esc Menu │ q Quit    │
@@ -2963,7 +2976,7 @@ The screen lists all allow entries found in `.zeppelin-allow` files under the sc
 |--------|-------------|
 | (icon) | `*` when the row is in the bulk-selection set, `⚠` for stale, `*⚠` when both |
 | Rule | Rule ID of the allow entry |
-| Match | Matched value, masked by default |
+| Match | Matched value, shown as asterisks only by default; `m` shows it in full |
 | Reason | Truncated reason text |
 | Scope | The `path` field if set, otherwise `—` (entire project). For inline entries: the source file and line number |
 | Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `LOCAL ✗ INVALID` for local entries the scanner skips as invalid (the detail bar says why; they suppress nothing and count as stale for `S`; adding a missing reason with `e` makes the entry live and the label goes away, while an entry whose `reason` is not a quoted string must be fixed in the file by hand, and `e` refuses it), `ORG` for org-level entries, `INLINE` for inline source comments |
@@ -3040,9 +3053,9 @@ For non-interactive `zeppelin scan` output, the summary line appears at the bott
 
 ```
   Category  Rule         File                    Trust      Confidence  Match
-  SECRET    conn-string  config/.env:5           CONFIRMED  92%         post****
-  PII       email        csv/users.csv:2         CONFIRMED  95%         jan@****
-  PII       bsn          csv/users.csv:2         REVIEW     72%         1234****
+  SECRET    conn-string  config/.env:5           CONFIRMED  92%         ****************
+  PII       email        csv/users.csv:2         CONFIRMED  95%         jan.************
+  PII       bsn          csv/users.csv:2         REVIEW     72%         12*******
 
   TLP: RED │ 12 active, 5 accepted, 3 suppressed
 ```

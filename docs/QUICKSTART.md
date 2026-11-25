@@ -108,12 +108,12 @@ Zeppelin frames the scan on the project root (the nearest ancestor holding `.zep
   Findings: 3 active, 0 allowed, 1 suppressed
 
   Category    Rule        File                  Confidence  Match
-  PII         bsn         data/seed.csv:12      95%         1234**** (len=8)
-  PII         email       tests/fixtures.py:5   95%         test**** (len=8)
-  SECRET      github-pat  .env:1                95%         ghp_**** (len=8)
+  PII         bsn         data/seed.csv:12      95%         12******* (len=9)
+  PII         email       tests/fixtures.py:5   95%         test************ (len=16)
+  SECRET      github-pat  .env:1                95%         **************************************** (len=40)
 ```
 
-Every Match value ends with `(len=N)` — the exact length of the underlying match, alongside the redacted text. It appears in terminal, plain (`--non-interactive`), and JSON (`match_length`) output, so a redacted CI log line is still fingerprintable without revealing the value itself.
+A secret is shown as asterisks only; any other match shows at most its first four characters, and fewer when it is short. Every Match value ends with `(len=N)` — the exact length of the underlying match, alongside the redacted text. It appears in terminal, plain (`--non-interactive`), and JSON (`match_length`) output, so a redacted CI log line is still fingerprintable without revealing the value itself.
 
 | TLP Level | Exit code | Meaning |
 |-----------|-----------|---------|
