@@ -454,6 +454,39 @@ class TestNoClassificationIsNotATlpExitCode:
         assert "Exception ignored" not in err
         assert not xdg.exists()
 
+    @pytest.mark.parametrize(
+        ("closed", "expected"),
+        [((1,), 255), ((2,), 2), ((1, 2), 255)],
+        ids=["stdout", "stderr", "both"],
+    )
+    def test_closed_standard_stream_is_not_a_crash(self, closed, expected, repo, tmp_path):
+        (repo / "settings.env").write_text(f'GITHUB_TOKEN = "ghp_{"aB3dE6gH9k" * 3}xY7zQ1"\n')
+        xdg = tmp_path / "xdg"
+        env = dict(os.environ, XDG_DATA_HOME=str(xdg), PYTHONPATH=str(_SRC))
+        err_file = tmp_path / "stderr.txt"
+        with err_file.open("wb") as err:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "from zeppelin.cli import _cli_entry; _cli_entry()",
+                    *("scan", str(repo), "--non-interactive", "--no-cache"),
+                    *("--disable-plugin", "gitleaks", "--disable-plugin", "presidio_pii"),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=err,
+                # Closed in the child before exec, so Python starts with that stream None.
+                preexec_fn=lambda: [os.close(fd) for fd in closed],
+                env=env,
+                timeout=300,
+                check=False,
+            )
+
+        assert proc.returncode == expected
+        assert not xdg.exists()
+        if closed == (1,):
+            assert "the scan output could not be written: stdout is closed" in err_file.read_text()
+
 
 # ---------------------------------------------------------------------------
 # 4.6 — KeyboardInterrupt is NOT treated as a crash
