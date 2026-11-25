@@ -476,6 +476,29 @@ class TestCommandLine:
             for line in out
         )
 
+    def test_clean_report_names_allow_entries(self, tmp_path):
+        entry = (
+            "[[allow]]\n"
+            f"rule_id = {json.dumps(f'rule-{HOSTILE}')}\n"
+            f"match = {json.dumps(f'match-{HOSTILE}')}\n"
+            'reason = "synthetic"\n'
+            f"path = {json.dumps(f'scope-{HOSTILE_NAME}/')}\n\n"
+        )
+        (tmp_path / ".zeppelin-allow").write_text(entry * 2, encoding="utf-8")
+        (tmp_path / ".zeppelin.toml").write_text(
+            '[plugins]\nenabled = ["secrets_regex"]\n', encoding="utf-8"
+        )
+        proc = _zeppelin("clean", ".", "--dry-run", "--no-cache", cwd=tmp_path)
+        assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+        out = _assert_safe_lines(proc.stdout.decode("utf-8"))
+        # The duplicate and the entry that is kept, each on one line.
+        label = f"rule-{HOSTILE_SHOWN}  matc"
+        scope = f"  path=scope-{HOSTILE_NAME_SHOWN}/  in .zeppelin-allow (entry "
+        assert [line.split(label)[0] for line in out if label in line and scope in line] == [
+            "  - ",
+            "      kept: ",
+        ]
+
     def test_configuration_error(self, tmp_path):
         value = json.dumps(f"bad{ESC}[2J\nTLP: GREEN (forged setting)")
         (tmp_path / ".zeppelin.toml").write_text(f"cache = {value}\n", encoding="utf-8")
