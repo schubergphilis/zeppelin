@@ -1,19 +1,16 @@
-# Optional: `pre-commit install` runs the CI ruff checks on staged files.
-# Local hooks use the ruff installed from ci/requirements-ruff.txt, so there is
-# no second version pin and no third-party hook repository. --force-exclude
-# keeps the pyproject.toml excludes (tests/corpus) for the filenames passed in.
+# Optional: runs CI's ruff commands with the ruff on PATH (see CONTRIBUTING.md).
 repos:
   - repo: local
     hooks:
       - id: ruff-check
         name: ruff check
-        entry: ruff check --force-exclude
+        entry: ruff check ./src ./tests ./scripts
         language: system
-        types_or: [python, pyi]
-        files: ^(src|tests|scripts)/
+        pass_filenames: false
+        files: ^(src|tests|scripts)/|^pyproject\.toml$
       - id: ruff-format
         name: ruff format --check
-        entry: ruff format --check --force-exclude
+        entry: ruff format --check ./src ./tests ./scripts
         language: system
-        types_or: [python, pyi]
-        files: ^(src|tests|scripts)/
+        pass_filenames: false
+        files: ^(src|tests|scripts)/|^pyproject\.toml$
