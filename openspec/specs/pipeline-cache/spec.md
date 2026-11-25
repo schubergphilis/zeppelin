@@ -284,9 +284,9 @@ The cache stores raw findings as produced by the plugin, before any post-process
 
 The system SHALL persist the cache as a JSON file named `.zeppelin-cache.json`.
 
-The system SHALL include a `version` field at the top level of the JSON structure. The current version is 3.
+The system SHALL include a `version` field at the top level of the JSON structure. The current version is 4.
 
-The system SHALL reject cache files with a mismatched version (including version 1, written before `cached-finding-content`, and version 2, whose entries have no `not_read` field) and start fresh.
+The system SHALL reject cache files with a mismatched version and start fresh. That includes version 1, written before `cached-finding-content`, version 2, whose stored descriptions and metadata show the first four characters of a match where they repeat it, and version 3, whose entries have no `not_read` field.
 
 The system SHALL start with an empty cache when the cache file does not exist.
 
@@ -332,9 +332,9 @@ A forged entry can claim that a file was read; this is the same limit as a forge
 
 #### Scenario: version mismatch returns empty cache
 
-- GIVEN a cache file with `"version": 99`, or a version 1 or version 2 cache file
+- GIVEN a cache file with `"version": 99`, or a version 1, version 2 or version 3 cache file
 - WHEN load is called
-- THEN an empty cache is returned, and the next `auto` scan writes a version 3 file
+- THEN an empty cache is returned, and the next `auto` scan writes a version 4 file
 
 #### Scenario: deeply nested cache does not crash the scan
 
@@ -380,9 +380,9 @@ A forged entry can claim that a file was read; this is the same limit as a forge
 
 #### Scenario: cache of the previous format is rebuilt
 
-- GIVEN a version 2 cache file that holds an entry with no findings for a UTF-16 file with a secret
+- GIVEN a version 3 cache file that holds an entry, without a `not_read` field, with no findings for a UTF-16 file with a secret
 - WHEN the repository is scanned in `auto` mode
-- THEN the secret is reported and a version 3 cache file is written
+- THEN the secret is reported and a version 4 cache file is written
 
 ### Requirement: cache-file-excluded
 
@@ -520,6 +520,7 @@ The system SHALL store a finding's raw `match`, and SHALL store its description 
 - GIVEN a finding whose context, description and an undeclared metadata key hold raw values
 - WHEN the cache is saved
 - THEN the file holds the raw match once, no context, a masked description and a `[redacted-key-1]` placeholder
+- AND where the description repeats the match, the stored text shows asterisks only
 
 #### Scenario: cached run reports what a fresh run reports
 

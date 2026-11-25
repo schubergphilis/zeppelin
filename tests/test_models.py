@@ -202,26 +202,30 @@ class TestFinding:
         assert f.id == expected
 
     @pytest.mark.parametrize(
-        "match,visible,expected",
+        "category,match,expected",
         [
-            ("AKIA1234567890EXAMPLE", 4, "AKIA*****************"),
-            ("abc", 4, "***"),
-            ("abcdef", 0, "******"),
-            ("", 4, ""),
-            ("abcd", 4, "****"),  # length == visible_chars: fully redacted
-            ("abcde", 4, "abcd*"),  # length == visible_chars + 1: one asterisk
+            (Category.SECRET, "AKIA1234567890EXAMPLE", "*********************"),
+            (Category.SECRET, "abcde", "*****"),  # not four of its five characters
+            (Category.SECRET, "", ""),
+            (Category.INFRASTRUCTURE, "db-01.corp.exampleco.internal", "db-0" + "*" * 25),
+            (Category.PII, "abc", "***"),
+            (Category.PII, "abcdefg", "*******"),  # a quarter is one character: none shown
+            (Category.PII, "abcdefgh", "ab******"),
+            (Category.PII, "abcdefghijkl", "abc*********"),
+            (Category.PII, "abcdefghijklmnop", "abcd************"),
+            (Category.PII, "", ""),
         ],
     )
-    def test_redacted_match(self, match, visible, expected):
+    def test_redacted_match(self, category, match, expected):
         f = Finding(
             rule_id="test",
-            category=Category.SECRET,
+            category=category,
             severity=Severity.HIGH,
             confidence=1.0,
             file_path="f.py",
             match=match,
         )
-        assert f.redacted_match(visible) == expected
+        assert f.redacted_match() == expected
 
     def test_metadata_default_empty(self):
         f = Finding(

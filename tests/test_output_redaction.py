@@ -105,9 +105,11 @@ JWT_PAYLOAD = _b64url({"sub": "svc-payments", "iss": "exampleco", "exp": 1700003
 JWT_PLAIN = f"{_b64url({'alg': 'HS256', 'typ': 'JWT'})}.{JWT_PAYLOAD}.{JWT_SIG}"
 JWT_ODD_HEADER = f"{_b64url({'alg': PW_JWT_ALG, 'typ': PW_JWT_ALG})}.{JWT_PAYLOAD}.{JWT_SIG}"
 
-# What must never appear, anywhere. Masking legitimately shows the first four
-# characters of a match, so each needle is the part *after* a possible visible
-# prefix — long enough that no masked value can contain it.
+# What must never appear, anywhere. Masking shows at most the first four
+# characters of a match that is not a credential, so each needle is the part
+# *after* a possible visible prefix — long enough that no masked value can
+# contain it. That no credential shows a prefix either is asserted on its own
+# (``PASSWORD_HEAD``).
 NEEDLES = [
     "PlainSynthPw3x",
     "AtHeadSynth",
@@ -166,6 +168,9 @@ NEEDLES = [
 ]
 
 PERSON_NEEDLES = ["Mueller", "de Vries", "Pieter"]
+
+# Every synthetic password of this module starts with these characters.
+PASSWORD_HEAD = "Zq8"
 
 
 def _write_repo(root: Path) -> None:
@@ -332,7 +337,7 @@ def _assert_no_needle(label: str, text: str, needles: list[str] = NEEDLES) -> No
 def _assert_no_run_of(secret: str, label: str, text: str, length: int = 5) -> None:
     """No run of ``secret`` longer than the masked prefix occurs in ``text``.
 
-    A masked value shows four characters, so every window of five is checked:
+    A masked value shows at most four characters, so every window of five is checked:
     this catches a few characters of a password surfacing in an unexpected
     position, which a hand-picked needle would miss. Windows made of digits
     alone are left to ``_assert_no_port_like`` — five digits in a row also
@@ -356,8 +361,16 @@ def _windows(text: str, length: int) -> set[str]:
 
 
 def _masked(value: str) -> str:
-    """The report form of a match: first four characters, then asterisks."""
-    return value[:4] + "*" * (len(value) - 4)
+    """The report form of a credential, of a match on the line of one, and of
+    a copy of a match in a description or metadata value: asterisks only."""
+    return "*" * len(value)
+
+
+def _prefix_length(length: int) -> int:
+    """Characters shown of a match that is not RED and not on a RED line."""
+    if length < 8:
+        return 0
+    return 2 if length < 12 else 3 if length < 16 else 4
 
 
 @pytest.fixture
@@ -433,6 +446,13 @@ class TestCredentialedUrlsNeverReachOutput:
             _assert_no_run_of(password, label, text)
             _assert_no_port_like("64999", label, text)
 
+    @pytest.mark.parametrize("fmt", sorted(FORMAT_ARGS))
+    def test_no_prefix_of_a_password_in_stdout_stderr_or_written_files(self, repo, tmp_path, fmt):
+        """Not the first characters either: a masked credential shows none."""
+        result, written = _scan(repo, tmp_path, *FORMAT_ARGS[fmt])
+        assert result.exit_code == EXIT_CODES[TLPLevel.RED], result.output
+        _assert_run_is_clean(result, written, [PASSWORD_HEAD])
+
     def test_the_fixture_exercises_the_leaking_detectors(self, repo, tmp_path):
         """Guard against the fixture rotting into a scan that finds nothing."""
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
@@ -501,7 +521,8 @@ class TestCredentialedUrlsNeverReachOutput:
 
         It is reported as a host — a detection problem of passwords containing
         URL delimiters — but all that is printed for it is its masked match,
-        the scheme and a class word.
+        the scheme and a class word. The masked match shows no character: the
+        fragment is on the line of the credential it is a piece of.
         """
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
         findings = json.loads(result.stdout)["findings"]
@@ -597,31 +618,51 @@ class TestMatchFieldsAreUnchanged:
 
     Consumers key on these two fields. Whatever changes around them (which
     metadata a finding carries, how it is projected), they are a function of
-    the raw match and nothing else: the first four characters followed by
-    asterisks, and the length.
+    the raw match, of whether the finding is a credential and of whether one
+    was reported on its line, and of nothing else: asterisks for the whole
+    match, after a short prefix where no credential is involved, and the
+    length.
     """
 
     @staticmethod
     def _raw_matches(repo: Path) -> dict[str, str]:
         """Finding id -> raw match, from the scanner itself."""
+        return {f.id: f.match for f in TestMatchFieldsAreUnchanged._scanned(repo)}
+
+    @staticmethod
+    def _scanned(repo: Path) -> list[Finding]:
         from zeppelin.config import load_config
         from zeppelin.scanner import Scanner
 
         result = Scanner(load_config(repo), cache_mode="off").scan(repo)
-        return {f.id: f.match for f in result.findings + result.suppressed}
+        return result.findings + result.suppressed
 
     def test_json_match_fields_are_a_function_of_the_raw_match(self, repo, tmp_path):
-        raw = self._raw_matches(repo)
+        scanned = self._scanned(repo)
+        raw = {f.id: f for f in scanned}
+        secrets = [f for f in scanned if f.category == Category.SECRET]
+        secret_lines = {(f.file_path, f.line_number) for f in secrets}
+        # A credential without a line number can be anywhere in its file.
+        secret_files = {f.file_path for f in secrets if f.line_number is None}
         result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json-show-suppressed"])
         payload = json.loads(result.stdout)
         findings = payload["findings"] + payload["suppressed"]
         assert {f["id"] for f in findings} == set(raw)
         assert len(findings) >= 80
+        shown_lengths = set()
         for f in findings:
-            match = raw[f["id"]]
-            expected = match[:4] + "*" * (len(match) - 4) if len(match) > 4 else "*" * len(match)
+            match = raw[f["id"]].match
+            near_secret = (
+                f["file_path"] in secret_files
+                or (f["file_path"], f["line_number"]) in secret_lines
+            )
+            shown = 0 if near_secret else _prefix_length(len(match))
+            shown_lengths.add(shown)
+            expected = match[:shown] + "*" * (len(match) - shown)
             assert f["match_redacted"] == expected, f["rule_id"]
             assert f["match_length"] == len(match), f["rule_id"]
+        # The fixture exercises every prefix length, or the loop proves little.
+        assert shown_lengths == {0, 2, 3, 4}
 
     def test_json_match_fields_for_a_credentialed_url_and_its_host(self, repo, tmp_path):
         """Literal values, so a change to the masking itself fails here too."""
@@ -634,8 +675,23 @@ class TestMatchFieldsAreUnchanged:
         url = f"postgres://svc_app:{PW_PLAIN}@db-01.corp.exampleco.internal:5432/app"
         assert len(url) == 75
         secret, host = by_rule["connection-string"], by_rule["connection-string-host"]
-        assert (secret["match_redacted"], secret["match_length"]) == ("post" + "*" * 71, 75)
-        assert (host["match_redacted"], host["match_length"]) == ("db-0" + "*" * 25, 29)
+        assert (secret["match_redacted"], secret["match_length"]) == ("*" * 75, 75)
+        # The host is on the line of the credential: no prefix either.
+        assert (host["match_redacted"], host["match_length"]) == ("*" * 29, 29)
+
+    def test_json_match_fields_for_findings_away_from_any_credential(self, repo, tmp_path):
+        """Literal values for the prefix a match keeps when no credential is near."""
+        result, _ = _scan(repo, tmp_path, *FORMAT_ARGS["json"])
+        redacted = {
+            (f["file_path"], f["line_number"], f["rule_id"]): f["match_redacted"]
+            for f in json.loads(result.stdout)["findings"]
+        }
+        # "+49 30 1234567" is reported without its blanks: twelve characters.
+        assert redacted["people.csv", 2, "phone"] == "+49" + "*" * 9
+        assert redacted["people.csv", 2, "person-name"] == "Kla" + "*" * 10
+        assert redacted["config/contact.json", 5, "key-inferred-dob"] == "19" + "*" * 8
+        # "Klaus", five characters: a quarter of it is one character, so none.
+        assert redacted["config/contact.json", 3, "key-inferred-name"] == "*****"
 
     def test_plain_output_shows_the_same_redacted_match_and_length(self, repo, tmp_path):
         raw = self._raw_matches(repo)

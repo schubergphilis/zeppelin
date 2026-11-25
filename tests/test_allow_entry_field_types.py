@@ -480,7 +480,7 @@ class TestHelpersNeverRaise:
 
     @pytest.mark.parametrize(
         ("value", "expected"),
-        [(123456782, "1234*****"), (True, "****"), ([_TARGET], "['12*********")],
+        [(123456782, "*********"), (True, "****"), ([_TARGET], "*************")],
     )
     def test_redact_match_accepts_any_value(self, value, expected):
         from zeppelin.allow_entries import redact_match

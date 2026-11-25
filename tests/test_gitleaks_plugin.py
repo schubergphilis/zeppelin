@@ -1607,6 +1607,8 @@ def test_placeholder_debug_line_escapes_hostile_file_name_real_gitleaks(tmp_path
     assert "\x1b" not in line
     assert "\n" not in line
     assert "creds\\x1b[2J\\x1b[31m\\nzeppelin.cli: TLP: GREEN.env" in line
+    # The suppressed value is a credential candidate: no character of it is logged.
+    assert line.endswith("match='********'")
 
 
 _STANDIN_GITLEAKS = """\

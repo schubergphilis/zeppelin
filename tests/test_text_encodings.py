@@ -180,7 +180,8 @@ class TestRereadsUseTheSameDecoding:
 class TestCacheFromBeforeTheChange:
     """Scenario: cache of the previous format is rebuilt."""
 
-    def test_version_2_cache_is_not_replayed(self, tmp_path):
+    @pytest.mark.parametrize("version", [2, 3])
+    def test_cache_of_an_older_format_is_not_replayed(self, tmp_path, version):
         import json
 
         from zeppelin.cache import compute_config_hash, compute_file_hash
@@ -194,11 +195,13 @@ class TestCacheFromBeforeTheChange:
             "findings": [],
         }
         (tmp_path / CACHE_FILENAME).write_text(
-            json.dumps({"version": 2, "entries": {"deploy.env": {"secrets_regex": old_entry}}})
+            json.dumps(
+                {"version": version, "entries": {"deploy.env": {"secrets_regex": old_entry}}}
+            )
         )
 
         config = ZeppelinConfig(plugins_enabled=["secrets_regex"])
         result = Scanner(config, cache_mode="auto").scan(tmp_path)
 
         assert result.tlp_level == TLPLevel.RED
-        assert json.loads((tmp_path / CACHE_FILENAME).read_text())["version"] == 3
+        assert json.loads((tmp_path / CACHE_FILENAME).read_text())["version"] == 4

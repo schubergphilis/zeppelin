@@ -478,7 +478,7 @@ class TestMachineOutputs:
         }
         assert "not read" not in run.stderr
         finding = next(f for f in payload["findings"] if f["rule_id"] == "email")
-        assert finding["match_redacted"] == "jan@**********"
+        assert finding["match_redacted"] == "jan***********"
         assert finding["match_length"] == 14
         assert set(finding) >= {"id", "file_path", "line_number", "plugin", "metadata"}
 

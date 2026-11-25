@@ -20,7 +20,7 @@ This change fits the project's principles: it is a fix of the default path, so i
 - **Text or binary is decided in four steps, in this order**: a byte order mark (UTF-8, UTF-16, UTF-32) → decode with that encoding; no mark but the UTF-16 shape (a NUL in every second byte) → decode as UTF-16 in that byte order; at most a few stray NUL bytes → text, as UTF-8; more NUL bytes → binary, not read. In text that is read, a NUL character is dropped and a space takes its place, so the words on either side stay apart. A file that was read before this change is still read.
 - **Line numbers, `match` and `match_length` refer to the decoded text**: a line is a line of text and a length is counted in characters, for UTF-16 exactly as for UTF-8. The inline-allow comment check and the TUI source view decode a file the same way, so they point at the same line.
 - **Files that a plugin did not read are reported.** A file counts when at least one plugin that ran asked for its content and did not get it. The reasons are: binary, over the plugin's size limit, unreadable. The terminal prints one short line with the count per reason, only when the count is not zero; `--verbose` adds the list. `--format json` and SARIF carry the counts and the list; `result-json` and `--summary-json-out` carry the counts only (they hold no file paths). The TUI results screen shows the same line. It is information, not a warning: the TLP level and the exit code do not change.
-- **The count is the same from a warm cache.** A cache entry records that its plugin could not read the file and why. The cache file format version goes from 2 to 3, so a cache written by an older version is discarded once and rebuilt.
+- **The count is the same from a warm cache.** A cache entry records that its plugin could not read the file and why. The cache file format gets a new version (4 on the tree this change is merged into), so a cache written by an older version is discarded once and rebuilt.
 - **Plugin versions are bumped** for the six plugins whose results change: `secrets_regex`, `regex_pii`, `infrastructure`, `structured_pii`, `presidio_pii`, `credential_files`.
 
 Detection quality. False negatives removed: every finding in UTF-16 and UTF-32 text and in text with a few stray NUL bytes. False positives added: none by design; real binary formats (PNG, ZIP, SQLite, ELF, `.pyc`, compressed streams) stay binary, measured on about 8,000 binary files. Existing users see extra findings in files that are read for the first time; that is the fix. The set of files that are read only grows, and the text of a file that was read before changes in two places only: a NUL character is a space, and a UTF-8 byte order mark is left out.
@@ -38,7 +38,7 @@ None.
 - `shared-fileutil`: how a file is decoded, and when it is binary.
 - `performance`: the bound on what is read of a binary file follows the new sniff window.
 - `shared-data-models`: the scan result records the files that were not read.
-- `pipeline-cache`: a cache entry records a file its plugin could not read; file format version 3.
+- `pipeline-cache`: a cache entry records a file its plugin could not read; a new file format version.
 - `cli-interface`: the files-not-read line, the `--verbose` list and the fields in the machine outputs.
 - `tui`: the files-not-read line on the results screen.
 - `plugins-infrastructure`, `plugins-structured-pii`, `plugins-presidio-pii`: the statements about binary files point at the shared rule instead of "a file containing null bytes".

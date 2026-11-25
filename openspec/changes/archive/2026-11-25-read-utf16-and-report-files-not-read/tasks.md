@@ -22,7 +22,7 @@
 - [x] 4.1 (engine) `fileutil.record_unread()` and the reason constants; `read_text` notes the reason while a record is active. Verify: unit tests for the three reasons, for no record outside the context manager, and for nesting/reset.
 - [x] 4.2 (engine) `FileNotRead`, `ScanResult.files_not_read` and `format_files_not_read()` in `models`. Verify: `tests/test_files_not_read.py` covers the default, immutability, singular/plural and the omitted zero reasons.
 - [x] 4.3 (engine) `Scanner._run_plugins` records per plugin, merges per file with the reason precedence, drops the notes of a plugin that raised, and fills the result in every scan mode. Verify: `tests/test_files_not_read.py` covers the scan scenarios of `scan-result-files-not-read`.
-- [x] 4.4 (engine) Cache: `CacheEntry.not_read`, stored and replayed, validated on load, not stored for `unreadable`; file format version 3. Verify: `tests/test_files_not_read.py` and `tests/test_text_encodings.py` cover the added scenarios of `json-persistence`, including a version 2 cache written by hand; the existing cache tests pass with version 3.
+- [x] 4.4 (engine) Cache: `CacheEntry.not_read`, stored and replayed, validated on load, not stored for `unreadable`; a new file format version. Verify: `tests/test_files_not_read.py` and `tests/test_text_encodings.py` cover the added scenarios of `json-persistence`, including a cache of the previous format written by hand; the existing cache tests pass with version 3.
 
 ## 5. Outputs (`cli-interface`, `tui`)
 
@@ -37,7 +37,7 @@
 ## 7. Verification
 
 - [x] 7.1 (quality) Add one small UTF-16 file with synthetic values to `tests/corpus/synthetic-sensitive-data`, run `pytest tests/test_corpus_regression.py`, regenerate `tests/corpus/expected-findings.tsv` with `--update-corpus-expectation`, review the diff (only the new file's findings are added) and commit it on its own. Verify: the corpus regression test passes.
-- [x] 7.2 (quality) Warm cache from the unmodified code: write a cache with the base code for a repository with a UTF-16 file holding a secret, then scan with this change in `auto` mode. Verify: the secret is reported and the cache file is version 3.
+- [x] 7.2 (quality) Warm cache from the unmodified code: write a cache with the base code for a repository with a UTF-16 file holding a secret, then scan with this change in `auto` mode. Verify: the secret is reported and the cache file has the new format version.
 - [x] 7.3 (quality) Scan the checkout and the private sample corpus again with `--no-cache` and compare with 1.2. Verify: no finding of the baseline is missing, the added findings are in files that were not read before, and the scan time is reported next to the baseline.
 - [x] 7.4 (quality) gitleaks: run a scan with only gitleaks enabled on the UTF-16 and leading-NUL files. Verify: the remaining difference is the one stated in `design.md` non-goals.
 - [x] 7.5 (quality) `ruff check` and `ruff format --check` on `src`, `tests`, `scripts`; `openspec validate --specs`; the dogfood scan of the branch shows 0 active findings after the allow entries for the new fixtures are added in a separate commit.

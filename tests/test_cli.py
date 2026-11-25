@@ -14,7 +14,6 @@ import pytest
 from click.testing import CliRunner
 
 from zeppelin import gitutil
-from zeppelin.allow_entries import redact_match
 from zeppelin.cli import EXIT_CODES, main
 from zeppelin.models import (
     AllowSource,
@@ -4769,7 +4768,7 @@ class TestCleanBehavior:
 
         assert result.exit_code == 0
         assert "123456782" not in result.output
-        assert redact_match("123456782") in result.output
+        assert "bsn  *********  in .zeppelin-allow" in result.output
 
     def test_plugin_error_skips_stale_removal_but_still_removes_duplicates(self, runner, tmp_path):
         """An implementation that refuses ALL removal on any plugin trouble

@@ -62,6 +62,8 @@ The default-enabled `presidio_pii` plugin needs the spaCy model `en_core_web_lg`
 python -m spacy download en_core_web_lg
 ```
 
+Zeppelin uses a model only as an installed package and never downloads one during a scan. When the model is missing, `zeppelin scan` stops with exit code 255 and a message that gives the install command; the interactive UI shows the same message and returns to the main menu. To scan without person-name detection instead, pass `--disable-plugin presidio_pii`. See [Languages and models](#languages-and-models) for other languages.
+
 ### Gitleaks for secret detection
 
 The `gitleaks` plugin wraps the [Gitleaks CLI](https://github.com/gitleaks/gitleaks). It is **default-enabled** and **fails the scan loudly** if the binary is not installed — the same policy as `presidio_pii` when its spaCy model is absent. A missing binary is not a silent skip; it aborts with a clear error.
@@ -84,7 +86,7 @@ zeppelin scan . --disable-plugin gitleaks
 
 Or set `gitleaks: "false"` in the composite action input — this passes `--disable-plugin gitleaks` automatically so the scan does not abort.
 
-The built-in `secrets_regex` plugin still runs when gitleaks is disabled and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies.
+The built-in `secrets_regex` plugin still runs when gitleaks is disabled and covers connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies.
 
 If gitleaks starts but does not finish cleanly, the scan exits 255 instead of reporting a result: an exit code other than 0 or 1, a timeout, or a report that is missing, unreadable, not valid JSON, or holds an entry Zeppelin cannot convert (including one without a file or a rule). The error names the exit code but never repeats gitleaks' own output, because at debug and trace log levels that output contains matched secrets. To see it, run the `gitleaks detect` command named in the error yourself, with the `extra_args` from your configuration.
 
@@ -213,7 +215,7 @@ A link's target path is not scanned in its place either: the file it points to i
 | `--cache-readonly` | Read from the cache but do not update it |
 | `--refresh-cache` | Force a full rescan and rewrite the cache — use this to repair poisoned or stale entries |
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
-| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value in its masked form, never in full. Also lists the [files that were not read](#files-that-were-not-read) |
+| `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value by asterisks only (its length), never by any of its characters. Also lists the [files that were not read](#files-that-were-not-read) |
 
 > **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
 
@@ -575,8 +577,8 @@ Plain text output. Use this in CI/CD pipelines where rich formatting would produ
 ```
 TLP: RED
 Findings: 2 active, 0 allowed
-  PII bsn data/seed.csv:12 (95%) 1234**** (len=8)
-  SECRET github-pat .env:1 (85%) ghp_************************************ (len=40)
+  PII bsn data/seed.csv:12 (95%) 12******* (len=9)
+  SECRET github-pat .env:1 (85%) **************************************** (len=40)
 ```
 
 File names that are not valid UTF-8 are printed with each undecodable byte as `\xNN` (for example `schl\xfcssel.jks`), in this and every other output format, and in warnings and `zeppelin clean` output; see [Mechanism 2](#mechanism-2-zeppelin-allow-files) for using that name in an allow entry.
@@ -587,7 +589,23 @@ gitleaks reports such names with the replacement character `�` in place of eac
 
 A finding reported under such a shared name is never dropped while a scanned file has that name, and a guess is always marked `[ambiguous-file]`. The price is one possible false alarm: if the secret sits only in a file you excluded (or, in a diff scan, did not change) and a scanned file shares its reported name, the scanned file gets the finding, marked `[ambiguous-file]`, with a note that a file outside the scan shares the name and may be the one that holds it. Zeppelin does not read files outside the scan and cannot tell which of the two gitleaks meant, so it reports rather than assumes. If the scanned file is clean, add an allow entry for the finding, rename one of the files, or remove the secret from the excluded file.
 
-Every finding line ends with `(len=N)` — the exact character count of the raw match, alongside the redacted value. Since the redacted value only ever shows the first 4 characters, the length is a far more reliable fingerprint for matching a log line to a specific finding than counting trailing asterisks when allow-listing from CI output alone. The same suffix appears in the rich terminal table's Match column.
+Every finding line ends with `(len=N)` — the exact character count of the raw match, alongside the redacted value. Since the redacted value shows at most the first 4 characters, the length is a far more reliable fingerprint for matching a log line to a specific finding than counting trailing asterisks when allow-listing from CI output alone. The same suffix appears in the rich terminal table's Match column.
+
+**How much of a match is shown.** The redacted value is one asterisk per hidden character, in every output format:
+
+- A SECRET finding, and a card number, shows no character at all, whatever its length. So does every other finding on the same line as one (and every finding in a file that holds a secret without a line number, such as a Docker `config.json`), and every finding in the same file whose match is part of a secret's match or contains it: a detector can report a piece of a password as a host name or an e-mail address, and its first characters would be the password's. Such a finding is still reported under its own category; only its match is masked completely.
+- Any other finding shows a quarter of its match, at most four characters, and nothing when that would be a single character:
+
+  | Match length | 1-7 | 8-11 | 12-15 | 16 and longer |
+  |---|---|---|---|---|
+  | Characters shown | 0 | 2 | 3 | 4 |
+
+- The match of an allow entry (`zeppelin clean`, the allow-list screen of the TUI) shows no character: an entry names a rule, not a category.
+- A `--verbose` log line names a value a plugin considered (a person-name candidate, a placeholder it dropped) by asterisks only, so by its length: the line is written before the scan knows whether the value is a piece of a secret.
+
+This follows the secrets Zeppelin reports, line by line and match by match. A copy of a password that is not itself reported as a secret keeps the prefix of what it is reported as, at most four characters: the password of a connection URL repeated on another line (`reuse <password>@host` is an e-mail address there; the URL as a whole is the secret, and the copy is not the whole URL), a scheme-less `user:password@host`, or a commented-out line of a `.netrc` file.
+
+Secrets of the same length therefore have the same redacted value; tell them apart by rule, file, line and, in JSON, `id`. To see a match in full, unmask it in the TUI.
 
 ### JSON (`--format json`)
 
@@ -612,8 +630,8 @@ Every finding line ends with `(len=N)` — the exact character count of the raw 
       "trust_level": "confirmed",
       "file_path": "data/seed.csv",
       "line_number": 12,
-      "match_redacted": "1234****",
-      "match_length": 8,
+      "match_redacted": "12*******",
+      "match_length": 9,
       "description": "Dutch Burgerservicenummer (BSN)",
       "plugin": "regex_pii",
       "allowed": false,
@@ -707,16 +725,16 @@ File-type context adjustments also record their reason in `metadata`:
 }
 ```
 
-A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is masked exactly as in `match_redacted`, and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
+A finding's `metadata` never contains that finding's own matched value, nor the string it was taken from. Each plugin declares which of its metadata keys may be printed; any other entry is shown as `"[redacted-key-N]": "[redacted]"` — neither its value nor its name. Printed values, and `description`, are additionally scrubbed: the finding's own match is replaced by asterisks (no visible prefix here, whatever the category), and in URLs the credentials (`user:password@`) and the query string are replaced by `***`.
 
-> **Where host names appear.** Only as the match of an INFRASTRUCTURE finding, which is masked like every match. A finding for a credential carries no host — not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `docker-auth-registry`), and that finding's metadata holds no copy of the host, no port and no source either: only the scheme or format and a host class. To see the host in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
+> **Where host names appear.** Only as the match of an INFRASTRUCTURE finding, which is masked like every match — completely when it is on the line of a credential, as in the example below. A finding for a credential carries no host — not in `metadata`, not in `description`. The system a credential belongs to is reported as a separate INFRASTRUCTURE finding on the same file and line (`connection-string-host`, `odbc-connection-string-host`, `pgpass-host`, `netrc-host`, `docker-auth-registry`), and that finding's metadata holds no copy of the host, no port and no source either: only the scheme or format and a host class. To see the host in full, open the INFRASTRUCTURE finding in the TUI and unmask it.
 
 For a connection string this means the password finding carries the scheme and nothing about the host, and the host finding carries the scheme and the host's class:
 
 ```json
 {
   "rule_id": "connection-string",
-  "match_redacted": "post**********************************************************************",
+  "match_redacted": "**************************************************************************",
   "match_length": 74,
   "metadata": { "scheme": "postgres" }
 }
@@ -725,7 +743,7 @@ For a connection string this means the password finding carries the scheme and n
 ```json
 {
   "rule_id": "connection-string-host",
-  "match_redacted": "db-0*************************",
+  "match_redacted": "*****************************",
   "match_length": 29,
   "metadata": { "scheme": "postgres", "host_class": "internal" }
 }
@@ -863,7 +881,7 @@ SARIF carries no match and no metadata. The finding description in `message.text
 |--------|------|-----------------|-------------------|
 | `regex_pii` | Internal | Structured PII: BSN, Steuer-ID, SSN, Swedish personnummer, Norwegian fødselsnummer, Danish CPR, IBAN, email, phone numbers | Yes |
 | `gitleaks` | External wrapper | Secrets: API keys, tokens, private keys, passwords (many provider-specific rules) | Yes — fails loud if binary absent |
-| `secrets_regex` | Internal | Secrets: connection strings, ODBC, hardcoded passwords, private keys, JWTs, AWS AKIA, GitHub PATs | Yes |
+| `secrets_regex` | Internal | Secrets: connection strings, passwords in URLs, Oracle JDBC, ODBC, hardcoded passwords, private keys, JWTs, AWS AKIA, GitHub PATs | Yes |
 | `infrastructure` | Internal | Private IPs, CIDRs, AWS ARNs, cloud resource IDs, internal hostnames, env URLs | Yes |
 | `presidio_pii` | Internal | Unstructured PII: person names via NER. Requires a spaCy model (`python -m spacy download en_core_web_lg`); presidio-analyzer is bundled. | Yes — fails loud if spaCy model absent |
 | `structured_pii` | Internal | CSV column-inferred and JSON/YAML key-inferred PII: person names, addresses, DOB detected via column header or key name classification | Yes |
@@ -896,6 +914,31 @@ enabled = ["regex_pii", "secrets_regex", "gitleaks", "infrastructure", "structur
 ```
 
 The other plugins will continue to detect structured PII (emails, phone numbers, national IDs, IBANs) and names in structured files (CSV columns, JSON/YAML keys) without NER.
+
+#### Languages and models
+
+`languages` under `[plugins.presidio_pii]` lists the languages whose spaCy model analyses each file. The default is `["en"]`.
+
+```toml
+[plugins.presidio_pii]
+languages = ["en", "nl"]
+```
+
+Each entry is a language code of two or three lowercase letters. The model is derived from the code: `en` → `en_core_web_lg`, `nl` → `nl_core_news_lg`, `de` → `de_core_news_lg`, `xx` → `xx_ent_wiki_sm`, any other code → `<code>_core_news_lg`. An entry cannot name a model or a path.
+
+Every model must be installed as a package in the environment Zeppelin runs in:
+
+```bash
+python -m spacy download nl_core_news_lg
+```
+
+Zeppelin never downloads or installs a model during a scan, and never loads one from a directory, so a model directory committed to the scanned repository is not used. A scan that needs a model that is not installed stops with exit code 255:
+
+```
+Error: plugin 'presidio_pii' failed: spaCy model nl_core_news_lg (language 'nl') is not installed, and Zeppelin never downloads a model during a scan. Install it with `python -m spacy download nl_core_news_lg`, or scan without person-name detection (CLI: --disable-plugin presidio_pii; TUI: Settings screen)
+```
+
+An entry that is not a language code, and an empty list, stop the scan the same way. This holds whichever configuration layer sets `languages`, the repository's own `.zeppelin.toml` included.
 
 ### False Positive Suppression
 
@@ -1022,7 +1065,9 @@ The flags apply to that one command only. In the TUI (`zeppelin interactive` / `
 | `gitleaks` | Generic rules (generic-api-key, etc.) | 0.55–0.75 | Broad pattern, entropy-dependent |
 | `gitleaks` | Other rules | 0.65–0.85 | Per-rule specificity + entropy |
 | `secrets_regex` | Connection string (URI), remote host | 0.90 | Full URI parse + password present + not a placeholder |
-| `secrets_regex` | Connection string (URI), localhost, real password | 0.75 | Real password, but localhost reduces leak severity |
+| `secrets_regex` | URL with a password, any other scheme (`https://`, `ssh://`, ...), remote host | 0.85 | Same parse, but the scheme does not say a login is expected; stricter placeholder test |
+| `secrets_regex` | Oracle JDBC (`jdbc:oracle:thin:user/password@...`), remote host | 0.90 | Prefix unique to Oracle JDBC + password present + not a placeholder |
+| `secrets_regex` | Connection string or URL, localhost, real password | 0.75 | Real password, but localhost reduces leak severity |
 | `secrets_regex` | ODBC/ADO.NET connection string | 0.85 | Key-value parse + password present + not a placeholder |
 | `secrets_regex` | Hardcoded secret (HIGH keyword + entropy ≥ 4.0) | 0.80 | Unambiguous keyword (password, secret_key) + high entropy |
 | `secrets_regex` | Hardcoded secret (MEDIUM keyword + entropy ≥ 4.0) | 0.70 | Slightly ambiguous keyword (token) + high entropy |
@@ -1088,6 +1133,7 @@ enabled_detectors = ["bsn", "iban", "email"]  # Only run these detectors
 # enabled_entities = ["PERSON", "LOCATION"]
 ner_confidence_factor = 0.65   # NER discount (default: 0.65)
 single_name_penalty = 0.5     # Extra penalty for single-word names (default: 0.5)
+# languages = ["en", "nl"]     # Each needs its spaCy model installed (default: ["en"])
 
 # False positive suppression — see "False Positive Suppression" section above.
 # All four lists merge additively across config layers (org adds to shipped,
@@ -1140,6 +1186,8 @@ sibling_boost_cap = 0.30           # Maximum total sibling boost
 | Detector | Rule ID | TLP |
 |---|---|---|
 | Database/broker URI connection strings (`postgres://`, `mysql://`, `redis://`, `mongodb://`, `amqp://`, `smtp://`, `ftp://`, `sftp://`, `ldap://`, `mssql://`) | `connection-string` | RED (+ AMBER for private/internal host) |
+| Passwords in URLs of any other scheme: git remotes, package registries, webhooks, proxies (`https://user:password@host`, `ssh://`, `s3a://`, `rtsp://`, ...) | `connection-string` | RED (+ AMBER for the host) |
+| Oracle JDBC connect strings (`jdbc:oracle:thin:user/password@host:1521/service`, `@//host`, connect descriptor) | `connection-string` | RED (+ AMBER for the host) |
 | ODBC / ADO.NET key-value connection strings (`Server=...;Password=...`) | `odbc-connection-string` | RED (+ AMBER for private/internal host) |
 | Context keyword + entropy (`password =`, `secret_key =`, `api_key =`, `access_token =`, `token =`) | `hardcoded-secret` | RED |
 | PEM private keys — RSA, PKCS#8, OpenSSH, DSA, EC, encrypted variants | `private-key` | RED |
@@ -1155,6 +1203,8 @@ When a connection string contains a password AND a host that is private (RFC 191
 - A SECRET finding for the password — category SECRET, TLP RED.
 - An INFRASTRUCTURE finding for the host — category INFRASTRUCTURE, TLP AMBER.
 
+The password may contain `/`, `@`, `:`, `?`, `#`, brackets or a quote: the credentials run up to the last `@` before the host. A URL without a password (`https://host/path@x`, `git@host`, `https://user@host`) is not a finding, and a URL outside the database/broker schemes reports its host only together with a password.
+
 The SECRET finding does not name the host — not in its metadata, not in its description; the INFRASTRUCTURE finding on the same line does, as its (masked) match. Both can be allow-listed independently. This is useful when the password is a placeholder variable (`${DB_PASSWORD}`) but the host is a real internal address, or when the password is real but the host is already allow-listed. Localhost and documentation IP ranges (RFC 5737) do not produce an INFRASTRUCTURE finding.
 
 **Placeholder handling**
@@ -1165,6 +1215,8 @@ The plugin suppresses findings when a value is clearly not a real secret. Three 
 2. **Pattern detection**: `<your-api-key>`, `[placeholder]`, `XXXX`, `****`, `ALL_CAPS_WITH_UNDERSCORES`.
 3. **Variable references**: `${VAR}`, `$VAR`, `{{ template }}`, `%(name)s`, `os.environ[...]`, `process.env[...]`.
 
+In a database/broker connection string on a remote host only layers 2 and 3 apply: `postgres://root:password@prod-db.corp/` is reported, because a weak password is still a password. In a URL of any other scheme all three layers apply on every host, together with format templates (`%s`, `{}`, `$token`) and words that name a credential (`token`, `api_key`, `your-password-here`): `https://user:password@host` is how documentation writes the syntax. The price is that a weak real password there (`http://admin:admin@10.0.0.1/`) is not reported.
+
 **Relationship to gitleaks**
 
 `gitleaks` has a dedicated team maintaining many provider-specific prefix rules. `secrets_regex` does not try to replicate those. Instead, it covers patterns gitleaks handles poorly or not at all: full URI parsing that enables dual findings, context-aware keyword + entropy detection (gitleaks' `generic-api-key` rule produces many false positives), and structural PEM validation. If gitleaks is installed, both plugins run and the deduplication step merges any overlap.
@@ -1174,7 +1226,7 @@ The plugin suppresses findings when a value is clearly not a real secret. Three 
 With `scan_history = true` (see [Full example](#full-example)), gitleaks runs twice: once over the files on disk, as always, and once over every commit reachable in the repository. Files that are not committed yet are still scanned. A secret that was committed and later deleted or replaced is reported, even though the file is no longer there:
 
 ```
-  SECRET github-pat [history] old/.env:1 CONFIRMED (95%) ghp_************************************ (len=40)
+  SECRET github-pat [history] old/.env:1 CONFIRMED (95%) **************************************** (len=40)
 ```
 
 - A finding from history is marked `[history]` in the terminal, plain output and TUI. In JSON its `commit` field holds the full commit SHA, and its description ends with `[found in git history, commit <first 12 characters of the SHA>; the file and line are as of that commit]`.
@@ -1515,18 +1567,18 @@ $ zeppelin clean --dry-run
 Root: /path/to/repo
 
 Invalid (1) — rejected by the allow-list engine, suppresses nothing
-  - email  jan.*******************  in .zeppelin-allow (entry 6) — has no reason (mandatory)
+  - email  ***********************  in .zeppelin-allow (entry 6) — has no reason (mandatory)
 
 Duplicate (1) — same rule, match and scope as a retained entry
-  - bsn  1234*****  in .zeppelin-allow (entry 2)
-      kept: bsn  1234*****  in .zeppelin-allow (entry 1)
+  - bsn  *********  in .zeppelin-allow (entry 2)
+      kept: bsn  *********  in .zeppelin-allow (entry 1)
 
 Subsumed (1) — a retained entry covers strictly more
-  - bsn  1234*****  path=data/seed.csv  in .zeppelin-allow (entry 4)
-      covered by: bsn  1234*****  in .zeppelin-allow (entry 1)
+  - bsn  *********  path=data/seed.csv  in .zeppelin-allow (entry 4)
+      covered by: bsn  *********  in .zeppelin-allow (entry 1)
 
 Stale (1) — covers no finding in this scan
-  - bsn  9999*****  in .zeppelin-allow (entry 5)
+  - bsn  *********  in .zeppelin-allow (entry 5)
 
 DRY RUN — would remove 4 entries. 2 entries retained. No file was modified.
 ```
@@ -1680,8 +1732,8 @@ $ zeppelin clean --org-config ../org-config --dry-run
 Root: /path/to/repo
 
 Org-subsumed (1) — an org-level allow entry covers strictly more
-  - aws-account-id  1234********  path=src/  in .zeppelin-allow (entry 1)
-      covered by: aws-account-id  1234********  (repo-wide)  in the org allow list
+  - aws-account-id  ************  path=src/  in .zeppelin-allow (entry 1)
+      covered by: aws-account-id  ************  (repo-wide)  in the org allow list
   These findings are now suppressed only while --org-config is supplied:
   a 'zeppelin scan' without it has nothing left covering them.
 
@@ -2606,7 +2658,7 @@ brew install gitleaks   # macOS
 zeppelin scan . --disable-plugin gitleaks
 ```
 
-When gitleaks is disabled, `secrets_regex` still runs and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies. The two plugins are complementary — gitleaks adds extensive provider-specific prefix rules on top of what `secrets_regex` provides.
+When gitleaks is disabled, `secrets_regex` still runs and covers connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs without any external dependencies. The two plugins are complementary — gitleaks adds extensive provider-specific prefix rules on top of what `secrets_regex` provides.
 
 ### "I want to scan only specific file types"
 
@@ -2781,7 +2833,7 @@ Findings are displayed in a table with the following columns:
 | File:Line | File path and line number. Long paths are truncated (see below) |
 | Trust | `CONFIRMED`, `REVIEW`, or `LOW` |
 | Confidence | Confidence percentage |
-| Match | The matched value, masked by default |
+| Match | The matched value, masked by default (see [How much of a match is shown](#non-interactive---non-interactive)); `m` shows it in full |
 
 The default sort order is Category ascending: RED-category findings (SECRET, PII) first, then AMBER (INFRASTRUCTURE), then by file path within each group. The Category column header shows `▲` from the moment the screen opens. To change the sort interactively, use sort mode (see [Sort mode](#sort-mode) below).
 
@@ -2949,7 +3001,7 @@ The dialog overlay looks like this:
 ```
 ┌─ Allow-list ──────────────────────────────────────┐
 │                                                   │
-│  Finding: BSN "1234****" in src/[..]/users.csv:3  │
+│  Finding: bsn "12*******" in src/[..]/users.csv:3 │
 │                                                   │
 │  Reason (required):                               │
 │    > Test fixture with synthetic data             │
@@ -3032,19 +3084,19 @@ The screen lists all allow entries found in `.zeppelin-allow` files under the sc
 │  12 entries across 3 files │ 2 stale │ 1 inline                         │
 │                                                                         │
 │  ▸ .zeppelin-allow  (project root)                         3 entries    │
-│      bsn         1234****   "Test fixture with syn..."     LOCAL        │
-│      email       jan@****   "RFC 2606 reserved dom..."     LOCAL        │
-│    ⚠ phone       +31 6****  "Old test phone number"   LOCAL ⚠ STALE     │
+│      bsn         *********  "Test fixture with syn..."     LOCAL        │
+│      email       *********  "RFC 2606 reserved dom..."     LOCAL        │
+│    ⚠ phone       *********  "Old test phone number"   LOCAL ⚠ STALE     │
 │                                                                         │
 │  ▸ src/tests/.zeppelin-allow                               2 entries    │
-│      ssn         123-4****  "Anonymized test fixtu..."     LOCAL        │
-│      bsn         9876****   "Synthetic BSN for int..."     LOCAL        │
+│      ssn         *********  "Anonymized test fixtu..."     LOCAL        │
+│      bsn         *********  "Synthetic BSN for int..."     LOCAL        │
 │                                                                         │
 │  ▸ Inline source comments (read-only)                      1 entries    │
-│      private-ip  10.0.****  "VPC CIDR, dev only"   main.tf:2  INLINE   │
+│      private-ip  *********  "VPC CIDR, dev only"   main.tf:2  INLINE   │
 │                                                                         │
 ├─────────────────────────────────────────────────────────────────────────┤
-│  Entry: bsn "1234****" — reason: "Test fixture with synthetic data"     │
+│  Entry: bsn "*********" — reason: "Test fixture with synthetic data"    │
 ├─────────────────────────────────────────────────────────────────────────┤
 │  ↑↓ Navigate │ Space Select │ R Same rule │ S Stale │ D Delete selected │
 │  e Edit reason │ d Delete │ m Unmask │ r Re-scan │ Esc Menu │ q Quit    │
@@ -3057,7 +3109,7 @@ The screen lists all allow entries found in `.zeppelin-allow` files under the sc
 |--------|-------------|
 | (icon) | `*` when the row is in the bulk-selection set, `⚠` for stale, `*⚠` when both |
 | Rule | Rule ID of the allow entry |
-| Match | Matched value, masked by default |
+| Match | Matched value, shown as asterisks only by default; `m` shows it in full |
 | Reason | Truncated reason text |
 | Scope | The `path` field if set, otherwise `—` (entire project). For inline entries: the source file and line number |
 | Source | Origin of the entry: `LOCAL` for repo allow-list entries, `LOCAL ⚠ STALE` for local entries that no longer match any finding, `LOCAL ✗ INVALID` for local entries the scanner skips as invalid (the detail bar says why; they suppress nothing and count as stale for `S`; adding a missing reason with `e` makes the entry live and the label goes away, while an entry whose `reason` is not a quoted string must be fixed in the file by hand, and `e` refuses it), `ORG` for org-level entries, `INLINE` for inline source comments |
@@ -3140,9 +3192,9 @@ For non-interactive `zeppelin scan` output, the summary line appears at the bott
 
 ```
   Category  Rule         File                    Trust      Confidence  Match
-  SECRET    conn-string  config/.env:5           CONFIRMED  92%         post****
-  PII       email        csv/users.csv:2         CONFIRMED  95%         jan@****
-  PII       bsn          csv/users.csv:2         REVIEW     72%         1234****
+  SECRET    conn-string  config/.env:5           CONFIRMED  92%         ****************
+  PII       email        csv/users.csv:2         CONFIRMED  95%         jan.************
+  PII       bsn          csv/users.csv:2         REVIEW     72%         12*******
 
   TLP: RED │ 12 active, 5 accepted, 3 suppressed
 ```

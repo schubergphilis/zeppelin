@@ -8,9 +8,9 @@ Scan a repository for secrets, PII, and sensitive infrastructure details before 
   Findings: 3 active, 0 allowed, 1 suppressed
 
   Category    Rule        File                  Confidence  Match
-  PII         credit_card data/seed.csv:12      95%         4111****
-  PII         email       tests/fixtures.py:5   95%         test****
-  SECRET      github-pat  .env:1                95%         ghp_****
+  PII         credit_card data/seed.csv:12      95%         ****************
+  PII         email       tests/fixtures.py:5   95%         test************
+  SECRET      github-pat  .env:1                95%         ****************************************
 ```
 
 | Level | Meaning |
@@ -40,6 +40,8 @@ Replace `v4.0.0` with the [release tag](https://github.com/schubergphilis/zeppel
 ```bash
 python -m spacy download en_core_web_lg
 ```
+
+A scan never downloads the model. When it is missing, the scan stops with exit code 255 and prints this command.
 
 **3. Install gitleaks:**
 
