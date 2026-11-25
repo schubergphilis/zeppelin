@@ -49,7 +49,7 @@ A file is an allow file when its bytes decode as UTF-8, parse as TOML, the top-l
 | Directory with that name | not read as a file | Loaders report "cannot be read", as they report an `OSError` today. Files inside it are ordinary files. |
 | Symlink with that name | scan: never read. Loaders: followed | Unchanged. Discovery keeps regular files only. The loaders use a plain `open`, so they follow the link and use its entries when the target is an allow file. The next change refuses it. |
 
-What stays possible inside an allow file: anything within the `allow` array is not scanned, whether a valid entry's `match` or an invalid entry's unknown key. That is the trust the issue grants a reviewed file, and an invalid entry is named in a warning on every scan.
+What stays possible inside an allow file: anything within the `allow` array is not scanned, whether a valid entry's `match` or an invalid entry's unknown key, and neither are comments. A file of this name that holds only comments is therefore skipped as well (a commented-out `.env` saved under this name would not be reported). Requiring an `allow` key would not close that: one valid entry next to the same comments passes. It would only add a warning for a marker file or a template. That is the trust the issue grants a reviewed file, and an invalid entry is named in a warning on every scan.
 
 Alternative considered: require every array member to be a valid entry. Rejected for the double-warning reason above, and because it would make the scan's file set depend on the entry rules that the lower pull request of this stack is still changing.
 
@@ -73,7 +73,7 @@ Where it appears: stderr, in every output format (unchanged channel, `ScanResult
 
 `zeppelin.cache.parse_cache_file(data: bytes) -> tuple[dict[str, dict[str, CacheEntry]], int] | None` returns `None` when the bytes are not a cache in the current format, else the entries that validate and the number that were rejected. `is_cache_file(data: bytes) -> bool` is true when the result is not `None` and nothing was rejected. `ScanCache.load` reads the file as before (descriptor-relative, no symlink) and builds itself from `parse_cache_file`.
 
-"A cache in the current format": UTF-8 JSON without a repeated object key at any level; a top-level object with exactly `version` and `entries`; `version` is the integer `_CACHE_VERSION` (not `true`, not `2.0`); `entries` is an object. "Valid cache": in addition every file maps to an object of plugin entries and every entry passes `_entry_from_dict` (`cache-entry-validation`).
+"A cache in the current format": UTF-8 JSON without a repeated object key at any level; a top-level object with exactly `version` and `entries`; `version` is the integer `_CACHE_VERSION` (not `true`, not `2.0`); `entries` is an object. "Valid cache": in addition every file maps to a non-empty object of plugin entries and every entry passes `_entry_from_dict` (`cache-entry-validation`). An empty object counts as a rejected entry: the scanner never writes one, and its key would be text that no validation looks at.
 
 The whole decision is wrapped the way the loader is today: any exception while decoding or parsing (`RecursionError` for `[` repeated 200000 times, `MemoryError`) means "not a cache". The decision now runs during discovery for a file of this name in any directory, so it must not raise.
 
@@ -81,7 +81,7 @@ Repeated keys must be refused: `{"version": 2, "entries": {<anything>}, "entries
 
 Both functions judge entries against the plugin registry (`declared_public_keys`), exactly as the loader does today, so they must be called after plugins are registered. The scanner calls them inside `Scanner.scan`, where the registry is the one the scan runs with (the CLI and the TUI call `discover_plugins()` before they build a scanner); the docstring of `is_cache_file` says so. Checked on a cache written by the CLI: fewer entries validate before `discover_plugins()` than after.
 
-The loader's own messages change level. Today it warns for an unreadable file and for rejected entries and logs a version mismatch at info level. The scan now warns once for every file of this name that is not a valid cache, so the loader logs all three at info level; otherwise a root cache that is not valid would get two warning lines. The loader's warnings about a path that is not a regular file (`cache-file-safety`) are a different case and stay.
+The loader's own messages change level. Today it warns for a file that does not parse and for rejected entries, and logs a version mismatch at info level. The scan now warns once for every file of this name that is not a valid cache, so the loader logs all three at info level; otherwise a root cache that is not valid would get two warning lines. Two loader warnings stay, because the scan says nothing in those cases: a path that is not a regular file (`cache-file-safety`), and a file the operating system will not let it read (the scan keeps such a file in its file set without a line of its own).
 
 The loader stays tolerant of rejected entries (`json-persistence`: "one corrupt entry does not discard others"), so three outcomes exist:
 
@@ -142,7 +142,7 @@ The decision depends only on the file's bytes and on the code. A skipped file is
 
 ### 6. Performance
 
-The check reads and parses a file only when its name is one of the two, so a normal repository pays for its allow files and its cache file and nothing else. Parsing this repository's allow file (646 entries, 115 kB) takes about 6 ms; it is parsed once more per scan than before. The root cache is validated once more per scan than before (discovery, then the loader). Measured during implementation on this repository's cache and recorded in the task list; if it is more than a few percent of a cached scan, the scanner hands the discovery result to the loader instead of parsing twice.
+The check reads and parses a file only when its name is one of the two, so a normal repository pays for its allow files and its cache file and nothing else. Parsing this repository's allow file (646 entries, 115 kB) takes about 6 ms; it is parsed once more per scan than before. The root cache is validated once more per scan than before (discovery, then the loader): 14 ms for this repository's 1.8 MB cache, against 1.3 s for a fully cached scan. Together that is about 1.5 % of the fastest scan this repository has, so the scanner does not hand the discovery result to the loader; it parses twice.
 
 ### 7. User-visible output
 

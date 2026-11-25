@@ -33,6 +33,7 @@ from zeppelin.allow_entries import (
     read_existing_keys,
     redact_match,
 )
+from zeppelin.allowlist import NOT_AN_ALLOW_FILE
 from zeppelin.config import (
     CommandLineOverrides,
     MultiRootError,
@@ -578,7 +579,9 @@ def scan(
 
     if result.allow_errors:
         for err_path, err_msg in result.allow_errors:
-            click.echo(f"Warning: Failed to parse {printable_path(err_path)}: {err_msg}", err=True)
+            click.echo(
+                f"Warning: {NOT_AN_ALLOW_FILE % (printable_path(err_path), err_msg)}", err=True
+            )
 
     # One stderr line covers every output format — keeps stdout (JSON) parseable.
     if result.plugins_skipped:
@@ -1719,7 +1722,7 @@ def _print_org_parse_error(plan: CleanupPlan) -> None:
         return
     file, message = plan.org_parse_error
     print()
-    print("Could not parse the org allow file — no org entry was used as a subsumer:")
+    print("The org allow file is not a Zeppelin allow file — no org entry was used as a subsumer:")
     print(f"  - {printable_path(file)} — {message}")
 
 
@@ -1736,8 +1739,12 @@ def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> Non
 
     if plan.parse_errors:
         print()
-        errors = _plural(len(plan.parse_errors), "allow file", "allow files")
-        print(f"Could not parse {errors} — left unchanged:")
+        errors = _plural(
+            len(plan.parse_errors),
+            "file is not a Zeppelin allow file",
+            "files are not Zeppelin allow files",
+        )
+        print(f"{errors} — left unchanged:")
         for file, message in plan.parse_errors:
             print(f"  - {printable_path(file)} — {message}")
 

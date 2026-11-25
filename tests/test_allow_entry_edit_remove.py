@@ -460,13 +460,11 @@ class TestLayoutsThatWork:
         assert [e["rule_id"] for e in _parsed(nested)] == ["rule-a", "rule-c"]
         assert root_file.read_bytes() == root_before
 
-    def test_top_level_keys_before_the_entries_are_kept(self, tmp_path):
-        allow_file = _write(tmp_path, f"schema = 1\n\n{_A}\n{_C}")
-        entries = load_allow_entries(tmp_path)
+    def test_top_level_key_before_the_entries_makes_it_not_an_allow_file(self, tmp_path):
+        """SPEC allow-file-recognition: none of its entries is loaded, so none is edited."""
+        _write(tmp_path, f"schema = 1\n\n{_A}\n{_C}")
 
-        remove_entry(entries[0])
-
-        assert allow_file.read_bytes().decode("utf-8") == f"schema = 1\n\n{_C}"
+        assert load_allow_entries(tmp_path) == []
 
 
 _INLINE = (
@@ -529,9 +527,11 @@ class TestLayoutsThatAreRefused:
     @pytest.mark.parametrize("table", ["[settings]", "[[settings]]", "[settings.owner]"])
     def test_table_that_is_not_an_entry_after_the_entries_is_named(self, tmp_path, table):
         """Cutting the last entry's block would take the table with it."""
-        allow_file = _write(tmp_path, f"{_A}\n{_C}\n{table}\nname = 'Exampleco'\n")
-        before = allow_file.read_bytes()
+        allow_file = _write(tmp_path, f"{_A}\n{_C}")
         entries = load_allow_entries(tmp_path)
+        # Added after loading: a file holding the table at load time is not an allow file.
+        _write(tmp_path, f"{_A}\n{_C}\n{table}\nname = 'Exampleco'\n")
+        before = allow_file.read_bytes()
         said = r"\.zeppelin-allow holds a table that is not an allow entry \(settings\)"
 
         for entry in entries:
@@ -718,8 +718,10 @@ class TestCommentShapedLinesInsideAString:
 
     def test_value_above_the_first_entry_is_kept_whole(self, tmp_path, between):
         note = "note = '''\nplaceholder-head\n# placeholder-tail-9f8e7d'''\n"
-        allow_file = _write(tmp_path, f"{note}{between}{_B}\n{_C}")
+        allow_file = _write(tmp_path, f"{between}{_B}\n{_C}")
         entries = load_allow_entries(tmp_path)
+        # Added after loading: a file holding the key at load time is not an allow file.
+        _write(tmp_path, f"{note}{between}{_B}\n{_C}")
 
         remove_entry(entries[0])
 

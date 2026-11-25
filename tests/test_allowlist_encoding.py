@@ -542,7 +542,7 @@ class TestTuiParseErrorWarningBanners:
                 assert warning.display is True
                 text = str(warning.render())
                 assert "1" in text
-                assert "could not be parsed" in text
+                assert "file is not a valid allow file" in text
 
         asyncio.run(_test())
 
@@ -587,6 +587,36 @@ class TestTuiParseErrorWarningBanners:
                 assert warning.display is True
                 text = str(warning.render())
                 assert "2" in text
+
+        asyncio.run(_test())
+
+    def test_banner_for_valid_toml_that_is_not_an_allow_file(self, tmp_path):
+        """SPEC allow-file-recognition: banner for valid TOML that is not an allow file."""
+        import asyncio
+
+        from textual.widgets import Static
+
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.scanner import Scanner
+
+        (tmp_path / ".zeppelin-allow").write_text(
+            'title = "accepted"\n\n'
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "Test fixture"\n'
+        )
+        config = ZeppelinConfig(plugins_enabled=["regex_pii"])
+        result = Scanner(config, cache_mode="off").scan(tmp_path)
+        expected = "Warning: 1 .zeppelin-allow file is not a valid allow file"
+
+        async def _test():
+            for app, widget in (
+                (self._make_results_app(tmp_path, result), "#allow-error-warning"),
+                (self._make_allowmgmt_app(tmp_path, result), "#allowmgmt-allow-error-warning"),
+            ):
+                async with app.run_test(headless=True) as pilot:
+                    await pilot.pause()
+                    warning = app.screen.query_one(widget, Static)
+                    assert warning.display is True
+                    assert expected in str(warning.render())
 
         asyncio.run(_test())
 

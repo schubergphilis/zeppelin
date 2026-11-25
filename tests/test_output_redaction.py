@@ -1094,6 +1094,33 @@ class TestStaleCacheIsNotReplayed:
             main, ["scan", str(repo), "--non-interactive", "--format", "json", "--show-suppressed"]
         )
 
+    @staticmethod
+    def _by_id(run, *, in_cache_file: bool = False):
+        """Findings of *run*, in or outside the cache file, ordered by id.
+
+        A cache holding entries the scanner could not have written is not a
+        valid cache, so the run that meets it scans it as an ordinary file.
+        (Order differs between a cold and a warm cache, hence by id.)
+        """
+        payload = json.loads(run.stdout)
+        return sorted(
+            (
+                f
+                for f in payload["findings"] + payload["suppressed"]
+                if (f["file_path"] == ".zeppelin-cache.json") == in_cache_file
+            ),
+            key=lambda f: f["id"],
+        )
+
+    def _assert_reported_once_then_clean(self, repo: Path, second) -> None:
+        cache_path = repo / ".zeppelin-cache.json"
+        assert self._by_id(second, in_cache_file=True)
+        third = self._scan_with_cache(repo)
+        assert self._by_id(third, in_cache_file=True) == []
+        assert self._by_id(third) == self._by_id(second)
+        assert self.STALE not in cache_path.read_text()
+        assert "stalecachehost" not in cache_path.read_text()
+
     @pytest.mark.parametrize(
         "old_versions",
         [
@@ -1139,13 +1166,8 @@ class TestStaleCacheIsNotReplayed:
             _assert_no_needle("stderr", second.stderr, [needle])
 
         # Same findings as the clean run: the stale entries changed nothing.
-        # (Order differs between a cold and a warm cache, so compare by id.)
-        def by_id(run):
-            payload = json.loads(run.stdout)
-            return sorted(payload["findings"] + payload["suppressed"], key=lambda f: f["id"])
-
-        assert by_id(second) == by_id(first)
-        for f in by_id(second):
+        assert self._by_id(second) == self._by_id(first)
+        for f in self._by_id(second):
             if f["category"] == "secret":
                 assert not HOST_DERIVED_KEYS & set(f["metadata"]), f
 
@@ -1155,8 +1177,7 @@ class TestStaleCacheIsNotReplayed:
             for plugin, old in old_versions.items():
                 if plugin in plugins:
                     assert plugins[plugin]["plugin_version"] != old
-        assert self.STALE not in cache_path.read_text()
-        assert "stalecachehost" not in cache_path.read_text()
+        self._assert_reported_once_then_clean(repo, second)
 
     def test_entries_of_the_same_version_with_positional_keys_are_rescanned(self, repo):
         """A cache entry of the *current* versions holding undeclared keys.
@@ -1193,15 +1214,10 @@ class TestStaleCacheIsNotReplayed:
             _assert_no_needle("stdout", second.stdout, [needle])
             _assert_no_needle("stderr", second.stderr, [needle])
 
-        def by_id(run):
-            payload = json.loads(run.stdout)
-            return sorted(payload["findings"] + payload["suppressed"], key=lambda f: f["id"])
-
-        assert by_id(second) == by_id(first)
-        for f in by_id(second):
+        assert self._by_id(second) == self._by_id(first)
+        for f in self._by_id(second):
             assert not POSITIONAL_KEYS & set(f["metadata"])
-        assert self.STALE not in cache_path.read_text()
-        assert "stalecachehost" not in cache_path.read_text()
+        self._assert_reported_once_then_clean(repo, second)
 
 
 # ---------------------------------------------------------------------------

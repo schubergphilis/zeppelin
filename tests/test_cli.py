@@ -5036,6 +5036,43 @@ class TestCleanOrgSubsumption:
         assert repo_allow.read_bytes() == repo_before
         assert org_allow.read_bytes() == org_before
 
+    def test_org_file_that_is_not_an_allow_file_subsumes_nothing(self, runner, tmp_path):
+        """SPEC cleanup-org-subsumption: an org file that is not an allow file subsumes nothing."""
+        repo = tmp_path / "repo"
+        org_dir = tmp_path / "org"
+        allow_file = _write_allow(
+            repo,
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\npath = "src/"\n'
+            'reason = "would be org-subsumed if the org file were an allow file"\n',
+        )
+        before = allow_file.read_bytes()
+        org_allow = _write_allow(
+            org_dir,
+            'version = 1\n\n[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\n'
+            'reason = "org-wide"\n',
+        )
+
+        scan_result = _result(
+            TLPLevel.GREEN,
+            plugins_ran=["regex_pii"],
+            pre_dedup_findings=[
+                _finding(
+                    rule_id="bsn",
+                    category=Category.PII,
+                    match="123456782",
+                    file_path="src/data/persons.csv",
+                )
+            ],
+        )
+        with patch("zeppelin.cli.Scanner", _mock_scanner(scan_result)):
+            result = runner.invoke(main, ["clean", str(repo), "--org-config", str(org_dir)])
+
+        assert result.exit_code == 0
+        assert allow_file.read_bytes() == before
+        assert "Org-subsumed" not in result.output
+        assert "The org allow file is not a Zeppelin allow file" in result.output
+        assert f"{org_allow} — 1 top-level key other than 'allow' (vers***)" in result.output
+
     def test_invalid_org_allow_file_reports_parse_error_and_retains_entries(
         self, runner, tmp_path
     ):
@@ -5238,7 +5275,7 @@ class TestCleanOrgSubsumption:
 
         assert result.exit_code == 0
         assert "No .zeppelin-allow files found." in result.output
-        assert "Could not parse the org allow file" in result.output
+        assert "The org allow file is not a Zeppelin allow file" in result.output
         assert str(org_dir / ".zeppelin-allow") in result.output
 
 
@@ -6009,8 +6046,10 @@ class TestCleanReportOutput:
         assert "Removed 1 entry" in result.output
         assert allow_file.read_text() == self._TAILED_ENTRY
 
-    def test_table_after_the_entries_is_skipped_and_named(self, runner, tmp_path):
-        """Cutting the last entry's block would take the other table with it."""
+    def test_file_with_a_table_after_the_entries_is_not_an_allow_file(self, runner, tmp_path):
+        """SPEC cleanup-file-preservation: a file that holds another table when
+        it is read is not an allow file, so none of its entries is loaded.
+        """
         allow_file = _write_allow(
             tmp_path,
             '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "stale"\n\n'
@@ -6028,9 +6067,10 @@ class TestCleanReportOutput:
         )
 
         assert result.exit_code == 0
-        assert "Skipped 1 allow file" in result.output
-        assert "holds a table that is not an allow entry (settings)" in result.output
-        assert "Removed 0 of 1 entries" in result.output
+        assert "1 file is not a Zeppelin allow file — left unchanged:" in result.output
+        assert "1 top-level key other than 'allow' (sett****)" in result.output
+        assert "Skipped" not in result.output
+        assert "Removed" not in result.output
         assert allow_file.read_bytes() == before
 
 

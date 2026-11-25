@@ -503,7 +503,9 @@ class TestCacheContentCannotCrashTheScan:
 
     def test_cli_exit_code_is_the_tlp_code(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        (repo / ".zeppelin.toml").write_text('plugins_enabled = ["secrets_regex"]\n')
+        # One regex plugin: the file is scanned as content, and presidio_pii
+        # needs minutes for 200000 brackets in a file of any name.
+        (repo / ".zeppelin.toml").write_text('[plugins]\nenabled = ["secrets_regex"]\n')
         (repo / CACHE_FILENAME).write_bytes(b"[" * 200_000)
         run = CliRunner().invoke(main, ["scan", str(repo), "--non-interactive"])
         assert run.exit_code == 2, run.output

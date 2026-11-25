@@ -372,7 +372,7 @@ class TestReadExistingKeys:
         allow_file = tmp_path / ".zeppelin-allow"
         allow_file.write_text('[[allow]]\nmatch = "unterminated\n', encoding="utf-8")
         assert read_existing_keys(allow_file) == set()
-        assert "will not be de-duplicated" in caplog.text
+        assert "is not a Zeppelin allow file, so its entries are not used" in caplog.text
 
 
 # ---------------------------------------------------------------------------

@@ -131,16 +131,11 @@ class TestScannerCacheIntegration:
         """
         repo = _make_repo(
             tmp_path,
-            {
-                "app.py": "test@real.com",
-                f"src/connectors/{CACHE_FILENAME}": (
-                    '{"entries": {"data.csv": {"regex_pii": '
-                    '{"file_hash": "abc", "plugin_version": "1.0.0", '
-                    '"findings": [{"match": "secret@corp.com"}]}}}}'
-                ),
-            },
+            {"app.py": "test@real.com", "src/connectors/data.csv": "secret@corp.com"},
         )
         config = ZeppelinConfig(plugins_enabled=["regex_pii"])
+        _scanner(config, "auto").scan(repo / "src" / "connectors")
+        assert "secret@corp.com" in (repo / "src" / "connectors" / CACHE_FILENAME).read_text()
 
         result = _scanner(config, "auto").scan(repo)
         cache_findings = [f for f in result.findings if CACHE_FILENAME in f.file_path]

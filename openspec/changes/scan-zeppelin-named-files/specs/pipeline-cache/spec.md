@@ -15,7 +15,7 @@ A file is a valid cache only when ALL of the following hold:
 - it is UTF-8 JSON, with no object key repeated at any level;
 - its top level is an object with exactly the keys `version` and `entries`;
 - `version` is the integer of the current format;
-- `entries` maps each file path to an object that maps each plugin name to an entry;
+- `entries` maps each file path to a non-empty object that maps each plugin name to an entry (the scanner never writes a file without an entry, and an empty object would leave its key as text nothing validates);
 - every entry passes `cache-entry-validation`. One rejected entry makes the whole file not a valid cache. Entry validation depends on the registered plugins, so a cache written with a plugin that is not registered now is not a valid cache.
 
 No content SHALL make the decision raise: a file the parser cannot handle (nesting that exhausts the recursion limit, a file too large for memory) is not a valid cache, as `json-persistence` already requires of the loader.
@@ -67,7 +67,7 @@ A valid cache is not proof that the scanner wrote it (`untrusted-cache`). Its fi
 
 #### Scenario: extra content next to a valid cache makes it not a cache
 
-- GIVEN a file that is a valid cache except for one of: a third top-level key, a repeated `entries` key whose first value holds a credential, an entry with an extra field, or a finding whose confidence is a string
+- GIVEN a file that is a valid cache except for one of: a third top-level key, a repeated `entries` key whose first value holds a credential, a file path that maps to an empty object, an entry with an extra field, or a finding whose confidence is a string
 - WHEN a scan runs
 - THEN the file is scanned as ordinary content
 

@@ -100,6 +100,12 @@ def _finding_in_scope(finding: Finding, scope_path: str | None) -> bool:
     return finding.display_path == scope_path
 
 
+def _allow_errors_warning(count: int) -> str:
+    """Banner text for ``.zeppelin-allow`` files that are not allow files."""
+    what = "file is not a valid allow file" if count == 1 else "files are not valid allow files"
+    return f"Warning: {count} .zeppelin-allow {what}; no entry of such a file is used"
+
+
 def _truncate_path(path: str, line: int | None) -> str:
     """Produce a truncated file:line string for compact display.
 
@@ -673,10 +679,8 @@ class ResultsScreen(ZeppelinScreen):
 
     def on_mount(self) -> None:
         if self.result.allow_errors:
-            n = len(self.result.allow_errors)
-            plural = "s" if n != 1 else ""
             warning = self.query_one("#allow-error-warning", Static)
-            warning.update(f"Warning: {n} .zeppelin-allow file{plural} could not be parsed")
+            warning.update(_allow_errors_warning(len(self.result.allow_errors)))
             warning.display = True
 
         if self.result.plugins_skipped:
@@ -1812,9 +1816,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         """
         warnings: list[str] = []
         if self.result.allow_errors:
-            n = len(self.result.allow_errors)
-            plural = "s" if n != 1 else ""
-            warnings.append(f"Warning: {n} .zeppelin-allow file{plural} could not be parsed")
+            warnings.append(_allow_errors_warning(len(self.result.allow_errors)))
         invalid = sum(1 for entry in self._entries if entry.invalid is not None)
         if invalid:
             what = (

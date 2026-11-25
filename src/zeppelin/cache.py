@@ -72,6 +72,7 @@ _FINDING_KEYS = frozenset(
     }
 )
 _ENTRY_KEYS = frozenset({"file_hash", "plugin_version", "config_hash", "findings"})
+_TOP_LEVEL_KEYS = frozenset({"version", "entries"})
 
 
 @dataclass(slots=True)
@@ -160,47 +161,27 @@ class ScanCache:
     def load(cache_path: Path) -> "ScanCache":
         """Load a cache from JSON. Returns an empty cache on any error.
 
-        An entry is loaded only if it passes ``_entry_from_dict``; a rejected
-        entry is dropped whole, so its file is rescanned rather than replayed
-        with some of its findings missing.
+        What a cache is and which entries are valid is ``parse_cache_file``'s
+        decision. A rejected entry is dropped whole, so its file is rescanned
+        rather than replayed with some of its findings missing.
         """
         cache = ScanCache()
-        # The file is untrusted: no content may crash the scan (deep nesting
-        # raises RecursionError, a huge file MemoryError), so anything that
-        # goes wrong discards the whole cache and every file is rescanned.
         try:
             data = _read_regular_file(cache_path)
-            if data is None:
-                return cache
-            raw = json.loads(data.decode("utf-8"))
         except Exception:
             logger.warning("Could not read cache file %s — starting fresh", cache_path)
-            return ScanCache()
-
-        if not isinstance(raw, dict) or raw.get("version") != _CACHE_VERSION:
-            logger.info("Cache version mismatch — starting fresh")
             return cache
-
-        entries = raw.get("entries", {})
-        if not isinstance(entries, dict):
+        if data is None:
             return cache
-
-        rejected = 0
-        for file_path, plugins in entries.items():
-            if not isinstance(plugins, dict):
-                rejected += 1
-                continue
-            for plugin_name, entry_data in plugins.items():
-                try:
-                    entry = _entry_from_dict(file_path, plugin_name, entry_data)
-                except Exception:
-                    entry = None
-                if entry is None:
-                    rejected += 1
-                    continue
-                cache._entries.setdefault(file_path, {})[plugin_name] = entry
+        # Info, not warning: the scan warns once for a file with this name
+        # that is not a valid cache, and a second line would say the same.
+        parsed = parse_cache_file(data)
+        if parsed is None:
+            logger.info("%s is not a cache in the current format — starting fresh", cache_path)
+            return cache
+        cache._entries, rejected = parsed
         if rejected:
-            logger.warning(
+            logger.info(
                 "Ignored %d invalid cache entries in %s; those files are rescanned",
                 rejected,
                 cache_path,
@@ -234,6 +215,78 @@ class ScanCache:
             )
         except Exception:
             logger.warning("Failed to write cache file %s", cache_path, exc_info=True)
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object, refusing a repeated key.
+
+    ``json`` keeps the last value of a repeated key, so the first could hold
+    anything and never be seen by validation.
+    """
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("repeated key")
+    return obj
+
+
+def parse_cache_file(data: bytes) -> tuple[dict[str, dict[str, CacheEntry]], int] | None:
+    """Return the valid entries of a cache in the current format and how many were rejected.
+
+    ``None`` when *data* is not a cache in the current format: not UTF-8 JSON,
+    a repeated key, a top level other than exactly ``version`` and
+    ``entries``, or another version. This and ``_entry_from_dict`` are the one
+    definition the loader and ``is_cache_file`` share.
+
+    The file is untrusted: no content may crash the scan (deep nesting raises
+    RecursionError, a huge file MemoryError), so anything that goes wrong
+    while parsing means "not a cache".
+    """
+    try:
+        raw = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys)
+    except Exception:
+        return None
+    if not isinstance(raw, dict) or raw.keys() != _TOP_LEVEL_KEYS:
+        return None
+    version = raw["version"]
+    if type(version) is not int or version != _CACHE_VERSION:
+        return None
+    if not isinstance(raw["entries"], dict):
+        return None
+
+    entries: dict[str, dict[str, CacheEntry]] = {}
+    rejected = 0
+    for file_path, plugins in raw["entries"].items():
+        # The scanner never writes a file without an entry: an empty object
+        # would be a key of free text that no validation looks at.
+        if not isinstance(plugins, dict) or not plugins:
+            rejected += 1
+            continue
+        for plugin_name, entry_data in plugins.items():
+            try:
+                entry = _entry_from_dict(file_path, plugin_name, entry_data)
+            except Exception:
+                entry = None
+            if entry is None:
+                rejected += 1
+                continue
+            entries.setdefault(file_path, {})[plugin_name] = entry
+    return entries, rejected
+
+
+def is_cache_file(data: bytes) -> bool:
+    """Whether *data* is a valid Zeppelin cache: current format, no entry rejected.
+
+    The scan leaves a ``.zeppelin-cache.json`` out only when this says yes.
+    One rejected entry is enough for no: whatever made it invalid is content
+    the scanner did not write. A yes is not proof the scanner wrote the file;
+    a finding's ``match`` and the other strings of a well-formed entry are
+    free text.
+
+    Entry validation checks a finding's metadata against what its plugin
+    declares, so call this with the plugins registered that the scan runs with.
+    """
+    parsed = parse_cache_file(data)
+    return parsed is not None and parsed[1] == 0
 
 
 @contextmanager
