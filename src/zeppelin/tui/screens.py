@@ -2296,7 +2296,11 @@ class AllowListManagementScreen(ZeppelinScreen):
             try:
                 file_deleted = remove_entry(entry)
             except ValueError as exc:
-                self.notify(f"Cannot remove this entry: {exc}", severity="warning", markup=False)
+                self.notify(
+                    terminal_safe(f"Cannot remove this entry: {exc}"),
+                    severity="warning",
+                    markup=False,
+                )
                 return
             self._entries.remove(entry)
             shift_positions(self._entries, [entry])
@@ -2370,7 +2374,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             for file in (*applied.skipped, *applied.failed):
                 source = printable_path(file.entries[0].source_file_rel)
                 self.notify(
-                    f"Nothing removed from {source}: it {file.detail}",
+                    terminal_safe(f"Nothing removed from {source}: it {file.detail}"),
                     severity="warning",
                     markup=False,
                 )

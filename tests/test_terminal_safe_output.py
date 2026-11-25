@@ -781,6 +781,34 @@ class TestTerminalUI:
 
         _run(_test())
 
+    def test_invalid_entry_with_a_hostile_key(self, tmp_path):
+        """The reason an entry is invalid quotes a key of the file."""
+        from textual.widgets import DataTable
+
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.tui.screens import AllowListManagementScreen
+
+        key = json.dumps(f"[/]{ESC}")
+        (tmp_path / ".zeppelin-allow").write_text(
+            f'[[allow]]\nrule_id = "email"\nmatch = "x"\nreason = "synthetic"\n{key} = "y"\n',
+            encoding="utf-8",
+        )
+        result = ScanResult(tlp_level=TLPLevel.GREEN)
+
+        async def _test():
+            app = _app(lambda: AllowListManagementScreen(tmp_path, ZeppelinConfig(), result))
+            async with app.run_test(headless=True, size=_SIZE) as pilot:
+                await pilot.pause()
+                assert not _raw_controls(_screen_text(app).replace("\n", ""))
+                table = app.screen.query_one("#allowmgmt-table", DataTable)
+                assert "INVALID" in str(table.get_cell("entry-0", "source"))
+                detail = _widget_text(app, "#allowmgmt-detail").split("\n")
+                assert len(detail) == 2
+                # Shown once, as text: neither read as markup nor escaped for it.
+                assert "  INVALID: has an unknown key '[/]\\x1b' (an entry takes " in detail[1]
+
+        _run(_test())
+
     def test_edit_reason_dialog(self):
         from textual.widgets import Input
 
