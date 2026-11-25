@@ -7,6 +7,7 @@ Organised into:
     _match_parser)
   - .pgpass parser tests
   - .docker/config.json parser tests
+  - .netrc parser tests
   - Plugin-level integration tests (interface, configuration, filename dispatch)
 
 All credential values, hostnames, and identifiers are synthetic.
@@ -17,10 +18,13 @@ from __future__ import annotations
 
 import base64
 import json
+import netrc
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from zeppelin.cli import main
 from zeppelin.models import Category, ScanContext, Severity
 from zeppelin.plugins.base import ScannerPlugin
 from zeppelin.plugins.credential_files import (
@@ -185,6 +189,20 @@ class TestMatchParser:
     def test_windows_style_path_pgpass(self):
         # Backslash separators must be normalised.
         assert _match_parser(r"C:\Users\alice\.pgpass") is not None
+
+    @pytest.mark.parametrize(
+        "path",
+        [".netrc", "_netrc", "home/alice/.netrc", "ci/_netrc", r"C:\Users\alice\_netrc"],
+    )
+    def test_netrc_names_matched(self, path):
+        assert _match_parser(path) is not None
+
+    @pytest.mark.parametrize(
+        "path",
+        ["notes.netrc.md", "netrc", ".netrc.bak", "docs/netrc.txt", "my.netrc", ".netrc/readme"],
+    )
+    def test_names_that_only_mention_netrc_not_matched(self, path):
+        assert _match_parser(path) is None
 
 
 # ---------------------------------------------------------------------------
@@ -642,11 +660,9 @@ class TestPluginInterface:
         assert all(p.isdigit() for p in parts)
 
     def test_version(self):
-        # 0.1.2: the SECRET findings carry no host, and the registry finding
-        # stores host[:port] instead of the Docker auths key as written.
-        # Cached findings with the old metadata must not be replayed, so the
-        # version is pinned here. Detection is unchanged.
-        assert CredentialFilesPlugin().version == "0.1.2"
+        # Pinned: cached results of .netrc files scanned before the plugin
+        # parsed them must not be replayed.
+        assert CredentialFilesPlugin().version == "0.2.0"
 
     def test_categories(self):
         plugin = CredentialFilesPlugin()
@@ -957,3 +973,515 @@ class TestDockerRegistryFindingMetadata:
         assert host.match == _REG
         assert host.metadata == {"host_class": "internal", "format": "pgpass"}
         assert "6543" not in _metadata_text(findings)
+
+
+# ---------------------------------------------------------------------------
+# .netrc parser tests — exercised via the plugin scan() API
+# ---------------------------------------------------------------------------
+
+NETRC_PW = "Zr7NetrcHeadSynthNetrcTailSynth7x"
+NETRC_ONE_LINE = f"machine api.exampleco.nl login svc_app password {NETRC_PW}\n"
+
+
+def _netrc(tmp_path: Path, content: str, name: str = ".netrc") -> list:
+    return _scan_files(tmp_path, {name: content})
+
+
+def _secrets(findings: list) -> list[tuple[str, int | None, str]]:
+    return [(f.rule_id, f.line_number, f.match) for f in findings if f.category == Category.SECRET]
+
+
+def _hosts(findings: list) -> list[tuple[int | None, str]]:
+    return [(f.line_number, f.match) for f in findings if f.rule_id == "netrc-host"]
+
+
+class TestNetrcLineLayouts:
+    """The format is a token stream: line layout carries no meaning.
+
+    Spec: netrc-detection
+    """
+
+    def test_one_line_entry(self, tmp_path):
+        findings = _netrc(tmp_path, NETRC_ONE_LINE)
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_one_keyword_per_line(self, tmp_path):
+        content = f"machine api.exampleco.nl\n  login svc_app\n  password {NETRC_PW}\n"
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [("netrc-password", 3, NETRC_PW)]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_one_token_per_line_reports_the_line_of_the_value(self, tmp_path):
+        # A regex per line sees "password" and the value on different lines.
+        content = f"machine\napi.exampleco.nl\nlogin\nsvc_app\npassword\n{NETRC_PW}\n"
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [("netrc-password", 6, NETRC_PW)]
+        assert _hosts(findings) == [(2, "api.exampleco.nl")]
+
+    def test_password_before_login(self, tmp_path):
+        content = f"machine api.exampleco.nl password {NETRC_PW} login svc_app\n"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 1, NETRC_PW)]
+
+    def test_tabs_blank_lines_and_crlf(self, tmp_path):
+        content = (
+            f"machine\tapi.exampleco.nl\r\n\r\n\tlogin\tsvc_app\r\n\tpassword\t{NETRC_PW}\r\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [("netrc-password", 4, NETRC_PW)]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_mixed_layouts_and_several_machines(self, tmp_path):
+        content = (
+            "# deploy credentials\n"
+            "machine registry.corp.exampleco.internal login deploy password FirstSynthPw1x\n"
+            "\n"
+            "machine 10.20.30.40\n"
+            "  login backup\n"
+            "  password SecondSynthPw2x\n"
+            "machine api.exampleco.nl login svc_app\n"
+            "  password\n"
+            "    ThirdSynthPw3x\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [
+            ("netrc-password", 2, "FirstSynthPw1x"),
+            ("netrc-password", 6, "SecondSynthPw2x"),
+            ("netrc-password", 9, "ThirdSynthPw3x"),
+        ]
+        assert _hosts(findings) == [
+            (2, "registry.corp.exampleco.internal"),
+            (4, "10.20.30.40"),
+            (7, "api.exampleco.nl"),
+        ]
+
+    def test_two_entries_on_one_line(self, tmp_path):
+        content = (
+            "machine db-01.corp.exampleco.internal login u password FirstSynthPw1x "
+            "machine db-04.corp.exampleco.internal login u password SecondSynthPw2x\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert [m for _, _, m in _secrets(findings)] == ["FirstSynthPw1x", "SecondSynthPw2x"]
+        assert len(_hosts(findings)) == 2
+
+    def test_default_entry_has_a_password_and_no_host(self, tmp_path):
+        content = (
+            f"machine api.exampleco.nl login svc_app password {NETRC_PW}\n"
+            "default login anonymous password FallbackSynthPw9x\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [
+            ("netrc-password", 1, NETRC_PW),
+            ("netrc-password", 2, "FallbackSynthPw9x"),
+        ]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_windows_file_name(self, tmp_path):
+        findings = _netrc(tmp_path, NETRC_ONE_LINE, name="_netrc")
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+
+    def test_keywords_in_upper_case(self, tmp_path):
+        content = f"MACHINE api.exampleco.nl LOGIN svc_app PASSWORD {NETRC_PW}\n"
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_byte_order_mark_does_not_hide_the_first_machine(self, tmp_path):
+        findings = _netrc(tmp_path, "\ufeff" + NETRC_ONE_LINE, name="_netrc")
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_tokens_no_reader_defines_are_skipped(self, tmp_path):
+        content = (
+            f"machine api.exampleco.nl port 8443 login svc_app password {NETRC_PW} force yes\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+
+
+class TestNetrcFindingShape:
+    """Rule ids, confidence and metadata follow the .pgpass findings.
+
+    Spec: netrc-detection
+    """
+
+    def test_password_finding(self, tmp_path):
+        secret = next(f for f in _netrc(tmp_path, NETRC_ONE_LINE) if f.rule_id == "netrc-password")
+        assert secret.category == Category.SECRET
+        assert secret.severity == Severity.CRITICAL
+        assert secret.confidence == pytest.approx(0.95)
+        assert secret.plugin == "credential_files"
+        assert secret.metadata == {"format": "netrc"}
+        assert "api.exampleco.nl" not in secret.description
+
+    @pytest.mark.parametrize(
+        "machine, host_class, confidence",
+        [
+            ("10.20.30.40", "private", 0.95),
+            ("registry.corp.exampleco.internal", "internal", 0.90),
+            ("api.exampleco.nl", "public", 0.70),
+        ],
+    )
+    def test_host_finding_and_confidence_tiers(self, tmp_path, machine, host_class, confidence):
+        content = f"machine {machine} login svc_app password {NETRC_PW}\n"
+        host = next(f for f in _netrc(tmp_path, content) if f.rule_id == "netrc-host")
+        assert host.category == Category.INFRASTRUCTURE
+        assert host.severity == Severity.LOW
+        assert host.match == machine
+        assert host.confidence == pytest.approx(confidence)
+        assert host.metadata == {"host_class": host_class, "format": "netrc"}
+
+    @pytest.mark.parametrize("machine", ["localhost", "127.0.0.1", "buildhost"])
+    def test_localhost_and_bare_word_machine_give_no_host_finding(self, tmp_path, machine):
+        findings = _netrc(tmp_path, f"machine {machine} login svc_app password {NETRC_PW}\n")
+        assert _hosts(findings) == []
+        assert _secrets(findings) == [("netrc-password", 1, NETRC_PW)]
+
+    def test_machine_without_password_still_gives_the_host(self, tmp_path):
+        findings = _netrc(tmp_path, "machine registry.corp.exampleco.internal login anonymous\n")
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [(1, "registry.corp.exampleco.internal")]
+
+
+class TestNetrcAccount:
+    """ftp(1) defines ``account`` as an additional account password.
+
+    Spec: netrc-detection
+    """
+
+    def test_account_is_a_second_secret_at_lower_confidence(self, tmp_path):
+        content = (
+            "machine db-01.corp.exampleco.internal login svc_app\n"
+            f"  password {NETRC_PW}\n"
+            "  account AcctSynthPw4x\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [
+            ("netrc-password", 2, NETRC_PW),
+            ("netrc-account", 3, "AcctSynthPw4x"),
+        ]
+        account = next(f for f in findings if f.rule_id == "netrc-account")
+        assert account.category == Category.SECRET
+        assert account.confidence == pytest.approx(0.65)
+        assert account.metadata == {"format": "netrc"}
+
+    def test_account_variable_reference_suppressed(self, tmp_path):
+        content = "machine db-01.corp.exampleco.internal login svc_app account ${FTP_ACCOUNT}\n"
+        assert _secrets(_netrc(tmp_path, content)) == []
+
+
+class TestNetrcQuotedTokens:
+    """Quoted tokens hold spaces; a backslash makes the next character literal.
+
+    Spec: netrc-detection
+    """
+
+    def test_quoted_password_with_spaces(self, tmp_path):
+        content = 'machine api.exampleco.nl login svc_app password "Synth pass phrase 7x"\n'
+        assert _secrets(_netrc(tmp_path, content)) == [
+            ("netrc-password", 1, "Synth pass phrase 7x")
+        ]
+
+    def test_escaped_quote_and_backslash_inside_quotes(self, tmp_path):
+        content = 'machine api.exampleco.nl login svc_app password "Syn\\"th \\\\ 7x" account a\n'
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings)[0] == ("netrc-password", 1, 'Syn"th \\ 7x')
+        # The token ended at the right quote: the account token is still read.
+        assert _secrets(findings)[1] == ("netrc-account", 1, "a")
+
+    def test_backslash_escape_in_a_bare_token(self, tmp_path):
+        content = "machine api.exampleco.nl login svc_app password Synth\\ pass\\\\7x\n"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 1, "Synth pass\\7x")]
+
+    def test_quoted_keyword_like_words_are_part_of_the_value(self, tmp_path):
+        content = 'machine api.exampleco.nl login svc_app password "machine login password x"\n'
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [("netrc-password", 1, "machine login password x")]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_quoted_machine_and_empty_quoted_password(self, tmp_path):
+        content = 'machine "registry.corp.exampleco.internal" login svc_app password ""\n'
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [(1, "registry.corp.exampleco.internal")]
+
+    def test_missing_closing_quote_does_not_swallow_the_next_entry(self, tmp_path):
+        content = (
+            'machine db-01.corp.exampleco.internal login u password "FirstSynthPw1x\n'
+            "machine db-04.corp.exampleco.internal login u password SecondSynthPw2x\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [
+            ("netrc-password", 1, "FirstSynthPw1x"),
+            ("netrc-password", 2, "SecondSynthPw2x"),
+        ]
+        assert len(_hosts(findings)) == 2
+
+
+class TestNetrcAgreesWithTheStandardLibrary:
+    """On a well-formed file the values are the ones Python's ``netrc`` reads.
+
+    Spec: netrc-detection
+    """
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            NETRC_ONE_LINE,
+            "machine a.exampleco.nl\n\tlogin u\n\tpassword FirstSynthPw1x\n"
+            "machine b.exampleco.nl\n\tlogin u\n\taccount AcctSynthPw4x\n"
+            "\tpassword SecondSynthPw2x\n",
+            'machine a.exampleco.nl login "Jan de Vries" password "Syn\\"th \\\\ pass 7x"\n',
+            "machine a.exampleco.nl login u password Synth\\ pass\\#7x\n",
+            "# header\nmachine a.exampleco.nl login u password #HashSynthPw5x\n"
+            "default login anonymous password FallbackSynthPw9x\n",
+            "machine a.exampleco.nl login u password FirstSynthPw1x\n"
+            "macdef init\ncd /pub\npassword MacroBodySynth1x\n\n"
+            "machine b.exampleco.nl login u password SecondSynthPw2x\n",
+            "machine\na.exampleco.nl\nlogin\nu\npassword\nFirstSynthPw1x\n",
+            "machine a.exampleco.nl login login password password account account\n",
+        ],
+    )
+    def test_same_passwords_and_accounts(self, tmp_path, content):
+        findings = _netrc(tmp_path, content)
+        entries = netrc.netrc(tmp_path / ".netrc").hosts.values()
+        by_rule = {
+            rule: sorted(m for r, _, m in _secrets(findings) if r == rule)
+            for rule in ("netrc-password", "netrc-account")
+        }
+        assert by_rule["netrc-password"] == sorted(pw for _, _, pw in entries if pw)
+        assert by_rule["netrc-account"] == sorted(acct for _, acct, _ in entries if acct)
+
+
+class TestNetrcMacdef:
+    """A macro body runs to the next blank line and holds no tokens.
+
+    Spec: netrc-detection
+    """
+
+    def test_macro_body_is_not_parsed(self, tmp_path):
+        content = (
+            "machine db-01.corp.exampleco.internal login svc_app\n"
+            f"  password {NETRC_PW}\n"
+            "macdef init\n"
+            "  cd /pub\n"
+            "  quote site password MacroBodySynth1x\n"
+            "  machine db-09.corp.exampleco.internal\n"
+            "\n"
+            "machine registry.corp.exampleco.internal login deploy password AfterMacroSynth2x\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [
+            ("netrc-password", 2, NETRC_PW),
+            ("netrc-password", 8, "AfterMacroSynth2x"),
+        ]
+        assert _hosts(findings) == [
+            (1, "db-01.corp.exampleco.internal"),
+            (8, "registry.corp.exampleco.internal"),
+        ]
+
+    def test_empty_macro_body(self, tmp_path):
+        content = f"macdef noop\n\nmachine api.exampleco.nl login svc_app password {NETRC_PW}\n"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 3, NETRC_PW)]
+
+    def test_macro_without_closing_blank_line_runs_to_the_end(self, tmp_path):
+        content = "macdef init\n  cd /pub\n  password MacroBodySynth1x\n"
+        assert _netrc(tmp_path, content) == []
+
+    def test_macdef_at_end_of_file(self, tmp_path):
+        content = f"machine api.exampleco.nl login svc_app password {NETRC_PW}\nmacdef"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 1, NETRC_PW)]
+
+
+class TestNetrcComments:
+    """A ``#`` where a keyword is expected starts a comment to the end of the line.
+
+    Spec: netrc-detection
+    """
+
+    def test_the_word_password_in_a_comment_is_not_a_password(self, tmp_path):
+        content = (
+            "# password rotation is due monthly\n"
+            "#password NotARealSynth1x\n"
+            "machine registry.corp.exampleco.internal login deploy  # password is in the vault\n"
+        )
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [(3, "registry.corp.exampleco.internal")]
+
+    def test_comment_between_entries_keeps_line_numbers(self, tmp_path):
+        content = (
+            "# first\n"
+            "machine db-01.corp.exampleco.internal login u password FirstSynthPw1x # rotated\n"
+            "   # second, password SkippedSynth0x\n"
+            "machine db-04.corp.exampleco.internal login u password SecondSynthPw2x\n"
+        )
+        assert _secrets(_netrc(tmp_path, content)) == [
+            ("netrc-password", 2, "FirstSynthPw1x"),
+            ("netrc-password", 4, "SecondSynthPw2x"),
+        ]
+
+    def test_password_that_starts_with_a_hash_is_a_password(self, tmp_path):
+        content = "machine api.exampleco.nl login svc_app password #HashSynthPw5x\n"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 1, "#HashSynthPw5x")]
+
+    def test_hash_inside_a_password_is_kept(self, tmp_path):
+        content = "machine api.exampleco.nl login svc_app password Hash#SynthPw5x\n"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 1, "Hash#SynthPw5x")]
+
+
+class TestNetrcPlaceholders:
+    """Password values pass through the suppression rules shared with .pgpass.
+
+    Spec: suppression-rules
+    """
+
+    @pytest.mark.parametrize("value", ["${NETRC_PASSWORD}", "$NETRC_PASSWORD", '""', "*"])
+    def test_suppressed_values(self, tmp_path, value):
+        content = f"machine registry.corp.exampleco.internal login deploy password {value}\n"
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == []
+        assert _hosts(findings) == [(1, "registry.corp.exampleco.internal")]
+
+    @pytest.mark.parametrize("value", ["changeme", "<password>", "xxxx", "xK9#mP2$vL5nQ@7wR"])
+    def test_values_reported_as_in_pgpass(self, tmp_path, value):
+        netrc = _netrc(tmp_path, f"machine db.exampleco.nl login u password {value}\n")
+        pgpass = _scan_files(tmp_path, {".pgpass": f"db.exampleco.nl:5432:app:u:{value}\n"})
+        assert _secrets(netrc) == [("netrc-password", 1, value)]
+        assert _secrets(pgpass) == [("pgpass-password", 1, value)]
+
+
+class TestNetrcMalformedInput:
+    """Broken files give what can be read, without an error.
+
+    Spec: netrc-detection
+    """
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "",
+            "\n\n",
+            "machine",
+            "machine registry.corp.exampleco.internal login deploy password",
+            "machine registry.corp.exampleco.internal login deploy password\n",
+            'machine registry.corp.exampleco.internal login deploy password "',
+            "machine registry.corp.exampleco.internal login deploy password \\",
+            "password",
+            "account",
+            "macdef init",
+            "\\",
+            '"',
+        ],
+    )
+    def test_truncated_file_gives_no_secret(self, tmp_path, content):
+        assert _secrets(_netrc(tmp_path, content)) == []
+
+    def test_file_cut_inside_the_password_reports_what_is_there(self, tmp_path):
+        content = "machine registry.corp.exampleco.internal login deploy password CutSyn"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 1, "CutSyn")]
+
+    def test_keyword_without_value_does_not_consume_the_password_keyword(self, tmp_path):
+        # Read strictly, "password" would be the login and the secret a stray token.
+        content = f"machine api.exampleco.nl\nlogin\npassword {NETRC_PW}\n"
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 3, NETRC_PW)]
+
+    def test_value_that_equals_a_keyword_is_still_the_value(self, tmp_path):
+        content = f"machine api.exampleco.nl login login password machine account {NETRC_PW}\n"
+        findings = _netrc(tmp_path, content)
+        assert _secrets(findings) == [
+            ("netrc-password", 1, "machine"),
+            ("netrc-account", 1, NETRC_PW),
+        ]
+        assert _hosts(findings) == [(1, "api.exampleco.nl")]
+
+    def test_password_without_value_recovers_on_the_next_entry(self, tmp_path):
+        content = (
+            "machine db-01.corp.exampleco.internal login u password\n"
+            f"machine db-04.corp.exampleco.internal login u password {NETRC_PW}\n"
+        )
+        assert ("netrc-password", 2, NETRC_PW) in _secrets(_netrc(tmp_path, content))
+
+    def test_binary_junk_does_not_raise(self, tmp_path):
+        junk = bytes(range(1, 256)) * 40
+        (tmp_path / ".netrc").write_bytes(b"machine " + junk + b" password " + junk)
+        plugin = CredentialFilesPlugin()
+        plugin.configure({})
+        findings = plugin.scan(ScanContext(root=tmp_path, files=[Path(".netrc")]))
+        assert all(f.plugin == "credential_files" for f in findings)
+
+    def test_file_with_a_nul_byte_is_skipped_as_binary(self, tmp_path):
+        (tmp_path / ".netrc").write_bytes(b"\x00\x01machine a.corp login u password x\n")
+        plugin = CredentialFilesPlugin()
+        plugin.configure({})
+        assert plugin.scan(ScanContext(root=tmp_path, files=[Path(".netrc")])) == []
+
+    def test_one_megabyte_of_entries_is_parsed(self, tmp_path):
+        entries = []
+        size = 0
+        while True:
+            i = len(entries)
+            entry = f"machine h{i}.corp.exampleco.internal login u password Synth{i}Pw\n"
+            if size + len(entry) > 1_000_000:
+                break
+            entries.append(entry)
+            size += len(entry)
+        findings = _netrc(tmp_path, "".join(entries))
+        assert len(_secrets(findings)) == len(_hosts(findings)) == len(entries) > 10_000
+        assert findings[-1].line_number == len(entries)
+
+    @pytest.mark.parametrize(
+        "unit",
+        ["password ", "login password ", '"', "\\", "#\n", "macdef m\n\n", 'password "a\\'],
+    )
+    def test_one_megabyte_of_one_repeated_token_is_parsed(self, tmp_path, unit):
+        content = unit * (1_000_000 // len(unit))
+        assert all(f.rule_id == "netrc-password" for f in _netrc(tmp_path, content))
+
+
+class TestNetrcTrueNegatives:
+    """Only a file named .netrc or _netrc is parsed as one.
+
+    Spec: plugin-configuration
+    """
+
+    def test_notes_about_netrc_are_not_parsed(self, tmp_path):
+        notes = (
+            "# Using a netrc file\n\n"
+            "Put one entry per host in `~/.netrc`:\n\n"
+            "    machine api.exampleco.nl login svc_app password <your token>\n\n"
+            "Never commit the password.\n"
+        )
+        assert _scan_files(tmp_path, {"notes.netrc.md": notes, "docs/netrc.txt": notes}) == []
+
+    def test_prose_in_a_netrc_file_gives_nothing(self, tmp_path):
+        content = "This file is kept empty on purpose.\nAsk Jan de Vries for access.\n"
+        assert _netrc(tmp_path, content) == []
+
+
+class TestNetrcEndToEnd:
+    """The finding survives the pipeline and decides the classification."""
+
+    def test_one_line_netrc_scans_red(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".netrc").write_text(NETRC_ONE_LINE, encoding="utf-8")
+        # NER adds nothing to this path and is slow to load.
+        result = CliRunner().invoke(
+            main,
+            [
+                "scan",
+                str(repo),
+                "--no-cache",
+                "--non-interactive",
+                "--format",
+                "json",
+                "--disable-plugin",
+                "presidio_pii",
+            ],
+        )
+        payload = json.loads(result.stdout)
+        assert payload["tlp_level"] == "red"
+        active = {(f["rule_id"], f["line_number"], f["trust_level"]) for f in payload["findings"]}
+        assert ("netrc-password", 1, "confirmed") in active
+        assert NETRC_PW not in result.stdout

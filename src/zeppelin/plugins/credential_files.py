@@ -6,6 +6,7 @@ occupies a known field position in a structured line or JSON key.
 Supported formats:
     .pgpass          — PostgreSQL password file (colon-delimited, field 5)
     .docker/config.json — Docker registry auth (base64 user:password)
+    .netrc, _netrc   — auto-login file (token stream, ``password`` token)
 
 Confidence model:
 
@@ -30,6 +31,23 @@ Confidence model:
     config.json could contain placeholder or template registries.  Public
     registries (docker.io, ghcr.io) are common defaults with low
     information value, hence 0.65.
+
+.netrc password: 0.95
+    Same grounds as .pgpass: the file name is specific to the format and the
+    token after the ``password`` keyword is the password in every reader of
+    the format, in whatever line layout.  The format has no checksum, so the
+    structure is all the evidence there is, as for .pgpass.
+
+.netrc account: 0.65
+    ftp(1) defines the ``account`` token as "an additional account password",
+    so the value is reported as a SECRET.  Lower than the password because
+    readers other than ftp treat it as an account name (the FTP ACCT command
+    identifies an account) or ignore it, so the value is a credential less
+    often than the password is.
+
+.netrc machine: the .pgpass host tiers
+    PRIVATE 0.95, INTERNAL 0.90, PUBLIC 0.70.  The ``default`` entry names no
+    machine and gives no host finding.
 
 Suppression:
     - Wildcard ``*`` passwords in .pgpass
@@ -72,6 +90,8 @@ _PGPASS_HOST_CONFIDENCE: dict[HostClass, float] = {
     HostClass.INTERNAL: 0.90,
     HostClass.PUBLIC: 0.70,
 }
+
+_NETRC_HOST_CONFIDENCE = _PGPASS_HOST_CONFIDENCE
 
 _DOCKER_HOST_CONFIDENCE: dict[HostClass, float] = {
     HostClass.PRIVATE: 0.85,
@@ -294,6 +314,121 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
 
 
 # ---------------------------------------------------------------------------
+# .netrc parser
+# ---------------------------------------------------------------------------
+
+# A token is quoted (may hold spaces) or bare; a backslash makes the next
+# character literal in both. A quoted token ends at its closing quote or at
+# the end of the line, so a missing quote cannot swallow the entries below it.
+_NETRC_TOKEN = re.compile(
+    r'"(?P<quoted>(?:\\[^\r\n]|[^"\\\r\n])*)(?:"|\\?)'
+    r"|(?P<bare>(?:\\[^\r\n]|[^ \t\r\n\\])+\\?|\\)"
+)
+_NETRC_ESCAPE = re.compile(r"\\(.?)")
+# A macro body runs to the first empty line.
+_NETRC_MACRO_END = re.compile(r"\n[ \t\r]*\n")
+_NETRC_VALUE_KEYWORDS = frozenset({"machine", "login", "user", "password", "account"})
+# Rule ids: netrc-password, netrc-account.
+_NETRC_SECRET_CONFIDENCE: dict[str, float] = {"password": 0.95, "account": 0.65}
+
+
+def _scan_netrc(text: str, file_path: str, plugin_name: str) -> list[Finding]:
+    """Parse a .netrc token stream and emit SECRET + INFRASTRUCTURE findings.
+
+    Line layout carries no meaning in the format, so the file is read token
+    by token. ``default`` and tokens no reader defines are skipped.
+    """
+    findings: list[Finding] = []
+    pos = 1 if text.startswith("\ufeff") else 0
+    counted = 0
+    line = 1
+
+    def next_token() -> tuple[str, int] | None:
+        nonlocal pos, counted, line
+        m = _NETRC_TOKEN.search(text, pos)
+        if m is None:
+            pos = len(text)
+            return None
+        line += text.count("\n", counted, m.start())
+        counted = m.start()
+        pos = m.end()
+        raw = m.group("quoted")
+        if raw is None:
+            raw = m.group("bare")
+        return _NETRC_ESCAPE.sub(r"\1", raw), line
+
+    while (token := next_token()) is not None:
+        word = token[0]
+        keyword = word.lower()
+
+        if word.startswith("#"):
+            end = text.find("\n", pos)
+            pos = len(text) if end == -1 else end
+            continue
+
+        if keyword == "macdef":
+            next_token()
+            body_end = _NETRC_MACRO_END.search(text, pos)
+            pos = len(text) if body_end is None else body_end.end()
+            continue
+
+        if keyword not in _NETRC_VALUE_KEYWORDS:
+            continue
+
+        before_value = (pos, counted, line)
+        token = next_token()
+        if token is None:
+            break
+        value, value_line = token
+
+        # A keyword left without a value must not consume the ``password``
+        # keyword as its value: the password after it would go unreported.
+        if keyword != "password" and value.lower() == "password":
+            pos, counted, line = before_value
+            continue
+
+        if keyword in _NETRC_SECRET_CONFIDENCE:
+            if not _should_suppress_password(value):
+                findings.append(
+                    Finding(
+                        rule_id=f"netrc-{keyword}",
+                        category=Category.SECRET,
+                        severity=Severity.CRITICAL,
+                        confidence=_NETRC_SECRET_CONFIDENCE[keyword],
+                        file_path=file_path,
+                        line_number=value_line,
+                        match=value,
+                        description=f"Password in .netrc file ({keyword} token)",
+                        plugin=plugin_name,
+                        metadata={"format": "netrc"},
+                    )
+                )
+        elif keyword == "machine":
+            host_class = classify_host(value)
+            confidence = _NETRC_HOST_CONFIDENCE.get(host_class)
+            if confidence is not None:
+                findings.append(
+                    Finding(
+                        rule_id="netrc-host",
+                        category=Category.INFRASTRUCTURE,
+                        severity=Severity.LOW,
+                        confidence=confidence,
+                        file_path=file_path,
+                        line_number=value_line,
+                        match=value,
+                        description=f"Machine in .netrc file ({host_class})",
+                        plugin=plugin_name,
+                        metadata={
+                            "host_class": str(host_class),
+                            "format": "netrc",
+                        },
+                    )
+                )
+
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Filename dispatch
 # ---------------------------------------------------------------------------
 
@@ -302,14 +437,16 @@ def _scan_docker_config(text: str, file_path: str, plugin_name: str) -> list[Fin
 _PARSERS: dict[str, Any] = {
     ".pgpass": _scan_pgpass,
     ".docker/config.json": _scan_docker_config,
+    ".netrc": _scan_netrc,
+    "_netrc": _scan_netrc,
 }
 
 
 def _match_parser(file_path: str) -> Any | None:
     """Return the parser function for *file_path*, or None if no match.
 
-    Checks basename for simple filenames (.pgpass) and path suffix
-    for compound paths (.docker/config.json).
+    Checks basename for simple filenames (.pgpass, .netrc, _netrc) and path
+    suffix for compound paths (.docker/config.json).
     """
     # Normalize to forward slashes for matching.
     normalized = file_path.replace("\\", "/")
@@ -334,7 +471,8 @@ class CredentialFilesPlugin:
     """Positional credential file parser.
 
     Parses structured credential files where secrets live at known field
-    positions: .pgpass (field 5) and .docker/config.json (base64 auth).
+    positions: .pgpass (field 5), .docker/config.json (base64 auth) and
+    .netrc / _netrc (the ``password`` and ``account`` tokens).
 
     Emits dual findings: SECRET for passwords and INFRASTRUCTURE for
     hostnames classified as private, internal, or public.
@@ -346,11 +484,9 @@ class CredentialFilesPlugin:
     """
 
     name = "credential_files"
-    # 0.1.2: the SECRET findings carry no host (``host``, ``registry``), and
-    # the registry finding no longer stores the Docker ``auths`` key
-    # (``registry_key``). Bumped so cached findings with the old metadata are
-    # not replayed. Detection is unchanged.
-    version = "0.1.2"
+    # 0.2.0: .netrc and _netrc files are parsed (netrc-password, netrc-account,
+    # netrc-host). Bumped so cached results of these files are not replayed.
+    version = "0.2.0"
     categories: ClassVar[list[Category]] = [Category.SECRET, Category.INFRASTRUCTURE]
     # Values printed in reports (see zeppelin.redaction): two fixed
     # vocabularies. ``host_class`` is on the host / registry (INFRASTRUCTURE)
