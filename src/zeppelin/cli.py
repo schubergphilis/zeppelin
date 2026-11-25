@@ -1746,7 +1746,7 @@ def _clean_report_notices(plan: CleanupPlan, applied: ApplyResult | None) -> Non
     if applied.skipped:
         print()
         files = _plural(len(applied.skipped), "allow file", "allow files")
-        print(f"Skipped {files} — edited since classification, nothing removed:")
+        print(f"Skipped {files} — left unchanged, nothing removed:")
         for file in applied.skipped:
             print(f"  - {printable_path(file.path)} — {file.detail}")
 

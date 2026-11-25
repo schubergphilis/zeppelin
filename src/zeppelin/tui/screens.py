@@ -2230,7 +2230,7 @@ class AllowListManagementScreen(ZeppelinScreen):
 
         refusal = reason_edit_refusal(entry)
         if refusal is not None:
-            self.notify(f"Cannot edit this reason: {refusal}", severity="warning")
+            self.notify(f"Cannot edit this reason: {refusal}", severity="warning", markup=False)
             return
 
         match_display = _redact(entry.match)
@@ -2243,7 +2243,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 edit_entry_reason(entry, new_reason)
             except ValueError as exc:
                 # The file changed since the dialog opened.
-                self.notify(f"Cannot edit this reason: {exc}", severity="warning")
+                self.notify(f"Cannot edit this reason: {exc}", severity="warning", markup=False)
                 return
             # edit_entry_reason updated entry.reason and re-read its validity:
             # adding a missing reason can make an INVALID entry live, and its
@@ -2280,7 +2280,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             return
 
         from zeppelin.allow_entries import redact_match as _redact
-        from zeppelin.allow_entries import remove_entry
+        from zeppelin.allow_entries import remove_entry, shift_positions
         from zeppelin.tui.dialogs import DeleteConfirmDialog
 
         entry = self._get_current_entry()
@@ -2299,8 +2299,13 @@ class AllowListManagementScreen(ZeppelinScreen):
         def _on_result(confirmed: bool) -> None:
             if not confirmed:
                 return
-            file_deleted = remove_entry(entry)
+            try:
+                file_deleted = remove_entry(entry)
+            except ValueError as exc:
+                self.notify(f"Cannot remove this entry: {exc}", severity="warning", markup=False)
+                return
             self._entries.remove(entry)
+            shift_positions(self._entries, [entry])
             self._selected_entry_ids.discard(id(entry))
             self._refresh_allow_warning()
             self._rebuild_table()
@@ -2325,8 +2330,8 @@ class AllowListManagementScreen(ZeppelinScreen):
         (delete selected), which lets the user exclude individual stale
         entries from the cleanup before confirming.
         """
+        from zeppelin.allow_entries import apply_removals, shift_positions
         from zeppelin.allow_entries import redact_match as _redact
-        from zeppelin.allow_entries import remove_entries_bulk
         from zeppelin.tui.dialogs import DeleteConfirmDialog
 
         if not self._selected_entry_ids:
@@ -2359,16 +2364,27 @@ class AllowListManagementScreen(ZeppelinScreen):
         def _on_result(confirmed: bool) -> None:
             if not confirmed:
                 return
-            deleted_files = remove_entries_bulk(selected_entries)
-            deleted_ids = {id(e) for e in selected_entries}
+            applied = apply_removals(selected_entries)
+            removed = applied.removed_entries
+            deleted_ids = {id(e) for e in removed}
             self._entries = [e for e in self._entries if id(e) not in deleted_ids]
+            shift_positions(self._entries, removed)
             self._selected_entry_ids.clear()
             self._refresh_allow_warning()
             self._rebuild_table()
             self.refresh_bindings()
-            msg = f"Removed {n} entr{'ies' if n != 1 else 'y'}"
-            if deleted_files:
-                k = len(deleted_files)
+            for file in (*applied.skipped, *applied.failed):
+                source = printable_path(file.entries[0].source_file_rel)
+                self.notify(
+                    f"Nothing removed from {source}: it {file.detail}",
+                    severity="warning",
+                    markup=False,
+                )
+            if not removed:
+                return
+            msg = f"Removed {len(removed)} entr{'ies' if len(removed) != 1 else 'y'}"
+            if applied.deleted:
+                k = len(applied.deleted)
                 fplural = "s" if k != 1 else ""
                 msg += f" ({k} file{fplural} deleted)"
             self.notify(msg)

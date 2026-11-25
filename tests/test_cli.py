@@ -5902,15 +5902,12 @@ class TestCleanReportOutput:
         assert "is not an array of tables" in result.output
         assert allow_file.read_bytes() == original
 
-    def test_header_regex_miscount_is_caught_by_post_write_verification(self, runner, tmp_path):
+    def test_header_shaped_line_inside_a_string_is_skipped(self, runner, tmp_path):
         """The allow_entries reproduction, end to end: a `[[allow]]`-shaped
-        line inside a multi-line string plus a real header carrying a
-        trailing comment (`[[allow]] # note`, which the header regex does
-        not match) fool the pre-write position check into agreeing even
-        though the counted header positions are wrong. Pre-fix this was
-        reported REWRITTEN with exit 0 while leaving unterminated TOML behind
-        -- the scanner would silently drop every entry in the file on the
-        next scan.
+        line inside a multi-line string is no header, so the header lines do
+        not delimit the two entries the parser sees. Cutting entry 1 at the
+        line inside the string would leave unterminated TOML behind -- the
+        scanner would silently drop every entry in the file on the next scan.
         """
         allow_file = _write_allow(
             tmp_path,
@@ -5944,9 +5941,10 @@ class TestCleanReportOutput:
         with patch("zeppelin.cli.Scanner", _mock_scanner(scan_result)):
             result = runner.invoke(main, ["clean", str(tmp_path)])
 
-        assert result.exit_code == 1
-        assert "FAILED to update" in result.output
-        assert "no longer parses after the rewrite" in result.output
+        assert result.exit_code == 0
+        assert "Skipped 1 allow file" in result.output
+        assert "does not write every entry as an [[allow]] block of its own" in result.output
+        assert "Removed 0 of 1 entries" in result.output
         assert allow_file.read_bytes() == before
         assert len(tomllib.loads(allow_file.read_text())["allow"]) == 2
 
