@@ -14,12 +14,12 @@ plugins: credential_files, gitleaks, infrastructure, presidio_pii, regex_pii, se
 tlp: red
 files scanned: 37
 files without findings: certs/server.crt, config/.env.example, config/.htpasswd, config/config
-findings: 704 active, 1 allowed, 16 suppressed
-secret: 71 active, 0 allowed, 0 suppressed
+findings: 706 active, 1 allowed, 16 suppressed
+secret: 72 active, 0 allowed, 0 suppressed
 pii: 544 active, 1 allowed, 16 suppressed
-infrastructure: 89 active, 0 allowed, 0 suppressed
+infrastructure: 90 active, 0 allowed, 0 suppressed
 custom: 0 active, 0 allowed, 0 suppressed
-trust of active findings: 662 confirmed, 41 review, 1 low
+trust of active findings: 664 confirmed, 41 review, 1 low
 
 # file	line	rule	category	plugin	confidence	trust	allowed	match-length
 certs/server-bundle.pem	1	private-key	secret	gitleaks	0.9500	confirmed	no	1707
@@ -124,9 +124,11 @@ config/.my.cnf	2	person-name	pii	presidio_pii	0.8500	confirmed	no	19
 config/.my.cnf	6	hardcoded-secret	secret	secrets_regex	0.9500	confirmed	no	27
 config/.my.cnf	7	private-ip	infrastructure	infrastructure	0.9500	confirmed	no	8
 config/.my.cnf	13	hardcoded-secret	secret	secrets_regex	0.9000	confirmed	no	27
+config/.netrc	1	netrc-host	infrastructure	credential_files	0.8000	confirmed	no	10
 config/.netrc	2	email	pii	regex_pii	0.9500	confirmed	no	42
 config/.netrc	3	github-pat	secret	gitleaks	0.9500	confirmed	no	40
-config/.netrc	5	internal-hostname	infrastructure	infrastructure	0.8900	confirmed	no	19
+config/.netrc	5	netrc-host	infrastructure	credential_files	0.9500	confirmed	no	19
+config/.netrc	7	netrc-password	secret	credential_files	0.9500	confirmed	no	18
 config/.npmrc	3	generic-api-key	secret	gitleaks	0.9100	confirmed	no	39
 config/.npmrc	4	internal-hostname	infrastructure	infrastructure	0.9500	confirmed	no	17
 config/.npmrc	4	npm-access-token	secret	gitleaks	0.9500	confirmed	no	40

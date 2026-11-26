@@ -378,7 +378,7 @@ The declarations of the built-in plugins, and what each value is:
 
 | Plugin | Key | Value |
 |---|---|---|
-| `credential_files` | `format` | constant (`pgpass`, `docker-config`) |
+| `credential_files` | `format` | constant (`pgpass`, `docker-config`, `netrc`) |
 | | `host_class` | classifier vocabulary |
 | `gitleaks` | `gitleaks_rule` | the rule id from the gitleaks rule set (the finding's `rule_id`) |
 | | `entropy` | number |
