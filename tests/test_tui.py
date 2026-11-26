@@ -757,7 +757,7 @@ class TestResultsScreenWithFindings:
                 # Press m to reveal.
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell("0", "match") == "t0p_s3cr3t_p4ssphr4s3"
+                assert str(table.get_cell("0", "match")) == "t0p_s3cr3t_p4ssphr4s3"
 
         _run(_test())
 
@@ -805,8 +805,8 @@ class TestResultsScreenWithFindings:
             async with app.run_test(headless=True) as pilot:
                 await pilot.pause()
                 table = app.screen.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "rule") == "credit_card"
-                assert table.get_cell("1", "rule") == "private-ip"
+                assert str(table.get_cell("0", "rule")) == "credit_card"
+                assert str(table.get_cell("1", "rule")) == "private-ip"
 
         _run(_test())
 
@@ -858,7 +858,7 @@ class TestResultsScreenWithFindings:
                 table = app.screen.query_one("#results-table", DataTable)
                 # Only the active finding appears; the allowed one does not.
                 assert table.row_count == 1
-                assert table.get_cell("0", "rule") == "aws-key"
+                assert str(table.get_cell("0", "rule")) == "aws-key"
 
         _run(_test())
 
@@ -1763,7 +1763,7 @@ class TestReadSourceContext:
 
 
 class TestFormatSourceContext:
-    """_format_source_context produces Rich-marked-up text for the inspector."""
+    """_format_source_context produces styled text for the inspector."""
 
     def test_empty_context_returns_not_available(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -1776,14 +1776,18 @@ class TestFormatSourceContext:
 
         ctx = [(1, "normal line", False), (2, "SECRET = x", True), (3, "normal", False)]
         result = _format_source_context(ctx)
-        assert "[bold reverse]" in result
+        highlighted = [
+            result.plain[s.start : s.end] for s in result.spans if s.style == "bold reverse"
+        ]
+        assert highlighted == [" 2 "]
 
     def test_non_finding_lines_use_dim(self):
         from zeppelin.tui.dialogs import _format_source_context
 
         ctx = [(1, "normal line", False), (2, "SECRET = x", True)]
         result = _format_source_context(ctx)
-        assert "[dim]" in result
+        dimmed = [result.plain[s.start : s.end] for s in result.spans if s.style == "dim"]
+        assert dimmed == [" 1 "]
 
     def test_line_numbers_are_present(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -1794,13 +1798,14 @@ class TestFormatSourceContext:
         assert "11" in result
         assert "12" in result
 
-    def test_rich_brackets_in_source_are_escaped(self):
+    def test_brackets_in_source_are_shown_as_written(self):
         from zeppelin.tui.dialogs import _format_source_context
 
-        # Source text containing '[' must be escaped so Rich does not interpret it
-        ctx = [(1, "value = [1, 2, 3]", False)]
+        # Source text is never read as markup, whatever brackets it holds.
+        ctx = [(1, "value = [1, 2, 3] [bold]x[/bold] \\[/]", False)]
         result = _format_source_context(ctx)
-        assert "\\[" in result
+        assert result.plain == " 1  value = [1, 2, 3] [bold]x[/bold] \\[/]"
+        assert [s.style for s in result.spans] == ["dim"]
 
     def test_output_is_multiline_for_multiple_context_lines(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -2416,17 +2421,17 @@ class TestCredentialedUrlInResultsAndInspector:
 
                 # Masked by default, for every row.
                 for idx, finding in enumerate(results._sorted_findings):
-                    assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                    assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 # --- the credential finding -------------------------------
                 secret_idx = await self._put_cursor_on(pilot, results, "connection-string")
                 await pilot.press("m")
                 await pilot.pause()
                 # Unmask reveals the raw match, as it always has; only this row.
-                assert table.get_cell(str(secret_idx), "match") == self.URL
+                assert str(table.get_cell(str(secret_idx), "match")) == self.URL
                 for idx, finding in enumerate(results._sorted_findings):
                     if idx != secret_idx:
-                        assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                        assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 await pilot.press("enter")
                 await pilot.pause()
@@ -2450,12 +2455,12 @@ class TestCredentialedUrlInResultsAndInspector:
 
                 # --- its INFRASTRUCTURE sibling ----------------------------
                 host_idx = await self._put_cursor_on(pilot, results, "connection-string-host")
-                assert table.get_cell(str(host_idx), "match") == "db-0" + "*" * (
+                assert str(table.get_cell(str(host_idx), "match")) == "db-0" + "*" * (
                     len(self.HOST) - 4
                 )
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell(str(host_idx), "match") == self.HOST
+                assert str(table.get_cell(str(host_idx), "match")) == self.HOST
 
                 await pilot.press("enter")
                 await pilot.pause()
@@ -6768,7 +6773,7 @@ class TestResultsScreenRescanContinuity:
                 # Row 0 must still be masked
                 assert "s3cr3t_aaaa" not in str(table.get_cell("0", "match"))
                 # Row 1 must be revealed
-                assert table.get_cell("1", "match") == "s3cr3t_bbbb"
+                assert str(table.get_cell("1", "match")) == "s3cr3t_bbbb"
 
         _run(_test())
 
@@ -6793,7 +6798,7 @@ class TestResultsScreenRescanContinuity:
                 await pilot.pause()
                 # Row 0 is in the valid range and must be unmasked
                 table = app.screen.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "match") == "s3cr3t_aaaa"
+                assert str(table.get_cell("0", "match")) == "s3cr3t_aaaa"
                 # The screen must not have raised an exception — if we get
                 # here without an error the stale index was silently dropped
 
@@ -8228,7 +8233,7 @@ class TestTrustLevelFilter:
                 await pilot.pause()
                 await pilot.press("m")  # reveal the LOW finding's match
                 await pilot.pause()
-                assert table.get_cell("1", "match") == "10.30.40.54"
+                assert str(table.get_cell("1", "match")) == "10.30.40.54"
 
                 await pilot.press("3")  # hide LOW
                 await pilot.pause()
@@ -8238,7 +8243,7 @@ class TestTrustLevelFilter:
                 await pilot.pause()
                 assert table.row_count == 2
                 # Still unmasked — the real match is displayed in cleartext
-                assert table.get_cell("1", "match") == "10.30.40.54"
+                assert str(table.get_cell("1", "match")) == "10.30.40.54"
                 # The other row is still masked
                 assert "s3cr3t-unmask-01" not in str(table.get_cell("0", "match"))
 

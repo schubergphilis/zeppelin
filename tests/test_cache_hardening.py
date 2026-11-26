@@ -733,11 +733,11 @@ class TestTuiUnmaskOnCachedRun:
                     await pilot.pause()
                 finding = results._sorted_findings[idx]
                 assert finding.match == TOKEN
-                assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell(str(idx), "match") == TOKEN
+                assert str(table.get_cell(str(idx), "match")) == TOKEN
 
                 await pilot.press("enter")
                 await pilot.pause()

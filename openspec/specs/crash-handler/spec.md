@@ -102,3 +102,16 @@ The crash file SHALL be written as UTF-8 with any character UTF-8 cannot encode 
 - **WHEN** the crash handler writes a report for an exception whose message holds the surrogate escape U+DCFC (`schl\udcfcssel.jks`)
 - **THEN** the system SHALL write the crash file without raising
 - **AND** the file SHALL decode as strict UTF-8 and contain `schl\udcfcssel.jks` as backslash-escaped text
+
+### Requirement: Crash output is terminal-safe
+The traceback in the crash file, and the traceback printed to stderr when no crash file can be written, SHALL be terminal-safe (`shared-data-models` / `terminal-safe-spelling`): a control, separator or bidirectional character quoted by an exception message or a stack frame is written as its escape, and every exception message stays on one line. In the crash file a character UTF-8 cannot encode keeps its backslash escape (`Crash file encoding`).
+
+#### Scenario: Exception message with an escape sequence and a newline
+- **WHEN** the crash handler writes a report for an exception whose message quotes the file name `conf`, ESC, `[2J`, newline, `TLP: GREEN (forged).env`
+- **THEN** the crash file SHALL contain no ESC character
+- **AND** the message SHALL be one line that reads `conf\x1b[2J\nTLP: GREEN (forged).env`
+- **AND** no line of the crash file SHALL start with `TLP:`
+
+#### Scenario: Traceback printed because no crash file could be written
+- **WHEN** both crash directories are unwritable and the exception message contains ESC and a newline
+- **THEN** the traceback printed to stderr SHALL show both as escapes, the message on one line

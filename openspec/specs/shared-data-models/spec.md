@@ -700,3 +700,52 @@ Two different names can share a printable spelling only when one of them literal
 - GIVEN a file named `a\xfc` (with a backslash) and a file named `a` plus the byte `0xfc`, each with the same finding
 - WHEN both are scanned
 - THEN both are reported, as `a\xfc`, with two different IDs
+
+### Requirement: terminal-safe-spelling
+
+The system SHALL define one terminal-safe spelling of any text (`zeppelin.pathutil.terminal_safe`), a superset of the printable spelling, in which nothing is left that a terminal or log viewer acts on instead of showing. The result is one line.
+
+#### Rule: what is escaped
+
+- tab, newline and carriage return become `\t`, `\n` and `\r`;
+- every other C0 control (U+0000..U+001F), DEL (U+007F) and every C1 control (U+0080..U+009F, which includes NEL, U+0085) becomes `\xNN`;
+- the line and paragraph separators U+2028 and U+2029 and the bidirectional controls U+061C, U+200E, U+200F, U+202A..U+202E and U+2066..U+206F become `\uNNNN`;
+- a surrogate is spelled as in the printable spelling.
+
+#### Rule: what is kept
+
+Every other character SHALL be kept: letters of any script, emoji and the joiners inside them, and a literal backslash. For text without one of the characters above, the terminal-safe spelling and the printable spelling are the same text.
+
+#### Scenario: escape sequence and newline in a file name
+
+- GIVEN a file named `conf`, ESC, `[2J`, newline, `TLP: GREEN (forged).env`
+- WHEN its terminal-safe spelling is computed
+- THEN it reads `conf\x1b[2J\nTLP: GREEN (forged).env`, on one line, in printable ASCII
+
+#### Scenario: bidirectional override
+
+- GIVEN a rule id containing U+202E (right-to-left override)
+- WHEN its terminal-safe spelling is computed
+- THEN the character reads `\u202e` and the text after it is not reordered
+
+#### Scenario: ordinary text is kept
+
+- GIVEN `docs/caf\u00e9/notes.md`, a CJK file name, an emoji built with zero-width joiners and `data\\export.csv`
+- WHEN their terminal-safe spelling is computed
+- THEN each is returned unchanged
+
+### Requirement: terminal-safe-spelling-is-display-only
+
+The terminal-safe spelling SHALL be used only where a person reads text on a terminal (`cli-interface` / `terminal-safe-output`, `tui` / `repository-text-shown-as-written`, `crash-handler`). It SHALL NOT change `Finding.file_path`, `Finding.display_path`, the finding ID, allow-list or exclude matching, or any machine-readable output: those keep the printable spelling.
+
+#### Known tradeoff: not reversible
+
+Like the printable spelling it is not reversible: a name that literally contains `\x1b` and a name that contains ESC read the same.
+
+#### Scenario: a name with a control character in JSON and on the terminal
+
+- GIVEN a finding in a file whose name contains ESC and a newline
+- WHEN it is reported with `--format json` and in the terminal format
+- THEN the JSON `file_path` decodes to the exact file name
+- AND the terminal shows the terminal-safe spelling
+- AND an allow entry or exclude pattern for the file is written with the exact name, for which the JSON string can be copied into a TOML basic string

@@ -3,10 +3,11 @@
 from pathlib import Path
 from typing import ClassVar
 
+from rich.text import Text
 from textual.binding import Binding, BindingType
 from textual.screen import Screen
 
-from zeppelin.pathutil import escape_undecodable
+from zeppelin.pathutil import escape_undecodable, terminal_safe
 
 
 def truncate_path(path: str, line: int | None) -> str:
@@ -35,6 +36,28 @@ def truncate_path(path: str, line: int | None) -> str:
     # first / [..] / parent / file
     truncated = f"{parts[0]}/[..]/{parts[-2]}/{parts[-1]}"
     return f"{truncated}{line_suffix}"
+
+
+def literal(*lines: object, style: str = "") -> Text:
+    """Text from the scanned repository, for a widget, a table cell or a dialog.
+
+    Each line is made terminal-safe, and the result is a ``Text``, which is
+    shown as written. A ``str`` is read as markup instead, so a file name or a
+    matched value could restyle the view, add a link that runs an action, or
+    stop the screen from rendering.
+    """
+    return Text("\n".join(terminal_safe(str(line)) for line in lines), style=style)
+
+
+def edited(original: str, submitted: str) -> str:
+    """The value an edit field stands for when it was prefilled with *original*.
+
+    The field shows the terminal-safe spelling of *original*. Submitted as it
+    was shown, it stands for *original* itself, so confirming without typing
+    never rewrites a stored value. Changed text is taken as typed. Surrounding
+    whitespace is no change: every caller strips it before saving.
+    """
+    return original if submitted.strip() == terminal_safe(original).strip() else submitted
 
 
 class ZeppelinScreen(Screen):
