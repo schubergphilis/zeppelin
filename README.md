@@ -8,9 +8,9 @@ Scan a repository for secrets, PII, and sensitive infrastructure details before 
   Findings: 3 active, 0 allowed, 1 suppressed
 
   Category    Rule        File                  Confidence  Match
-  PII         credit_card data/seed.csv:12      95%         4111****
-  PII         email       tests/fixtures.py:5   95%         test****
-  SECRET      github-pat  .env:1                95%         ghp_****
+  PII         credit_card data/seed.csv:12      95%         ****************
+  PII         email       tests/fixtures.py:5   95%         test************
+  SECRET      github-pat  .env:1                95%         ****************************************
 ```
 
 | Level | Meaning |

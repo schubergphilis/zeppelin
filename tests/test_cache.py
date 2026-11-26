@@ -226,7 +226,7 @@ class TestScanCachePersistence:
         path.write_text(
             json.dumps(
                 {
-                    "version": 2,
+                    "version": 3,
                     "entries": {
                         "good.py": {
                             "regex_pii": {
@@ -265,7 +265,7 @@ class TestScanCachePersistence:
         path.write_text(
             json.dumps(
                 {
-                    "version": 2,
+                    "version": 3,
                     "entries": {
                         "app.py": {
                             "regex_pii": {
@@ -340,7 +340,7 @@ class TestScanCachePersistence:
     def test_load_non_dict_entries_returns_empty(self, tmp_path):
         """SPEC pipeline-cache/json-persistence: non-dict entries field treated as corrupt"""
         path = tmp_path / CACHE_FILENAME
-        path.write_text('{"version": 2, "entries": "not a dict"}', encoding="utf-8")
+        path.write_text('{"version": 3, "entries": "not a dict"}', encoding="utf-8")
         cache = ScanCache.load(path)
         assert cache.lookup("any", "any", "any", "any", "any") is None
 
@@ -350,7 +350,7 @@ class TestScanCachePersistence:
         path.write_text(
             json.dumps(
                 {
-                    "version": 2,
+                    "version": 3,
                     "entries": {
                         "a.py": "not a dict",
                         "b.py": {

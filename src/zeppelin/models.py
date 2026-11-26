@@ -73,6 +73,98 @@ class AllowSource(StrEnum):
     INLINE = "inline"
 
 
+# The most characters of a match that masked output shows.
+MAX_VISIBLE_PREFIX = 4
+
+
+def visible_prefix_length(length: int) -> int:
+    """How many leading characters masked output shows of a match of ``length``.
+
+    A quarter of the match, rounded down, at most four, and nothing where that
+    comes to fewer than two::
+
+        length   1-7   8-11   12-15   16 and up
+        shown     0     2       3         4
+
+    The prefix has one purpose: a person reading a report can tell which
+    value a line is about (``+31`` of a phone number, ``NL91`` of an account
+    number) without opening the file. Every character shown is also handed to
+    everyone who can read that report, a CI log or a dashboard, so the share
+    is bounded as well as the count. A quarter is the share that four
+    characters are of the shortest match that still shows four. One character
+    recognises nothing and is a large part of a short value (the initial of a
+    first name, the first digit of a four-digit code), so it is not shown.
+
+    This applies to findings that are not RED. A RED finding, and anything
+    reported on its line, shows nothing: see :func:`mask_match`.
+    """
+    shown = min(MAX_VISIBLE_PREFIX, length // 4)
+    return shown if shown >= 2 else 0
+
+
+def mask_match(text: str, *, secret: bool) -> str:
+    """Return ``text`` as masked output prints it: one asterisk per hidden character.
+
+    The single implementation behind ``Finding.redacted_match``,
+    ``zeppelin.redaction.mask`` (log lines) and
+    ``zeppelin.allow_entries.redact_match``.
+
+    ``secret`` text is asterisks only. A prefix of a credential or a card
+    number is part of the value it protects, and the masked form is published
+    where the value itself must never be: a short password would be shown
+    almost whole, and a prefix shortens the search for a long one. Other text
+    keeps the prefix of :func:`visible_prefix_length`.
+
+    The result has the length of ``text``, uncapped, as it always had: the
+    length is published in its own right (``match_length``).
+    """
+    shown = 0 if secret else visible_prefix_length(len(text))
+    return text[:shown] + "*" * (len(text) - shown)
+
+
+# Rule IDs (or rule_id suffixes) that represent Payment Card Industry data —
+# the cardholder PAN and its lexical variants. Findings matching these are
+# escalated to RED regardless of their nominal category. Scope is intentionally
+# narrow: PCI DSS is about card data, so IBAN / bank-account identifiers stay
+# in the AMBER PII bucket.
+#
+# NOTE: No production detector currently emits these rule_ids. The PCI → RED
+# branch is a forward-looking hook; the detector wiring (Luhn-validated
+# regex in ``regex_pii`` + column / key inference in ``structured_pii``) is
+# tracked separately in the issue tracker. The classification
+# rule is the contract — when the detector lands, no change here is needed.
+PCI_RULE_IDS: frozenset[str] = frozenset(
+    {
+        "credit_card",
+        "creditcard",
+        "cc_number",
+        "cc_num",
+    }
+)
+
+
+def is_pci_rule(rule_id: str) -> bool:
+    """Return True if the rule_id represents payment / cardholder data (PCI).
+
+    Matches one of three forms:
+
+    - the exact PCI token (``"credit_card"``)
+    - ``"_" + token`` suffix (``"column_inferred_credit_card"``)
+    - ``"-" + token`` suffix (``"column-inferred-credit_card"``)
+
+    The boundary character is required so unrelated rule_ids ending in the
+    same characters (e.g. a hypothetical ``"bcc_num"``) do NOT match.
+    """
+    if not rule_id:
+        return False
+    lowered = rule_id.lower()
+    if lowered in PCI_RULE_IDS:
+        return True
+    return any(
+        lowered.endswith(f"-{token}") or lowered.endswith(f"_{token}") for token in PCI_RULE_IDS
+    )
+
+
 @dataclass(slots=True)
 class Finding:
     """A single sensitive data finding produced by a plugin.
@@ -126,6 +218,10 @@ class Finding:
     # None when no adjustment has been applied.
     original_confidence: float | None = None
 
+    # Whether this match can be a piece of a RED finding of its file (populated
+    # by core engine, not plugins): reported on its line, or sharing its text.
+    on_secret_line: bool = False
+
     @property
     def id(self) -> str:
         """Stable fingerprint for deduplication and allow-list tracking.
@@ -152,16 +248,38 @@ class Finding:
         """
         return escape_undecodable(self.file_path)
 
-    def redacted_match(self, visible_chars: int = 4) -> str:
-        """Return the match with most characters replaced by asterisks.
+    def redacted_match(self) -> str:
+        """Return the match as every report prints it (see :func:`mask_match`).
+
+        Asterisks only for a RED finding (a credential or a card number) and
+        for any finding the scanner flagged as a possible piece of one: a
+        detector can report a piece of a password as a host name or an e-mail
+        address, and its prefix would be a prefix of the password. Any other
+        finding keeps a short prefix.
 
         The match is printed, so it uses the printable spelling: a plugin can
         report a file name as the match (a keystore file, for example).
         """
-        match = escape_undecodable(self.match)
-        if len(match) <= visible_chars:
-            return "*" * len(match)
-        return match[:visible_chars] + "*" * (len(match) - visible_chars)
+        secret = self.on_secret_line or is_red(self)
+        return mask_match(escape_undecodable(self.match), secret=secret)
+
+
+def is_red(finding: Finding) -> bool:
+    """Return True if a finding's natural TLP level is RED.
+
+    RED is reserved for credentials and PCI cardholder-PAN data:
+
+    - ``Category.SECRET`` → RED (every secret rule).
+    - ``Category.PII`` with a PCI rule_id (see :func:`is_pci_rule`) → RED.
+
+    All other findings (non-PCI PII, INFRASTRUCTURE, CUSTOM) are AMBER.
+    Single source of truth shared by ``Scanner._natural_tlp``, the TUI
+    rendering / sort helpers in :mod:`zeppelin.tui.screens`, and masking
+    (``Finding.redacted_match``).
+    """
+    if finding.category == Category.SECRET:
+        return True
+    return is_pci_rule(finding.rule_id)
 
 
 @dataclass(frozen=True, slots=True)

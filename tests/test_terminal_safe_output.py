@@ -491,8 +491,9 @@ class TestCommandLine:
         proc = _zeppelin("clean", ".", "--dry-run", "--no-cache", cwd=tmp_path)
         assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
         out = _assert_safe_lines(proc.stdout.decode("utf-8"))
-        # The duplicate and the entry that is kept, each on one line.
-        label = f"rule-{HOSTILE_SHOWN}  matc"
+        # The duplicate and the entry that is kept, each on one line. The
+        # match of an allow entry is asterisks only, so none of it is hostile.
+        label = f"rule-{HOSTILE_SHOWN}  ****"
         scope = f"  path=scope-{HOSTILE_NAME_SHOWN}/  in .zeppelin-allow (entry "
         assert [line.split(label)[0] for line in out if label in line and scope in line] == [
             "  - ",
@@ -684,7 +685,7 @@ class TestTerminalUI:
                 await pilot.pause()
                 assert not _raw_controls(_screen_text(app).replace("\n", ""))
                 assert _widget_text(app, "#allowlist-finding-summary") == (
-                    f'  rule\\x1b[2J\\n[/] "AKIA****************" in {shown}:1'
+                    f'  rule\\x1b[2J\\n[/] "********************" in {shown}:1'
                 )
                 scopes = [
                     str(label.render())

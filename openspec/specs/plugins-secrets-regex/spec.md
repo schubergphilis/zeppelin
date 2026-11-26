@@ -906,4 +906,4 @@ A URL with an `@` in its path — a pip requirement with `@v1.2.3` behind a cred
 
 #### Known limit: a URL literal split across lines inside its password
 
-The userinfo is searched on one line. When a credentialed URL literal is split across lines inside its password after an `@`, the first line is a complete URL on its own, so a host-shaped fragment of the password can be reported as a host finding, with a host class. Its match is masked like any other, and no other part of the password is stored: there is no source URL and no port in which the characters after the fragment could appear.
+The userinfo is searched on one line. When a credentialed URL literal is split across lines inside its password after an `@`, the first line is a complete URL on its own, so a host-shaped fragment of the password can be reported as a host finding, with a host class. Its match is masked completely when the first line is reported as a credential (`pipeline-classification` / `secret-line-masking`) and like any other host otherwise, and no other part of the password is stored: there is no source URL and no port in which the characters after the fragment could appear.
