@@ -2619,10 +2619,10 @@ The rule applies wherever a directory is walked and to `--changed-since`. A file
 **When `.zeppelin-cache.json` shows up in your findings**, the file is not a valid cache for this version of Zeppelin or it is not at the scan root, and the raw matches it holds are being reported. The scan says so once, with the reason and what happens next:
 
 ```
-Warning: .zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: older cache format; this scan rewrites it, and the findings in it are gone on the next scan
-Warning: .zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: older cache format; delete it
-Warning: sub/.zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: not a Zeppelin cache; delete it if it is a leftover of an earlier scan
-Warning: sub/.zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: not at the scan root, so this scan does not use it; delete it if it is a leftover of an earlier scan
+Warning: .zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: older cache format; this scan rewrites it, and the findings in it are gone on the next scan
+Warning: .zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: older cache format; delete it
+Warning: sub/.zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: not a Zeppelin cache; delete it if it is a leftover of an earlier scan
+Warning: sub/.zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: not at the scan root; delete it if it is a leftover of an earlier scan
 ```
 
 The first line is what you see once after upgrading Zeppelin to a version with a new cache format; the second when nothing rewrites the cache (`--no-cache`, `--cache-readonly`); the last two for a file in another directory. The cases:

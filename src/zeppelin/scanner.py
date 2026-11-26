@@ -521,7 +521,7 @@ class Scanner:
                     reason = cache_file_problem(data)
                     if reason is None and rel == Path(CACHE_FILENAME):
                         continue
-                    reason = reason or "not at the scan root, so this scan does not use it"
+                    reason = reason or "not at the scan root"
                     cache_file_errors.append((rel, f"{reason}; {self._cache_file_remedy(rel)}"))
                 elif data is not None and is_own(data):
                     continue

@@ -763,7 +763,7 @@ class TestCommandLine:
         run = self._scan(tmp_path)
 
         allow_line = self._one_safe_line(run.stderr, "is not a Zeppelin allow file")
-        cache_line = self._one_safe_line(run.stderr, "is not a valid Zeppelin cache file")
+        cache_line = self._one_safe_line(run.stderr, "is not a cache this scan uses")
         assert allow_line.startswith("Warning: ")
         assert allow_line.endswith("an allow file holds only [[allow]] entries")
         assert cache_line.startswith(f"Warning: {self._HOSTILE_SHOWN}/{CACHE_FILENAME} is not")
@@ -843,7 +843,7 @@ class TestCommandLine:
 
         assert f"{CACHE_FILENAME}:" in first.stdout
         assert self._cache_lines(first) == [
-            f"Warning: {CACHE_FILENAME} is not a valid Zeppelin cache file, so it is scanned "
+            f"Warning: {CACHE_FILENAME} is not a cache this scan uses, so it is scanned "
             "as an ordinary file: older cache format; this scan rewrites it, "
             "and the findings in it are gone on the next scan"
         ]
@@ -861,7 +861,7 @@ class TestCommandLine:
             run = CliRunner().invoke(main, args)
             assert f"{CACHE_FILENAME}:" in run.stdout
             assert self._cache_lines(run) == [
-                f"Warning: {CACHE_FILENAME} is not a valid Zeppelin cache file, so it is "
+                f"Warning: {CACHE_FILENAME} is not a cache this scan uses, so it is "
                 "scanned as an ordinary file: older cache format; delete it"
             ]
         cache_path.unlink()
@@ -884,8 +884,8 @@ class TestCommandLine:
         assert run.exit_code == 2
         assert f"sub/{CACHE_FILENAME}:" in run.stdout
         assert self._cache_lines(run) == [
-            f"Warning: sub/{CACHE_FILENAME} is not a valid Zeppelin cache file, so it is scanned "
-            "as an ordinary file: not at the scan root, so this scan does not use it; "
+            f"Warning: sub/{CACHE_FILENAME} is not a cache this scan uses, so it is scanned "
+            "as an ordinary file: not at the scan root; "
             "delete it if it is a leftover of an earlier scan"
         ]
 
@@ -921,7 +921,7 @@ class TestCommandLine:
         run = self._scan(tmp_path, "--format", "json")
 
         assert self._cache_lines(run) == [
-            f"Warning: sub/{CACHE_FILENAME} is not a valid Zeppelin cache file, so it is scanned "
+            f"Warning: sub/{CACHE_FILENAME} is not a cache this scan uses, so it is scanned "
             "as an ordinary file: not a Zeppelin cache; "
             "delete it if it is a leftover of an earlier scan"
         ]
@@ -1129,8 +1129,7 @@ class TestCacheNamedFileInAScan:
         assert result.cache_file_errors == [
             (
                 Path(f"sub/{CACHE_FILENAME}"),
-                "not at the scan root, so this scan does not use it; "
-                "delete it if it is a leftover of an earlier scan",
+                "not at the scan root; delete it if it is a leftover of an earlier scan",
             )
         ]
 
