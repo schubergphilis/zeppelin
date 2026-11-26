@@ -338,8 +338,9 @@ _NETRC_TOKEN = re.compile(
     r"|(?P<bare>(?:\\[^\r\n]|[^ \t\r\n\\])+\\?|\\)"
 )
 _NETRC_ESCAPE = re.compile(r"\\(.?)")
-# A macro body runs to the first empty line.
-_NETRC_MACRO_END = re.compile(r"\n[ \t\r]*\n")
+# Lines end in LF, CRLF or a lone CR. A macro body runs to the first empty line.
+_NETRC_LINE_END = re.compile(r"\r\n?|\n")
+_NETRC_MACRO_END = re.compile(r"(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n?|\n)")
 _NETRC_VALUE_KEYWORDS = frozenset({"machine", "login", "user", "password", "account"})
 # Rule ids: netrc-password, netrc-account.
 _NETRC_SECRET_CONFIDENCE: dict[str, float] = {"password": 0.95, "account": 0.52}
@@ -380,8 +381,8 @@ def _scan_netrc(
             keyword = "password"
 
         if word.startswith("#"):
-            end = text.find("\n", pos)
-            pos = len(text) if end == -1 else end
+            end = _NETRC_LINE_END.search(text, pos)
+            pos = len(text) if end is None else end.start()
             continue
 
         if keyword == "macdef":
