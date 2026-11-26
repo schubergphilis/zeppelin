@@ -617,9 +617,13 @@ The region removed for an entry SHALL span that entry's own lines only. It SHALL
 
 When removing an entry leaves a `.zeppelin-allow` file with no remaining entries, the system SHALL delete the file.
 
-Entries are located by their position among the `[[allow]]` blocks in their file, and that position is established when the file is read, before the scan that stale detection needs. Before removing an entry the system SHALL re-read its file and confirm the entry still at that position has the same `rule_id`, `match`, and `path`. When it does not, the system SHALL leave that file unchanged and report it as skipped.
+Entries are located by their position among the `[[allow]]` blocks in their file, and that position is established when the file is read, before the scan that stale detection needs. Before removing an entry the system SHALL re-read its file and confirm the entry still at that position has the same `rule_id`, `match`, `reason`, and `path`. When it does not, the system SHALL leave that file unchanged and report it as skipped. On a repository large enough for the scan to take minutes, an entry added or removed by someone else in the meantime shifts every later position, and deleting by stale positions removes live entries.
 
-After rewriting a file the system SHALL re-read and re-parse it and confirm every retained entry survived verbatim. When it did not, the system SHALL restore the file's original content and report it as failed. Positions come from a header scan while identities come from a TOML parse, and the two can disagree on a file the header scan misreads; without this check such a rewrite can leave a file that no longer parses, which makes the engine drop every entry in it silently. On a repository large enough for the scan to take minutes, an entry added or removed by someone else in the meantime shifts every later position, and deleting by stale positions removes live entries.
+Positions come from a header scan while identities come from a TOML parse, and the two can disagree on a file the header scan misreads. The system SHALL therefore locate blocks as the `file-writing` requirement of the allow-list capability specifies: every `[[allow]]` block has to parse on its own to the entry at its position. A file where that does not hold SHALL be left unchanged and reported as skipped, and so SHALL a file that holds a table other than an entry after its entries; the report SHALL say which of the two it is.
+
+The same requirement decides which lines are an entry's own: a line inside a multi-line string that reads as a comment or as blank is part of the entry. It SHALL be removed with its entry and SHALL NOT be removed, as if it were the comment above it, with the entry below.
+
+Before a rewritten file replaces the one on disk the system SHALL parse the result and confirm it holds exactly the retained entries, and SHALL confirm that the lines cut for each removed entry parse on their own to that entry, so that no part of it is left behind as a line that reads as a comment. When either does not hold, the system SHALL NOT write it, SHALL leave the file unchanged, and SHALL report it as failed. A rewrite that leaves a file that no longer parses makes the engine drop every entry in it silently.
 
 #### Scenario: comments on retained entries survive
 
@@ -687,10 +691,36 @@ After rewriting a file the system SHALL re-read and re-parse it and confirm ever
 - THEN that file is left unchanged
 - AND it is reported as skipped
 
-#### Scenario: a rewrite that damages the file is rolled back
+#### Scenario: a rewrite that would damage the file is not written
 
 - GIVEN a `.zeppelin-allow` file whose rewrite would leave content that no longer parses, or would lose a retained entry
 - WHEN cleanup applies its removals
-- THEN the file's original content is restored
+- THEN the file is byte-for-byte unchanged
 - AND it is reported as failed
 - AND its entries are not reported as removed
+
+#### Scenario: a removed entry leaves nothing of its match behind
+
+- GIVEN a stale entry whose last key is a multi-line `match` with the last line `# tail-9f8e7d'''`, followed by a retained entry
+- WHEN cleanup runs
+- THEN the stale entry is removed and no line of its `match` remains in the file
+- AND the retained entry is unchanged
+
+#### Scenario: the entry below a value ending in a comment-shaped line is removed
+
+- GIVEN a retained entry whose last key is such a multi-line `match`, followed by a stale entry
+- WHEN cleanup runs
+- THEN the stale entry is removed and the retained entry is byte-for-byte unchanged
+
+#### Scenario: a file with another table after its entries is skipped by name
+
+- GIVEN a `.zeppelin-allow` file whose entries are followed by `[settings]`, one of them stale
+- WHEN cleanup runs
+- THEN that file is left unchanged and reported as skipped, naming the table `settings`
+
+#### Scenario: a file whose blocks cannot be located is skipped
+
+- GIVEN a `.zeppelin-allow` file with a `[[allow]]`-shaped line inside a multi-line string, or one that writes its entries as an inline array
+- WHEN cleanup applies its removals
+- THEN that file is left unchanged
+- AND it is reported as skipped
