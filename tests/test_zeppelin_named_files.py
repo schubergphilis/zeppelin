@@ -477,15 +477,15 @@ class TestNoStaleCachedResult:
         assert result.allow_errors == []
 
     def test_cache_named_file_flips_in_and_out_of_the_scan(self, tmp_path):
-        nested = _write(tmp_path, f"sub/{CACHE_FILENAME}", _CREDENTIALS_JSON)
+        cache_path = _write(tmp_path, CACHE_FILENAME, _CREDENTIALS_JSON)
 
-        assert _paths(_scan(tmp_path, cache_mode="auto")) == {f"sub/{CACHE_FILENAME}"}
+        assert _paths(_scan(tmp_path, cache_mode="read-only")) == {CACHE_FILENAME}
 
-        nested.write_bytes(_cache_bytes({}))
-        assert _scan(tmp_path, cache_mode="auto").findings == []
+        cache_path.write_bytes(_cache_bytes({}))
+        assert _scan(tmp_path, cache_mode="read-only").findings == []
 
-        nested.write_text(_CREDENTIALS_JSON)
-        assert _paths(_scan(tmp_path, cache_mode="auto")) == {f"sub/{CACHE_FILENAME}"}
+        cache_path.write_text(_CREDENTIALS_JSON)
+        assert _paths(_scan(tmp_path, cache_mode="read-only")) == {CACHE_FILENAME}
 
 
 # ---------------------------------------------------------------------------
@@ -806,7 +806,7 @@ class TestCommandLine:
     def test_skipped_own_files_are_not_counted_as_not_read(self, tmp_path):
         """A real allow file or valid cache is left out of the scan, which is not "not read"."""
         _write(tmp_path, ALLOW, _REAL_ALLOW)
-        _write(tmp_path, f"sub/{CACHE_FILENAME}", _cache_bytes({"app.toml": [_finding()]}))
+        _write(tmp_path, CACHE_FILENAME, _cache_bytes({"app.toml": [_finding()]}))
         _write(tmp_path, "app.toml", _APP_LINE + "\n")
         _write(tmp_path, "blob.bin", b"\x00\x01\x02" * 50)
         _write(tmp_path, f"bin/{ALLOW}", b"\x00\x01\x02" * 50)
@@ -868,6 +868,52 @@ class TestCommandLine:
         clean = CliRunner().invoke(main, args)
         assert CACHE_FILENAME not in clean.stdout
         assert self._cache_lines(clean) == []
+
+    def test_valid_cache_copied_into_a_subdirectory_is_scanned_and_reported(self, tmp_path):
+        """Scenario: valid cache outside the scan root is scanned."""
+        source = tmp_path / "source"
+        _write(source, "creds.toml", _APP_LINE + "\n")
+        assert CliRunner().invoke(main, ["scan", str(source), "--non-interactive"]).exit_code == 2
+        repo = tmp_path / "repo"
+        _write(repo, "readme.txt", "nothing here\n")
+        _write(repo, f"sub/{CACHE_FILENAME}", (source / CACHE_FILENAME).read_bytes())
+        assert is_cache_file((repo / "sub" / CACHE_FILENAME).read_bytes())
+
+        run = self._scan(repo)
+
+        assert run.exit_code == 2
+        assert f"sub/{CACHE_FILENAME}:" in run.stdout
+        assert self._cache_lines(run) == [
+            f"Warning: sub/{CACHE_FILENAME} is not a valid Zeppelin cache file, so it is scanned "
+            "as an ordinary file: not at the scan root, so this scan does not use it; "
+            "delete it if it is a leftover of an earlier scan"
+        ]
+
+    def test_valid_root_cache_is_left_out_with_and_without_no_cache(self, tmp_path):
+        _write(tmp_path, "creds.toml", _APP_LINE + "\n")
+        first = CliRunner().invoke(main, ["scan", str(tmp_path), "--non-interactive"])
+        assert _PASSWORD in (tmp_path / CACHE_FILENAME).read_text()
+
+        for run in (first, CliRunner().invoke(main, ["scan", str(tmp_path), "--non-interactive"])):
+            assert CACHE_FILENAME not in run.output
+        no_cache = self._scan(tmp_path)
+        assert CACHE_FILENAME not in no_cache.output
+        assert "creds.toml:1" in no_cache.stdout
+
+    def test_scan_of_a_subdirectory_leaves_out_the_cache_it_writes_there(self, tmp_path):
+        _write(tmp_path, "sub/creds.toml", _APP_LINE + "\n")
+        _write(tmp_path, "sub/.zeppelin.toml", '[plugins]\nenabled = ["secrets_regex"]\n')
+        args = ["scan", str(tmp_path / "sub"), "--non-interactive"]
+
+        runs = [CliRunner().invoke(main, args) for _ in range(2)]
+
+        assert (tmp_path / "sub" / CACHE_FILENAME).is_file()
+        for run in runs:
+            assert CACHE_FILENAME not in run.output
+            assert "1 active" in run.stdout
+        parent = self._scan(tmp_path)
+        assert f"sub/{CACHE_FILENAME}:" in parent.stdout
+        assert len(self._cache_lines(parent)) == 1
 
     def test_nested_file_named_like_a_cache_gets_one_warning_line(self, tmp_path):
         _write(tmp_path, f"sub/{CACHE_FILENAME}", _CREDENTIALS_JSON)
@@ -1067,17 +1113,26 @@ class TestCacheNamedFileInAScan:
         assert result.cache_file_errors == [(Path(name), f"not a Zeppelin cache; {remedy}")]
         assert CACHE_FILENAME not in caplog.text
 
-    def test_valid_nested_cache_left_by_an_earlier_scan_is_not_scanned(self, tmp_path):
-        """Scenario: valid nested cache is not scanned."""
+    @pytest.mark.parametrize("cache_mode", ["off", "auto"])
+    def test_valid_nested_cache_left_by_an_earlier_scan_is_scanned(self, tmp_path, cache_mode):
+        """Scenario: valid cache outside the scan root is scanned."""
         _write(tmp_path, "sub/app.toml", _APP_LINE + "\n")
         _scan(tmp_path / "sub", cache_mode="auto")
         nested = tmp_path / "sub" / CACHE_FILENAME
         assert _PASSWORD in nested.read_text()
+        assert is_cache_file(nested.read_bytes())
 
-        result = _scan(tmp_path, cache_mode="off")
+        result = _scan(tmp_path, cache_mode=cache_mode)
 
-        assert _paths(result) == {"sub/app.toml"}
-        assert result.cache_file_errors == []
+        assert _paths(result) == {"sub/app.toml", f"sub/{CACHE_FILENAME}"}
+        assert result.tlp_level.value == "red"
+        assert result.cache_file_errors == [
+            (
+                Path(f"sub/{CACHE_FILENAME}"),
+                "not at the scan root, so this scan does not use it; "
+                "delete it if it is a leftover of an earlier scan",
+            )
+        ]
 
     def test_root_cache_is_not_scanned_on_the_next_run(self, tmp_path):
         _write(tmp_path, "app.toml", _APP_LINE + "\n")
@@ -1159,13 +1214,14 @@ class TestCacheNamedFileInAScan:
         assert "app.toml" in _paths(with_key)
         assert without_key.findings == []
 
-    def test_well_formed_nested_cache_with_a_forged_entry_is_not_scanned(self, tmp_path):
+    def test_well_formed_root_cache_with_a_forged_entry_is_not_scanned(self, tmp_path):
         """Scenario: well-formed cache with a forged entry is the documented limit."""
         forged = _cache_bytes({"app.toml": [_finding()]})
+        _write(tmp_path, CACHE_FILENAME, forged)
         _write(tmp_path, f"sub/{CACHE_FILENAME}", forged)
         _write(tmp_path, "sub/same-bytes.json", forged)
 
-        assert _paths(_scan(tmp_path)) == {"sub/same-bytes.json"}
+        assert _paths(_scan(tmp_path)) == {f"sub/{CACHE_FILENAME}", "sub/same-bytes.json"}
 
     def test_deeply_nested_file_does_not_crash_discovery(self, tmp_path, scan_set):
         """Scenario: deeply nested file named like a cache does not crash discovery."""
@@ -1267,6 +1323,7 @@ class TestHistoryFindings:
         _write(repo, f"sub/{ALLOW}", _CREDENTIALS)
         _write(repo, f"sub/{CACHE_FILENAME}", _CREDENTIALS_JSON)
         _write(repo, f"ok/{CACHE_FILENAME}", _cache_bytes({"app.toml": [_finding()]}))
+        _write(repo, CACHE_FILENAME, _cache_bytes({"app.toml": [_finding()]}))
         first = _commit(repo, "add files")
         for name in (f"sub/{ALLOW}", f"sub/{CACHE_FILENAME}", f"ok/{CACHE_FILENAME}"):
             (repo / name).unlink()
@@ -1285,10 +1342,20 @@ class TestHistoryFindings:
         root, first = repo
         findings = [
             _history_finding(name, first)
-            for name in (ALLOW, f"sub/{ALLOW}", f"sub/{CACHE_FILENAME}", f"ok/{CACHE_FILENAME}")
+            for name in (
+                ALLOW,
+                CACHE_FILENAME,
+                f"sub/{ALLOW}",
+                f"sub/{CACHE_FILENAME}",
+                f"ok/{CACHE_FILENAME}",
+            )
         ]
 
-        assert self._kept(root, findings) == [f"sub/{ALLOW}", f"sub/{CACHE_FILENAME}"]
+        assert self._kept(root, findings) == [
+            f"ok/{CACHE_FILENAME}",
+            f"sub/{ALLOW}",
+            f"sub/{CACHE_FILENAME}",
+        ]
 
     def test_kept_when_the_content_cannot_be_read(self, repo, history_plugin):
         """Scenario: history finding kept when the content cannot be read."""
