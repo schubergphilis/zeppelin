@@ -34,7 +34,7 @@ This gets you running in seconds. Zeppelin will write a warning line to stderr t
 Warning: 2 plugins did not run: presidio_pii (disabled by --disable-plugin), gitleaks (disabled by --disable-plugin)
 ```
 
-This warning appears for every output format and cannot be suppressed — reduced coverage should always be visible in scan logs. This is **not** the full Zeppelin suite — you lose unstructured person-name detection and provider-specific secret detection. The built-in `secrets_regex` plugin still runs and covers connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs. Use the reduced-coverage mode only to try Zeppelin quickly; do not rely on a GREEN result from this command as a clean bill of health.
+This warning appears for every output format and cannot be suppressed — reduced coverage should always be visible in scan logs. This is **not** the full Zeppelin suite — you lose unstructured person-name detection and provider-specific secret detection. The built-in `secrets_regex` plugin still runs and covers connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs. Use the reduced-coverage mode only to try Zeppelin quickly; do not rely on a GREEN result from this command as a clean bill of health.
 
 **Full coverage — install the spaCy model and gitleaks, then scan normally:**
 
@@ -256,7 +256,7 @@ high = 0.85
 
 ## Install Gitleaks for secret detection
 
-The built-in `secrets_regex` plugin detects connection strings, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs with no external dependencies.
+The built-in `secrets_regex` plugin detects connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs with no external dependencies.
 
 [Gitleaks](https://github.com/gitleaks/gitleaks) is a **default-enabled plugin** that adds provider-specific token rules on top of the built-in secret detection. It is a required dependency for a full scan — install it or disable it explicitly.
 
