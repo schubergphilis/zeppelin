@@ -1,6 +1,7 @@
 """CLI interface for Zeppelin."""
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -74,6 +75,7 @@ console = Console()
 #   GREEN (no findings)                        -> 0
 #   AMBER (findings, no secrets/PCI)           -> 1
 #   RED   (secrets/credentials or PCI present) -> 2
+# No classification produced (error or crash) -> 255; interrupted (Ctrl-C) -> 130.
 EXIT_CODES = {
     TLPLevel.GREEN: 0,
     TLPLevel.AMBER: 1,
@@ -253,7 +255,74 @@ def _resolve_scan_mode(
     return "full" if Path(toplevel).resolve() == scan_root else "partial"
 
 
-@main.command()
+def _discard_stdout() -> None:
+    """Point stdout at the null device, so the flush at shutdown cannot fail again."""
+    with contextlib.suppress(OSError, ValueError):
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+
+
+# ctx.meta key: set once scan writes its report, so an OSError after it is lost output.
+_WRITING_OUTPUT = "zeppelin.writing_output"
+
+
+def _flush_stdout(closed: bool) -> None:
+    sys.stdout.flush()
+    if closed:
+        raise OSError(errno.EBADF, "stdout is closed")
+
+
+class _ScanCommand(click.Command):
+    """Keep exit 1 for AMBER: click exits 1 on Ctrl-C, a closed stdout and an abort.
+
+    Ctrl-C exits 130. Output that could not be written (closed pipe, full disk)
+    and the other aborts exit 255: the scan output is incomplete. Usage errors
+    keep click's exit 2.
+    """
+
+    def invoke(self, ctx: click.Context) -> object:
+        # A closed fd 1 or 2 leaves the stream None; the null device keeps every
+        # write working, and a closed stdout still ends as unwritten output below.
+        stdout_closed = sys.stdout is None
+        if stdout_closed:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        try:
+            try:
+                rv = super().invoke(ctx)
+            except SystemExit:
+                # A write error surfaces here, not as exit 120 at interpreter shutdown.
+                ctx.meta[_WRITING_OUTPUT] = True
+                _flush_stdout(stdout_closed)
+                raise
+            ctx.meta[_WRITING_OUTPUT] = True
+            _flush_stdout(stdout_closed)
+            return rv
+        except KeyboardInterrupt:
+            click.echo("\nAborted!", err=True)
+            raise SystemExit(130) from None
+        except OSError as e:
+            if not ctx.meta.get(_WRITING_OUTPUT):
+                raise
+            _discard_stdout()
+            with contextlib.suppress(OSError):
+                click.echo(
+                    f"Error: the scan output could not be written: {e.strerror or e}.", err=True
+                )
+            raise SystemExit(255) from None
+        except (click.Abort, EOFError):
+            click.echo("\nAborted!", err=True)
+            raise SystemExit(255) from None
+        except click.ClickException as e:
+            if isinstance(e, click.UsageError):
+                raise
+            e.show()
+            raise SystemExit(255) from None
+
+
+@main.command(cls=_ScanCommand)
 @click.argument(
     "paths",
     nargs=-1,
@@ -646,6 +715,7 @@ def scan(
             base_ref=changed_since,
         )
 
+    click.get_current_context().meta[_WRITING_OUTPUT] = True
     if output_format == "json":
         _output_json(result, show_suppressed, group_by=group_by)
     elif output_format == "sarif":
@@ -1815,7 +1885,7 @@ def _launch_tui(
             'Install with: pip install "zeppelin[tui]"',
             err=True,
         )
-        raise SystemExit(1) from None
+        raise SystemExit(255) from None
 
     discover_plugins()
 
