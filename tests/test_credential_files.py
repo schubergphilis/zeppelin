@@ -1051,6 +1051,27 @@ class TestNetrcLineLayouts:
         assert _secrets(findings) == [("netrc-password", 4, NETRC_PW)]
         assert _hosts(findings) == [(1, "api.exampleco.nl")]
 
+    def test_lone_cr_line_endings(self, tmp_path):
+        content = (
+            "# work credentials\r"
+            f"machine db-01.corp.exampleco.internal login svc_app password {NETRC_PW}\r"
+            "macdef init\r  password MacroBodySynth1x\r\r"
+            "machine api.exampleco.nl login deploy password AfterMacroSynth2x\r"
+        )
+        findings = _netrc(tmp_path, content)
+        assert [m for _, _, m in _secrets(findings)] == [NETRC_PW, "AfterMacroSynth2x"]
+        assert [m for _, m in _hosts(findings)] == [
+            "db-01.corp.exampleco.internal",
+            "api.exampleco.nl",
+        ]
+
+    def test_crlf_macro_body_ends_at_the_empty_line_only(self, tmp_path):
+        content = (
+            "macdef init\r\n  password MacroBodySynth1x\r\n\r\n"
+            f"machine api.exampleco.nl login svc_app password {NETRC_PW}\r\n"
+        )
+        assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 4, NETRC_PW)]
+
     def test_mixed_layouts_and_several_machines(self, tmp_path):
         content = (
             "# deploy credentials\n"
@@ -1260,6 +1281,9 @@ class TestNetrcAgreesWithTheStandardLibrary:
             "machine b.exampleco.nl login u password SecondSynthPw2x\n",
             "machine\na.exampleco.nl\nlogin\nu\npassword\nFirstSynthPw1x\n",
             "machine a.exampleco.nl login login password password account account\n",
+            "# header\rmachine a.exampleco.nl login u password FirstSynthPw1x\r"
+            "macdef init\rpassword MacroBodySynth1x\r\r"
+            "machine b.exampleco.nl login u password SecondSynthPw2x\r",
         ],
     )
     def test_same_passwords_and_accounts(self, tmp_path, content):
@@ -1303,6 +1327,14 @@ class TestNetrcMacdef:
     def test_empty_macro_body(self, tmp_path):
         content = f"macdef noop\n\nmachine api.exampleco.nl login svc_app password {NETRC_PW}\n"
         assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 3, NETRC_PW)]
+
+    @pytest.mark.parametrize("blank", ["\n \t\n", "\r\n \r\n", "\r \t\r"])
+    def test_whitespace_only_line_ends_the_macro(self, tmp_path, blank):
+        content = (
+            f"macdef init{blank[0]}  password MacroBodySynth1x{blank}"
+            f"machine api.exampleco.nl login svc_app password {NETRC_PW}\n"
+        )
+        assert [m for _, _, m in _secrets(_netrc(tmp_path, content))] == [NETRC_PW]
 
     def test_macro_without_closing_blank_line_runs_to_the_end(self, tmp_path):
         content = "macdef init\n  cd /pub\n  password MacroBodySynth1x\n"

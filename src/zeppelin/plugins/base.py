@@ -46,8 +46,8 @@ class PluginInitError(FatalPluginError):
     """A configured plugin cannot start.
 
     Raised by plugins that cannot proceed (missing models, broken NLP engine,
-    spaCy auto-download failure, missing external binary, unimportable
-    dependency, etc.). The CLI handles this at the top level and translates it
+    missing external binary, unimportable dependency, etc.). The CLI handles
+    this at the top level and translates it
     into a non-zero exit; an init failure must not be silently skipped, since
     that would leave the user unaware that a configured detector did not run.
 
