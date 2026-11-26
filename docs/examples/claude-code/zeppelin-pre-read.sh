@@ -29,20 +29,25 @@ command -v zeppelin >/dev/null 2>&1 \
 
 # Parse file path from Claude Code's JSON hook input on stdin. Resolved, because
 # zeppelin refuses to follow a symlink it is given and the read would then fail.
+# The trailing "x" keeps newlines at the end of a file name: $(...) strips them.
 FILE_PATH=$(python3 -c "
 import json, os, sys
 data = json.load(sys.stdin)
 path = data.get('tool_input', {}).get('file_path', '')
-print(os.path.realpath(path) if path else '')
+if path:
+    print(os.path.realpath(path), end='x')
 ")
+FILE_PATH=${FILE_PATH%x}
 
 if [ -z "$FILE_PATH" ]; then
     block "failed to parse file path from hook input — blocking read."
 fi
 
+FILE_NAME=${FILE_PATH##*/}
+
 # Skip non-files and Zeppelin's own allow-list file
 [ ! -f "$FILE_PATH" ] && exit 0
-[[ "$(basename "$FILE_PATH")" == ".zeppelin-allow" ]] && exit 0
+[[ "$FILE_NAME" == ".zeppelin-allow" ]] && exit 0
 
 # Scan the single file
 zeppelin scan "$FILE_PATH" --format json --non-interactive >/dev/null 2>&1
@@ -51,7 +56,7 @@ EXIT_CODE=$?
 case $EXIT_CODE in
     0) exit 0 ;;  # GREEN — allow the read
     1) # AMBER — let the user decide
-       ZEPPELIN_FILE="$(basename "$FILE_PATH")" python3 -c '
+       ZEPPELIN_FILE="$FILE_NAME" python3 -c '
 import json, os
 name = os.environ["ZEPPELIN_FILE"]
 reason = "Zeppelin: AMBER findings in " + name + ". Allow Claude to read it?"
@@ -64,11 +69,11 @@ print(json.dumps({"hookSpecificOutput": {
        exit 0
        ;;
     2) # RED — block the read entirely
-       echo "Zeppelin: RED findings in $(basename "$FILE_PATH") — read blocked." >&2
+       echo "Zeppelin: RED findings in $FILE_NAME — read blocked." >&2
        echo "Run 'zeppelin scan \"$FILE_PATH\"' to review, or 'zeppelin interactive' to allow-list." >&2
        exit 2
        ;;
     *) # Unexpected error — fail closed
-       block "scan failed (exit $EXIT_CODE) for $(basename "$FILE_PATH") — blocking read."
+       block "scan failed (exit $EXIT_CODE) for $FILE_NAME — blocking read."
        ;;
 esac

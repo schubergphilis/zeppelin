@@ -313,6 +313,13 @@ A .authinfo.gpg file is encrypted and SHALL NOT be parsed.
 - THEN no finding is produced from the body lines
 - AND the entry after the empty line produces its netrc-password and netrc-host findings
 
+#### Scenario: lines that end in a lone carriage return
+
+- GIVEN a .netrc file whose lines end in a carriage return without a line feed, with a comment line, a complete entry, a "macdef" with a body that contains "password MacroBodySynth1x", an empty line, and a second complete entry
+- WHEN the plugin scans the file
+- THEN both entries produce their netrc-password and netrc-host findings
+- AND no finding is produced from the comment or from the macro body
+
 #### Scenario: the word password in a comment
 
 - GIVEN a .netrc file with the lines "# password rotation is due monthly" and "machine registry.corp.exampleco.internal login deploy  # password is in the vault"
