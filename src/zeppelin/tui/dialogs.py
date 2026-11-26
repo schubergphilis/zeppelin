@@ -6,6 +6,7 @@ Contains the FindingInspectorScreen and AllowListDialog (modal).
 from pathlib import Path
 from typing import ClassVar
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, VerticalScroll
@@ -15,8 +16,9 @@ from textual.widgets import Input, Label, ListItem, ListView, Static
 from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
 from zeppelin.fileutil import open_regular
 from zeppelin.models import AllowSource, Category, Finding
-from zeppelin.pathutil import escape_undecodable
+from zeppelin.pathutil import escape_undecodable, terminal_safe
 from zeppelin.redaction import public_description, public_metadata
+from zeppelin.tui.base import edited, literal, truncate_path
 
 # -- Helpers -------------------------------------------------------------------
 
@@ -66,10 +68,13 @@ def _read_source_context(
     return result
 
 
-def _format_source_context(context: list[tuple[int, str, bool]]) -> str:
-    """Format source context lines into a displayable string with Rich markup."""
+def _format_source_context(context: list[tuple[int, str, bool]]) -> Text:
+    """Format source context lines for display, the finding's line number highlighted.
+
+    The source lines are shown as written (see ``literal``), with tabs expanded.
+    """
     if not context:
-        return "[dim]Source not available[/dim]"
+        return Text("Source not available", style="dim")
 
     # Determine the width needed for line numbers
     max_line_num = max(ln for ln, _, _ in context)
@@ -78,13 +83,9 @@ def _format_source_context(context: list[tuple[int, str, bool]]) -> str:
     lines = []
     for line_num, text, is_finding in context:
         num_str = str(line_num).rjust(num_width)
-        # Escape Rich markup in source text
-        safe_text = text.replace("[", "\\[")
-        if is_finding:
-            lines.append(f"[bold reverse] {num_str} [/bold reverse] {safe_text}")
-        else:
-            lines.append(f"[dim] {num_str} [/dim] {safe_text}")
-    return "\n".join(lines)
+        number = Text(f" {num_str} ", style="bold reverse" if is_finding else "dim")
+        lines.append(Text.assemble(number, " ", literal(text.expandtabs())))
+    return Text("\n").join(lines)
 
 
 def _compute_depth_options(file_paths: list[str], scan_path: Path) -> list[tuple[Path, str]]:
@@ -281,7 +282,7 @@ class FindingInspectorScreen(Screen):
     def compose(self) -> ComposeResult:
         f = self.finding
         title = f"Finding: {f.rule_id} in {f.display_path}:{f.line_number or '?'}"
-        yield Static(title, id="inspector-title")
+        yield Static(literal(title), id="inspector-title")
 
         with VerticalScroll(id="inspector-scroll"):
             # Section 1: Source Context
@@ -291,7 +292,7 @@ class FindingInspectorScreen(Screen):
 
             # Section 2: Match (full, unmasked)
             yield Static("Match", classes="inspector-section-header")
-            yield Static(f"  {escape_undecodable(f.match)}", classes="inspector-section-body")
+            yield Static(literal(f"  {f.match}"), classes="inspector-section-body")
 
             # Section 3: Details
             yield Static("Details", classes="inspector-section-header")
@@ -310,7 +311,7 @@ class FindingInspectorScreen(Screen):
             description = public_description(f)
             if description:
                 details_lines.append(f"  Description: {description}")
-            yield Static("\n".join(details_lines), classes="inspector-section-body")
+            yield Static(literal(*details_lines), classes="inspector-section-body")
 
             # Section 4: Metadata — the report projection, never the raw dict.
             # The match above is shown in full on purpose; metadata is not the
@@ -319,19 +320,16 @@ class FindingInspectorScreen(Screen):
             if f.metadata:
                 yield Static("Metadata", classes="inspector-section-header")
                 meta_lines = [f"  {k}: {v}" for k, v in public_metadata(f).items()]
-                # markup=False: a withheld value is shown as "[redacted]", which
-                # Textual would otherwise read as a style tag and drop.
                 yield Static(
-                    "\n".join(meta_lines),
+                    literal(*meta_lines),
                     classes="inspector-section-body",
-                    markup=False,
                     id="inspector-metadata",
                 )
 
             # Section 5: Allow-list status
             yield Static("Allow-list Status", classes="inspector-section-header")
             self._allow_status_widget = Static(
-                self._allow_status_text(),
+                literal(self._allow_status_text()),
                 id="inspector-allow-status",
                 classes="inspector-section-body",
             )
@@ -358,13 +356,13 @@ class FindingInspectorScreen(Screen):
 
     def action_allow_list(self) -> None:
         """Open the allow-list dialog for this finding."""
-        from zeppelin.tui.screens import ResultsScreen, _truncate_path
+        from zeppelin.tui.screens import ResultsScreen
 
         scope_options = _compute_scope_options([self.finding.file_path])
-        display = (
+        display = terminal_safe(
             f"{self.finding.rule_id} "
             f'"{self.finding.redacted_match()}" in '
-            f"{_truncate_path(self.finding.file_path, self.finding.line_number)}"
+            f"{truncate_path(self.finding.file_path, self.finding.line_number)}"
         )
 
         def _on_allow_result(result: tuple[str, Path, str | None] | None) -> None:
@@ -385,10 +383,10 @@ class FindingInspectorScreen(Screen):
             # without a rescan. Refresh the inspector's own status too.
             for screen in self.app.screen_stack:
                 if isinstance(screen, ResultsScreen):
-                    screen._refresh_after_allowlist_write()
+                    screen.refresh_after_allowlist_write()
                     break
-            self._allow_status_widget.update(self._allow_status_text())
-            self.notify(f"Allow-listed: {self.finding.rule_id}")
+            self._allow_status_widget.update(literal(self._allow_status_text()))
+            self.notify(terminal_safe(f"Allow-listed: {self.finding.rule_id}"), markup=False)
 
         self.app.push_screen(
             AllowListDialog(
@@ -639,7 +637,9 @@ class AllowListDialog(ModalScreen[tuple[str, Path, str | None] | None]):
         title = "Allow-list" if self.count == 1 else f"Allow-list ({self.count} findings)"
         with Container(id="allowlist-dialog-box"), VerticalScroll(id="allowlist-dialog-scroll"):
             yield Label(title, id="allowlist-dialog-title")
-            yield Static(self._truncated_summary(), id="allowlist-finding-summary")
+            yield Static(
+                literal(*self._truncated_summary().split("\n")), id="allowlist-finding-summary"
+            )
 
             # Already-accepted warning (Static wraps long text)
             yield Static("", id="allowlist-already-accepted")
@@ -678,7 +678,7 @@ class AllowListDialog(ModalScreen[tuple[str, Path, str | None] | None]):
                 if label == "Custom...":
                     scope_items.append(ListItem(Label("[dim]Custom...[/dim]"), id="scope-custom"))
                 else:
-                    scope_items.append(ListItem(Label(label), id=f"scope-{i}"))
+                    scope_items.append(ListItem(Label(literal(label)), id=f"scope-{i}"))
             yield ListView(*scope_items, id="allowlist-scope-list")
 
             # Custom scope input (hidden by default)
@@ -935,16 +935,16 @@ class EditReasonDialog(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Container(id="edit-reason-box"):
             yield Label("Edit Reason", id="edit-reason-title")
-            yield Static(f"  Entry: {self.entry_summary}", id="edit-reason-entry")
+            yield Static(literal(f"  Entry: {self.entry_summary}"), id="edit-reason-entry")
             current_text = (
                 f"  Current: {self.current_reason}"
                 if self.current_reason
                 else "  Current: (no reason)"
             )
-            yield Static(current_text, id="edit-reason-current")
+            yield Static(literal(current_text), id="edit-reason-current")
             yield Label("New reason:", id="edit-reason-label")
             yield Input(
-                value=self.current_reason,
+                value=terminal_safe(self.current_reason),
                 placeholder="Reason is required",
                 id="edit-reason-input",
             )
@@ -962,7 +962,7 @@ class EditReasonDialog(ModalScreen[str | None]):
 
     def _confirm(self) -> None:
         reason_input = self.query_one("#edit-reason-input", Input)
-        reason = reason_input.value.strip()
+        reason = edited(self.current_reason, reason_input.value).strip()
         if not reason:
             self.query_one("#edit-reason-error", Label).update("[red]Reason is required[/red]")
             reason_input.focus()
@@ -1037,7 +1037,7 @@ class DeleteConfirmDialog(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Container(id="delete-confirm-box"):
             yield Label("Confirm Delete", id="delete-confirm-title")
-            yield Static(self.body_text, id="delete-confirm-body")
+            yield Static(literal(*self.body_text.split("\n")), id="delete-confirm-body")
             yield Static(
                 "This cannot be undone (use git to restore).",
                 id="delete-confirm-warning",

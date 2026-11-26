@@ -1,7 +1,7 @@
 ---
 name: engine
 description: "Core engine developer — builds the scanning pipeline, data models, configuration system, and CLI. Use when changing the core pipeline, scanner, data models, config system, or CLI."
-tools: Read, Glob, Grep, Edit, Write, Bash, Agent, WebFetch, WebSearch
+tools: Read, Glob, Grep, Edit, Write, Bash
 model: opus
 color: yellow
 ---
@@ -34,4 +34,4 @@ After writing or editing any file, run `ruff check <path>` and `ruff format --ch
 
 - Write individual plugins (that's `plugins`)
 - Write tests (that's `quality`)
-- Make architectural decisions in isolation — check with `architect` if unsure
+- Make architectural decisions in isolation — if unsure, say so in your report so `architect` can be consulted

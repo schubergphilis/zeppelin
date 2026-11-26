@@ -1358,12 +1358,12 @@ class TestPluginInterface:
         assert PresidioPiiPlugin().name == "presidio_pii"
 
     def test_version(self):
-        assert PresidioPiiPlugin().version == "0.3.2"
+        assert PresidioPiiPlugin().version == "0.4.0"
 
     def test_name_and_version_together(self):
         plugin = PresidioPiiPlugin()
         assert plugin.name == "presidio_pii"
-        assert plugin.version == "0.3.2"
+        assert plugin.version == "0.4.0"
 
     def test_categories(self):
         plugin = PresidioPiiPlugin()
@@ -1531,7 +1531,17 @@ def cold_engine_cache():
     _shared_nlp_engine.cache_clear()
 
 
-@pytest.mark.usefixtures("cold_engine_cache")
+@pytest.fixture
+def models_installed(monkeypatch):
+    """Let every model count as an installed package.
+
+    The fake Presidio below never loads one, so these tests must not depend on
+    which models the environment holds.
+    """
+    monkeypatch.setattr("zeppelin.plugins.presidio_pii._model_installed", lambda name: True)
+
+
+@pytest.mark.usefixtures("cold_engine_cache", "models_installed")
 class TestSharedNlpEngine:
     """One spaCy pipeline per model set, shared process-wide.
 
@@ -1625,19 +1635,19 @@ class TestSharedNlpEngine:
 
         ``functools.cache`` stores a result only on successful return, so an
         exception leaves the cache untouched. This test pins that behaviour:
-        the strict-init contract depends on it -- a user who installs the
-        missing spaCy model must not keep getting the old failure, and a
+        the strict-init contract depends on it -- a user who reinstalls a
+        damaged spaCy model must not keep getting the old failure, and a
         transient failure must not be silently upgraded to "engine ready".
         """
         from zeppelin.scanner import PluginInitError
 
-        _inject_fake_presidio(monkeypatch, OSError("model missing"))
+        _inject_fake_presidio(monkeypatch, OSError("model damaged"))
 
         first = PresidioPiiPlugin()
         first.configure({"languages": ["en"]})
         with pytest.raises(PluginInitError) as exc_info:
             first._init_analyzer()
-        assert "spaCy model not loadable" in str(exc_info.value)
+        assert "installed but could not be loaded" in str(exc_info.value)
         assert first._analyzer is None
 
         # Still failing on the second attempt: the error is not cached either
@@ -1646,7 +1656,7 @@ class TestSharedNlpEngine:
         second.configure({"languages": ["en"]})
         with pytest.raises(PluginInitError) as exc_info:
             second._init_analyzer()
-        assert "spaCy model not loadable" in str(exc_info.value)
+        assert "installed but could not be loaded" in str(exc_info.value)
 
         # Once the underlying cause is fixed, the very next attempt succeeds.
         calls = _inject_counting_presidio(monkeypatch)
@@ -1657,7 +1667,7 @@ class TestSharedNlpEngine:
         assert len(calls) == 1
 
 
-@pytest.mark.usefixtures("cold_engine_cache")
+@pytest.mark.usefixtures("cold_engine_cache", "models_installed")
 class TestStrictInit:
     """Plugin init failures are fatal: a configured plugin must not silently skip.
 
@@ -1672,8 +1682,13 @@ class TestStrictInit:
         [
             # SystemExit is a BaseException — without an explicit handler it
             # would bypass `except Exception` and crash the Textual worker.
-            (SystemExit(2), "spaCy model auto-download failed"),
-            (OSError("can't find model"), "spaCy model not loadable"),
+            (SystemExit(2), "Presidio NLP engine exited during initialization (exit code 2)"),
+            (
+                OSError("can't read config"),
+                "spaCy model en_core_web_lg is installed but could not be loaded: "
+                "can't read config. Reinstall it with "
+                "`python -m spacy download en_core_web_lg --force-reinstall`",
+            ),
             (RuntimeError("registry corrupted"), "Presidio NLP engine failed"),
         ],
         ids=["systemexit", "oserror", "runtime_error"],
@@ -1689,6 +1704,23 @@ class TestStrictInit:
             plugin._init_analyzer()
         assert exc_info.value.plugin_name == "presidio_pii"
         assert expected_substring in str(exc_info.value)
+        assert exc_info.value.__cause__ is exc
+
+    def test_unloadable_model_message_names_the_configured_models(self, monkeypatch):
+        """The reinstall advice is for the models in use, not for the default one."""
+        from zeppelin.scanner import PluginInitError
+
+        _inject_fake_presidio(monkeypatch, OSError("can't read config"))
+        plugin = PresidioPiiPlugin()
+        plugin.configure({"languages": ["nl", "de"]})
+        with pytest.raises(PluginInitError) as exc_info:
+            plugin._init_analyzer()
+        assert str(exc_info.value) == (
+            "spaCy models nl_core_news_lg, de_core_news_lg are installed but could not be "
+            "loaded: can't read config. Reinstall them with "
+            "`python -m spacy download nl_core_news_lg --force-reinstall` and "
+            "`python -m spacy download de_core_news_lg --force-reinstall`"
+        )
 
     def test_import_failure_raises_plugin_init_error(self, monkeypatch):
         """A non-importable presidio-analyzer (broken install) must fail loud.
@@ -1726,6 +1758,48 @@ class TestStrictInit:
             ctx = ScanContext(root=Path(tmp), files=[Path("f.txt")])
             with pytest.raises(PluginInitError):
                 plugin.scan(ctx)
+
+
+@pytest.mark.usefixtures("cold_engine_cache")
+class TestModelCheckDuringInit:
+    """How the installed-package check sits among the other init failures."""
+
+    def test_missing_model_is_not_reported_as_another_init_failure(self, monkeypatch):
+        """The check's own error must leave _init_analyzer unwrapped.
+
+        PluginInitError is an Exception; the handler for unexpected failures
+        would otherwise turn it into "Presidio NLP engine failed to initialize".
+        """
+        from zeppelin.scanner import PluginInitError
+
+        _inject_counting_presidio(monkeypatch)
+        monkeypatch.setattr("zeppelin.plugins.presidio_pii._model_installed", lambda name: False)
+        plugin = PresidioPiiPlugin()
+        plugin.configure({})
+        with pytest.raises(PluginInitError) as exc_info:
+            plugin._init_analyzer()
+        assert str(exc_info.value).startswith("spaCy model en_core_web_lg (language 'en') is not")
+        assert exc_info.value.__cause__ is None
+
+    def test_spacy_import_failure_during_the_check_raises_plugin_init_error(self, monkeypatch):
+        """A spaCy that cannot be imported must fail loud, not skip the detector.
+
+        The installed-package check imports spaCy. Raised raw, its ImportError
+        would be swallowed by the scanner's per-plugin handler and the scan
+        would finish without name detection.
+        """
+        import sys
+
+        from zeppelin.scanner import PluginInitError
+
+        _inject_counting_presidio(monkeypatch)
+        monkeypatch.setitem(sys.modules, "spacy.util", None)
+        plugin = PresidioPiiPlugin()
+        plugin.configure({})
+        with pytest.raises(PluginInitError) as exc_info:
+            plugin._init_analyzer()
+        assert "broken install" in str(exc_info.value)
+        assert isinstance(exc_info.value.__cause__, ImportError)
 
 
 # ===========================================================================
