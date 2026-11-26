@@ -1328,6 +1328,14 @@ class TestNetrcMacdef:
         content = f"macdef noop\n\nmachine api.exampleco.nl login svc_app password {NETRC_PW}\n"
         assert _secrets(_netrc(tmp_path, content)) == [("netrc-password", 3, NETRC_PW)]
 
+    @pytest.mark.parametrize("blank", ["\n \t\n", "\r\n \r\n", "\r \t\r"])
+    def test_whitespace_only_line_ends_the_macro(self, tmp_path, blank):
+        content = (
+            f"macdef init{blank[0]}  password MacroBodySynth1x{blank}"
+            f"machine api.exampleco.nl login svc_app password {NETRC_PW}\n"
+        )
+        assert [m for _, _, m in _secrets(_netrc(tmp_path, content))] == [NETRC_PW]
+
     def test_macro_without_closing_blank_line_runs_to_the_end(self, tmp_path):
         content = "macdef init\n  cd /pub\n  password MacroBodySynth1x\n"
         assert _netrc(tmp_path, content) == []
