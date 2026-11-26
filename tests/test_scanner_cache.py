@@ -121,13 +121,12 @@ class TestScannerCacheIntegration:
         cache_findings = [f for f in result.findings if CACHE_FILENAME in f.file_path]
         assert cache_findings == []
 
-    def test_cache_file_in_subdirectory_not_scanned(self, tmp_path):
-        """SPEC pipeline-cache/cache-file-excluded: cache file in subdirectory not scanned
+    def test_cache_file_in_subdirectory_is_scanned(self, tmp_path):
+        """SPEC pipeline-cache/cache-file-excluded: valid cache in a subdirectory is scanned
 
-        When scanning from a parent directory, a .zeppelin-cache.json created
-        in a child project (e.g., src/connectors/.zeppelin-cache.json) must not
-        be picked up as a scannable file — its serialized finding data would
-        produce false positives.
+        A scan from a parent directory does not use the .zeppelin-cache.json a
+        scan of a child project left there, and the raw matches it holds are
+        content like any other file's.
         """
         repo = _make_repo(
             tmp_path,
@@ -139,7 +138,10 @@ class TestScannerCacheIntegration:
 
         result = _scanner(config, "auto").scan(repo)
         cache_findings = [f for f in result.findings if CACHE_FILENAME in f.file_path]
-        assert cache_findings == []
+        assert {f.match for f in cache_findings} == {"secret@corp.com"}
+        assert [path for path, _ in result.cache_file_errors] == [
+            Path("src/connectors") / CACHE_FILENAME
+        ]
 
     def test_allow_list_reapplied_to_cached_findings(self, tmp_path):
         """SPEC pipeline-cache/raw-findings-cached: allow-list applied to cached findings

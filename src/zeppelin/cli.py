@@ -158,7 +158,7 @@ def _warn_own_files(result: ScanResult) -> None:
         _echo_err(f"Warning: {NOT_AN_ALLOW_FILE % (printable_path(path), reason)}")
     for path, reason in result.cache_file_errors:
         _echo_err(
-            f"Warning: {printable_path(path)} is not a valid Zeppelin cache file, "
+            f"Warning: {printable_path(path)} is not a cache this scan uses, "
             f"so it is scanned as an ordinary file: {reason}"
         )
 

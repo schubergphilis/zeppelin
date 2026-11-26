@@ -90,6 +90,7 @@ DEFAULT_EXCLUDES = [
 # given content is that file. A scan leaves such a file out only when it is
 # what its name says: an allow file holds accepted match values and a cache
 # holds raw matches, but a name alone would hide anything stored under it.
+# A cache is left out only at the scan root, the one place a scan uses it.
 OWN_FILES: dict[str, Callable[[bytes], bool]] = {
     ALLOW_FILENAME: is_allow_file,
     CACHE_FILENAME: is_cache_file,
@@ -702,8 +703,9 @@ class Scanner:
         does one that cannot be read. Named files never pass through here: a
         file the user names is scanned whatever it holds.
 
-        A cache-named file that stays is added to *cache_file_errors*; an
-        allow-named one is reported by allow-list resolution.
+        A cache-named file that stays is added to *cache_file_errors*, a
+        valid cache outside the scan root too; an allow-named one is reported
+        by allow-list resolution.
         """
         if not self._config.use_default_excludes:
             return files
@@ -712,11 +714,14 @@ class Scanner:
             is_own = OWN_FILES.get(rel.name)
             if is_own is not None:
                 data = _read_regular(root / rel)
-                if data is not None and is_own(data):
-                    continue
-                if rel.name == CACHE_FILENAME and data is not None:
-                    reason = cache_file_problem(data) or "not a Zeppelin cache"
+                if data is not None and rel.name == CACHE_FILENAME:
+                    reason = cache_file_problem(data)
+                    if reason is None and rel == Path(CACHE_FILENAME):
+                        continue
+                    reason = reason or "not at the scan root"
                     cache_file_errors.append((rel, f"{reason}; {self._cache_file_remedy(rel)}"))
+                elif data is not None and is_own(data):
+                    continue
             kept.append(rel)
         return kept
 
@@ -743,7 +748,7 @@ class Scanner:
         files, so every past version of a real allow file arrives here with
         its accepted match values. The content in the finding's commit
         decides, as the content on disk does for the working tree; when it
-        cannot be read the finding is kept.
+        cannot be read the finding is kept. A cache counts only at the root.
         """
         if not self._config.use_default_excludes:
             return findings
@@ -751,6 +756,8 @@ class Scanner:
         kept: list[Finding] = []
         for finding in findings:
             is_own = OWN_FILES.get(finding.file_path.rsplit("/", 1)[-1])
+            if is_own is is_cache_file and finding.file_path != CACHE_FILENAME:
+                is_own = None
             if finding.commit is None or is_own is None:
                 kept.append(finding)
                 continue

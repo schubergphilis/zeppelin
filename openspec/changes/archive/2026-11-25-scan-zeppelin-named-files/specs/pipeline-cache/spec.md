@@ -4,11 +4,11 @@
 
 ### Requirement: cache-file-excluded
 
-The system SHALL leave a file named `.zeppelin-cache.json`, in any directory, out of the scan only when it is a **valid cache**: a file the scanner could have written in the current format. Any other file with that name SHALL be scanned as ordinary content (`zeppelin-named-files` in `pipeline-scanning`).
+The system SHALL leave the `.zeppelin-cache.json` in the scan root out of the scan only when it is a **valid cache**: a file the scanner could have written in the current format. Any other file with that name, in the scan root or in any other directory, SHALL be scanned as ordinary content (`zeppelin-named-files` in `pipeline-scanning`).
 
-#### Rule: skipped in any directory
+#### Rule: skipped only in the scan root
 
-A valid cache holds raw matched text, so scanning it would report every finding a second time. The cache is used only at the scan root, but an earlier scan of a subdirectory leaves one there, so a valid cache is skipped wherever it lies.
+A valid cache holds raw matched text, so scanning the cache a scan reads and writes would report every finding a second time. A scan uses only the cache in its scan root. A cache in another directory, such as one an earlier scan of a subdirectory left there, is not used, so it is scanned like any other file and reported with the advice to delete it if it is a leftover of an earlier scan.
 
 #### Rule: valid cache
 
@@ -36,11 +36,11 @@ A valid cache is not proof that the scanner wrote it (`untrusted-cache`). Its fi
 - WHEN a scan runs
 - THEN no findings reference the cache file
 
-#### Scenario: cache file in subdirectory not scanned
+#### Scenario: valid cache in a subdirectory is scanned
 
-- GIVEN a `.zeppelin-cache.json` file exists in a subdirectory
-- WHEN a scan runs
-- THEN no findings reference that cache file
+- GIVEN a valid `.zeppelin-cache.json` in a subdirectory, holding a raw match a detector reports
+- WHEN a scan of the parent directory runs
+- THEN the match is reported in that cache file
 
 #### Scenario: file that is not JSON is scanned
 
@@ -82,7 +82,7 @@ A valid cache is not proof that the scanner wrote it (`untrusted-cache`). Its fi
 
 #### Scenario: well-formed cache with a forged entry is the documented limit
 
-- GIVEN `sub/.zeppelin-cache.json` that is a valid cache whose one finding has a credential as its `match`
+- GIVEN a root `.zeppelin-cache.json` that is a valid cache whose one finding has a credential as its `match`
 - WHEN a scan runs
 - THEN the file is not scanned
 

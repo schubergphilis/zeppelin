@@ -1311,7 +1311,7 @@ With `scan_history = true` (see [Full example](#full-example)), gitleaks runs tw
 - A finding from history is marked `[history]` in the terminal, plain output and TUI. In JSON its `commit` field holds the full commit SHA, and its description ends with `[found in git history, commit <first 12 characters of the SHA>; the file and line are as of that commit]`.
 - A secret that is still in the same file in the working tree is reported once, as a working-tree finding; history only adds what the working tree no longer shows. A rotated value is reported twice: the current one from the working tree, the old one from history.
 - `exclude_paths` (and the default excludes) apply to history findings by pattern. A history finding is kept even though its file no longer exists.
-- A history finding in a file named `.zeppelin-allow` or `.zeppelin-cache.json` is dropped only when that file, as stored in the finding's commit, was a real allow file or a valid cache (see [Zeppelin's own files](#zeppelins-own-files)). A cache that was committed in an older format is therefore reported from history.
+- A history finding in a file named `.zeppelin-allow` or `.zeppelin-cache.json` is dropped only when that file, as stored in the finding's commit, was a real allow file or a valid cache at the scan root (see [Zeppelin's own files](#zeppelins-own-files)). A cache that was committed in an older format is therefore reported from history.
 - To accept a history finding (the secret was rotated and revoked, say), add an entry to `.zeppelin-allow` by `path` and `rule_id`, or by `match`; see [Allow-listing findings](#8-allow-listing-findings). An inline `# zeppelin: allow(...)` comment never accepts a history finding: its line number is that of an old commit, and today's line at that number may hold something else. For the same reason, the confidence adjustments that read the file (key names in `.env`, INI, JSON and YAML files, CSV columns) are not applied to history findings.
 - When the scan root is a subdirectory of the repository, only history findings under that subdirectory are kept, with paths relative to it.
 - A full scan (`zeppelin scan [PATH]`, and the TUI) scans all of the history. A diff scan (`--changed-since <base>`) scans the history of its own commits, `<base>..HEAD`: a secret added and removed again within a pull request is reported, marked `[history]`, also when the file it was in is gone. Scans of several paths and single-file scans cover the working tree only.
@@ -2661,7 +2661,7 @@ cache = "auto"       # default — read and write
 
 ### The cache file
 
-The cache is stored in `.zeppelin-cache.json` at the repository root. A valid cache is left out of the scan, in any directory, so its stored matches are not reported a second time (see [Zeppelin's own files](#zeppelins-own-files) for what happens to a file with this name that is not a valid cache). Add it to `.gitignore`, together with the temporary file a write can leave behind (`.zeppelin-cache.json.*.tmp`):
+The cache is stored in `.zeppelin-cache.json` at the repository root. A valid cache at the scan root is left out of the scan, so its stored matches are not reported a second time (see [Zeppelin's own files](#zeppelins-own-files) for what happens to any other file with this name). Running `zeppelin scan` on a subdirectory leaves a cache in that subdirectory, and a later scan of the parent directory scans it and reports the matches in it until you delete it. Add it to `.gitignore`, together with the temporary file a write can leave behind (`.zeppelin-cache.json.*.tmp`):
 
 ```gitignore
 .zeppelin-cache.json
@@ -2716,27 +2716,28 @@ Two files are left out of a scan because of what they are, not because of a patt
 | File | Left out only when |
 |------|--------------------|
 | `.zeppelin-allow` (any directory) | it is an allow file: `[[allow]]` entries and nothing else (see [Mechanism 2](#mechanism-2-zeppelin-allow-files)) |
-| `.zeppelin-cache.json` (any directory) | it is a valid cache in the current format: exactly what Zeppelin writes, with every entry valid |
+| `.zeppelin-cache.json` (scan root only) | it is a valid cache in the current format: exactly what Zeppelin writes, with every entry valid |
 
 A file with one of these names that is anything else is scanned as ordinary content, and a warning names it. A name alone would hide whatever is stored under it: a `sub/.zeppelin-allow` holding two credential lines is reported exactly as `sub/creds.toml` would be. `.zeppelin.toml` is never left out; it is scanned in every directory.
 
 The rule applies wherever a directory is walked and to `--changed-since`. A file you name on the command line is always scanned, `--no-default-excludes` scans real allow files and caches as well, and an `exclude_paths` pattern that names such a file still excludes it. A symlink with one of these names is never scanned, like any symlink, and a `.zeppelin-allow` that is a symlink is never used as an allow file (see [Symbolic links](#zeppelintoml-and-zeppelin-allow-as-links)).
 
-**When `.zeppelin-cache.json` shows up in your findings**, the file is not a valid cache for this version of Zeppelin, and the raw matches it holds are being reported. The scan says so once, with the reason and what happens next:
+**When `.zeppelin-cache.json` shows up in your findings**, the file is not a valid cache for this version of Zeppelin or it is not at the scan root, and the raw matches it holds are being reported. The scan says so once, with the reason and what happens next:
 
 ```
-Warning: .zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: older cache format; this scan rewrites it, and the findings in it are gone on the next scan
-Warning: .zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: older cache format; delete it
-Warning: sub/.zeppelin-cache.json is not a valid Zeppelin cache file, so it is scanned as an ordinary file: not a Zeppelin cache; delete it if it is a leftover of an earlier scan
+Warning: .zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: older cache format; this scan rewrites it, and the findings in it are gone on the next scan
+Warning: .zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: older cache format; delete it
+Warning: sub/.zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: not a Zeppelin cache; delete it if it is a leftover of an earlier scan
+Warning: sub/.zeppelin-cache.json is not a cache this scan uses, so it is scanned as an ordinary file: not at the scan root; delete it if it is a leftover of an earlier scan
 ```
 
-The first line is what you see once after upgrading Zeppelin to a version with a new cache format; the second when nothing rewrites the cache (`--no-cache`, `--cache-readonly`); the third for a file in another directory. The cases:
+The first line is what you see once after upgrading Zeppelin to a version with a new cache format; the second when nothing rewrites the cache (`--no-cache`, `--cache-readonly`); the last two for a file in another directory. The cases:
 
 - a cache written in an older format. The cache at the scan root is rewritten by the next scan that writes the cache, so it is reported once; with `--no-cache` or `--cache-readonly` nothing rewrites it, so delete it;
-- a leftover from an earlier `zeppelin scan sub/`, which wrote `sub/.zeppelin-cache.json`. Scans of the repository root never rewrite it: delete it;
+- a leftover from an earlier `zeppelin scan sub/`, which wrote `sub/.zeppelin-cache.json`. Scans of the repository root never use or rewrite it: delete it;
 - a cache written with a plugin that is not installed here, or that was edited by hand: delete it.
 
-**What this does not catch.** A file that is built to be a well-formed cache is left out, and the text of a cache entry (the file paths, the matches, the rule ids) is not checked against anything, so such a file can carry text that is not scanned. Zeppelin cannot tell a forged cache from a real one without a secret the writer does not have; this is the same limit as for the cache that is replayed (see [The cache file](#the-cache-file)). Keep the cache out of git.
+**What this does not catch.** A file at the scan root that is built to be a well-formed cache is left out, and the text of a cache entry (the file paths, the matches, the rule ids) is not checked against anything, so such a file can carry text that is not scanned. Zeppelin cannot tell a forged cache from a real one without a secret the writer does not have; this is the same limit as for the cache that is replayed (see [The cache file](#the-cache-file)). Keep the cache out of git.
 
 To add additional exclusions without disabling the defaults, use `exclude_paths` in `.zeppelin.toml`:
 
