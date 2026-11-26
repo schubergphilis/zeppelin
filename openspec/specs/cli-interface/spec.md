@@ -93,12 +93,18 @@ The exit code SHALL reflect the TLP level regardless of the output format select
 - THEN the process prints `Aborted!` on stderr and exits with code 130
 - AND no crash file is written
 
-#### Scenario: closed stdout exits 255
+#### Scenario: output that cannot be written exits 255
 
 - GIVEN a repository whose full scan exits 2 (RED)
-- WHEN the user runs `set -o pipefail; zeppelin scan --non-interactive | head -c 100`, with terminal, JSON or SARIF output
+- WHEN the user runs `zeppelin scan --non-interactive` with terminal, JSON or SARIF output and a write to stdout fails: stdout is closed (`>&-`), the disk is full, or the reader of a pipe (`| head -c 100`) exits before the output is written
 - THEN the scan exits with code 255, not 1 or 2
 - AND stderr holds one error line, no traceback, and no crash file is written
+
+#### Scenario: a reader that exits after the output is written
+
+- GIVEN a repository whose full scan exits 2 (RED) and whose whole output fits in the pipe buffer
+- WHEN the user runs `set -o pipefail; zeppelin scan --non-interactive --format json | head -c 5`
+- THEN every write succeeds and the scan exits with code 2
 
 #### Scenario: exit code consistent across output formats
 
