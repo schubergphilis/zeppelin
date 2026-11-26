@@ -339,7 +339,7 @@ When both are specified, enables are applied before disables.
 
 The CLI SHALL provide a `baseline` subcommand that adds all current findings to `.zeppelin-allow`.
 
-The `--reason` option SHALL be mandatory. The command SHALL fail if `--reason` is not provided.
+The `--reason` option SHALL be mandatory. The command SHALL fail if `--reason` is not provided. It SHALL fail with a usage error, before scanning and without writing anything, if the reason is empty or only whitespace: the allow-list engine skips an entry with such a reason (see `entry-validity` in `pipeline-allow-list`), so the written entries would suppress nothing.
 
 The `--dry-run` flag SHALL preview entries without modifying `.zeppelin-allow`.
 
@@ -353,6 +353,12 @@ The baseline command SHALL produce valid TOML in `.zeppelin-allow`. Each written
 
 - GIVEN the user runs `zeppelin baseline` without `--reason`
 - THEN the command fails with a non-zero exit code
+
+#### Scenario: blank reason is refused
+
+- GIVEN the user runs `zeppelin baseline --reason "   "`
+- THEN the command fails with a usage error
+- AND `.zeppelin-allow` is not created or modified
 
 #### Scenario: dry-run does not write file
 

@@ -10,6 +10,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Center, Container
+from textual.markup import escape
 from textual.render import measure
 from textual.widgets import (
     DataTable,
@@ -2128,7 +2129,7 @@ class AllowListManagementScreen(ZeppelinScreen):
             # scanner skips it, so it suppresses nothing until then.
             line2 = (
                 f"Source: {source} (entry {entry.index_in_file + 1})"
-                f"  INVALID: has {entry.invalid} \u2014 suppresses nothing"
+                f"  INVALID: has {escape(entry.invalid)} \u2014 suppresses nothing"
             )
         detail.update(f"{line1}\n{line2}")
 

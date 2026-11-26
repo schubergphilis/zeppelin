@@ -1193,15 +1193,18 @@ Place `.zeppelin-allow` files close to the code they apply to. A root-level `.ze
 | `path` | Optional | Scope restriction: a file path, or a directory path ending in `/`. **Required when `match` is omitted** |
 | `reason` | Yes | Justification for suppressing this finding |
 
-Every field is a **quoted string**. Any other key in an entry is ignored, so you can keep notes of your own (`ticket = "SEC-1234"`, `reviewed = 2026-04-21`) next to the four above.
+Every field is a **quoted string**, and these four are the only keys an entry takes. Keep a note about an entry (a ticket reference, a review date) in its `reason` or in a `#` comment above it, not in a key of your own.
 
-**Invalid entries are skipped, never guessed at.** An entry is invalid when it has no `rule_id`, no `reason`, neither `match` nor `path`, or when any of the four fields holds something other than a string — an unquoted number (`match = 123456782`), `true`/`false`, a list, a table, or a date. An invalid entry suppresses nothing; every valid entry in the same file still applies. Zeppelin reports it on stderr, naming the file, the entry's position in it, and what is wrong:
+**Invalid entries are skipped, never guessed at.** An entry is invalid when it has a key other than the four above, no `rule_id`, no `reason` (one that is only whitespace counts as none), neither `match` nor `path`, or when any of the four fields holds something other than a string — an unquoted number (`match = 123456782`), `true`/`false`, a list, a table, or a date. An invalid entry suppresses nothing; every valid entry in the same file still applies. Zeppelin reports it on stderr, naming the file, the entry's position in it, and what is wrong:
 
 ```text
 zeppelin.allowlist: /repo/.zeppelin-allow: allow entry 3 for 'bsn' has a non-string match (integer), skipping
+zeppelin.allowlist: /repo/.zeppelin-allow: allow entry 4 for 'bsn' has an unknown key 'mach' (did you mean 'match'?), skipping
 ```
 
-The same applies to org-level allow files. Fix the entry by quoting the value (`match = "123456782"`), or let `zeppelin clean` remove it — it lists such entries under *Invalid*. In the interactive UI, the allow-list management screen marks them `INVALID` and shows the reason in the detail bar.
+An unknown key is not ignored because ignoring it changes what the entry covers: with `mach = "123456782"` read as absent, an entry that also has `path = "data/"` would accept every `bsn` finding under `data/` instead of that one value. Key names are case-sensitive (`Match` is unknown too).
+
+The same applies to org-level allow files. Fix the entry by correcting the key or quoting the value (`match = "123456782"`), or let `zeppelin clean` remove it — it lists such entries under *Invalid*. In the interactive UI, the allow-list management screen marks them `INVALID` and shows the reason in the detail bar.
 
 **Rule-scoped wildcards.** When a single file or subtree contains many vetted findings of the same rule — for example, a Terraform file pinning reviewed public IPs, or a fixtures directory full of synthetic BSNs — you can omit `match` to allow every finding of that `rule_id` in the `path` scope with one entry:
 
@@ -1306,7 +1309,7 @@ zeppelin baseline . --reason "Initial baseline — reviewed 2026-03-13 by team"
 
 | Flag | Description |
 |------|-------------|
-| `--reason TEXT` | **Required.** Justification written to every entry. |
+| `--reason TEXT` | **Required.** Justification written to every entry. A blank reason is refused. |
 | `--dry-run` | Preview what would be written without modifying any file. |
 | `--min-confidence FLOAT` | Only baseline findings at or above this confidence (default: scanner low threshold). |
 
@@ -1420,7 +1423,7 @@ zeppelin clean [PATH]
 
 | Reason | Meaning |
 |--------|---------|
-| **Invalid** | The allow-list engine already rejects this entry when resolving a scan: it has no `reason`, or it has neither `match` nor `path`. An entry like this suppresses nothing, so removing it cannot re-expose a finding. |
+| **Invalid** | The allow-list engine already rejects this entry when resolving a scan: for example it has a misspelt key (`mach` for `match`), no `reason`, or neither `match` nor `path`. An entry like this suppresses nothing, so removing it cannot re-expose a finding. |
 | **Duplicate** | Another retained entry has the identical `rule_id`, `match`, and effective scope. Two entries in *different* allow files can share a scope — a root entry scoped to `src/` and an unscoped entry in `src/.zeppelin-allow` cover exactly the same ground. Only the first in resolution order is kept; the rest were doing nothing extra. |
 | **Subsumed** | A *different*, broader retained entry already covers everything this entry covers: same `rule_id`, a `match` constraint no narrower, and a scope that is a superset. For example, an exact-match entry for one BSN in `data/seed.csv` is subsumed once a wildcard entry allows every `bsn` finding under `data/`. |
 | **Org-subsumed** | Only possible when `--org-config` is supplied: a broader entry in the *org-level* `.zeppelin-allow` file covers everything this repo-level entry covers, under the same predicate as **Subsumed**. See "Org-level entries" below. |
