@@ -230,9 +230,9 @@ runs:
       run: |
         pip install "${{ steps.zeppelin.outputs.spec }}"
 
-    # Fail loud if the venv does not hold the pinned spaCy model, rather than
-    # let presidio auto-download whatever model spaCy's compatibility table
-    # picks at scan time. The key makes a mismatch unexpected; this guards a
+    # Fail loud if the venv does not hold the pinned spaCy model. A scan stops
+    # on a missing model by itself, but runs with any version that is
+    # installed. The key makes a mismatch unexpected; this guards a
     # stale or corrupted cache entry and checks a fresh install the same way.
     # It names the venv's interpreter, not `python` from PATH, so a dangling
     # venv symlink cannot be answered for by the setup-python interpreter.

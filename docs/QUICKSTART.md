@@ -44,7 +44,7 @@ brew install gitleaks   # macOS — see below for Linux
 zeppelin scan .
 ```
 
-`presidio-analyzer` ships as a hard dependency of Zeppelin, so only the spaCy model is downloaded separately. After these one-time steps every default detector runs.
+`presidio-analyzer` ships as a hard dependency of Zeppelin, so only the spaCy model is installed separately. Zeppelin never downloads it during a scan: without the model the scan stops with exit code 255 and prints the install command. After these one-time steps every default detector runs.
 
 To install the remaining optional features (TUI, central-scan reporting) in one go:
 
