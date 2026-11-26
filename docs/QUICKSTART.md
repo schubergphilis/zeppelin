@@ -8,7 +8,7 @@ Zeppelin requires Python 3.13 or later The distribution is named `zeppelin-scann
 pip install "zeppelin-scanner @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
 ```
 
-Or from a clone, from the repository root:
+Or, from the root of a Zeppelin clone:
 
 ```bash
 pip install .
@@ -25,7 +25,6 @@ Structured PII detection and infrastructure scanning run as soon as Zeppelin is 
 **Fast start — skip the external dependencies (reduced coverage):**
 
 ```bash
-pip install .
 zeppelin scan . --disable-plugin presidio_pii --disable-plugin gitleaks
 ```
 
@@ -40,7 +39,6 @@ This warning appears for every output format and cannot be suppressed — reduce
 **Full coverage — install the spaCy model and gitleaks, then scan normally:**
 
 ```bash
-pip install .
 python -m spacy download en_core_web_lg
 brew install gitleaks   # macOS — see below for Linux
 zeppelin scan .
