@@ -62,6 +62,8 @@ The default-enabled `presidio_pii` plugin needs the spaCy model `en_core_web_lg`
 python -m spacy download en_core_web_lg
 ```
 
+Zeppelin uses a model only as an installed package and never downloads one during a scan. When the model is missing, `zeppelin scan` stops with exit code 255 and a message that gives the install command; the interactive UI shows the same message and returns to the main menu. To scan without person-name detection instead, pass `--disable-plugin presidio_pii`. See [Languages and models](#languages-and-models) for other languages.
+
 ### Gitleaks for secret detection
 
 The `gitleaks` plugin wraps the [Gitleaks CLI](https://github.com/gitleaks/gitleaks). It is **default-enabled** and **fails the scan loudly** if the binary is not installed — the same policy as `presidio_pii` when its spaCy model is absent. A missing binary is not a silent skip; it aborts with a clear error.
@@ -835,6 +837,31 @@ enabled = ["regex_pii", "secrets_regex", "gitleaks", "infrastructure", "structur
 
 The other plugins will continue to detect structured PII (emails, phone numbers, national IDs, IBANs) and names in structured files (CSV columns, JSON/YAML keys) without NER.
 
+#### Languages and models
+
+`languages` under `[plugins.presidio_pii]` lists the languages whose spaCy model analyses each file. The default is `["en"]`.
+
+```toml
+[plugins.presidio_pii]
+languages = ["en", "nl"]
+```
+
+Each entry is a language code of two or three lowercase letters. The model is derived from the code: `en` → `en_core_web_lg`, `nl` → `nl_core_news_lg`, `de` → `de_core_news_lg`, `xx` → `xx_ent_wiki_sm`, any other code → `<code>_core_news_lg`. An entry cannot name a model or a path.
+
+Every model must be installed as a package in the environment Zeppelin runs in:
+
+```bash
+python -m spacy download nl_core_news_lg
+```
+
+Zeppelin never downloads or installs a model during a scan, and never loads one from a directory, so a model directory committed to the scanned repository is not used. A scan that needs a model that is not installed stops with exit code 255:
+
+```
+Error: plugin 'presidio_pii' failed: spaCy model nl_core_news_lg (language 'nl') is not installed, and Zeppelin never downloads a model during a scan. Install it with `python -m spacy download nl_core_news_lg`, or scan without person-name detection (CLI: --disable-plugin presidio_pii; TUI: Settings screen)
+```
+
+An entry that is not a language code, and an empty list, stop the scan the same way. This holds whichever configuration layer sets `languages`, the repository's own `.zeppelin.toml` included.
+
 ### False Positive Suppression
 
 The `presidio_pii` plugin ships with a configurable suppression system for reducing false positives on technical vocabulary and organisation-specific words. It works out of the box with no configuration — you only need to configure it when the shipped defaults are insufficient for your environment.
@@ -1026,6 +1053,7 @@ enabled_detectors = ["bsn", "iban", "email"]  # Only run these detectors
 # enabled_entities = ["PERSON", "LOCATION"]
 ner_confidence_factor = 0.65   # NER discount (default: 0.65)
 single_name_penalty = 0.5     # Extra penalty for single-word names (default: 0.5)
+# languages = ["en", "nl"]     # Each needs its spaCy model installed (default: ["en"])
 
 # False positive suppression — see "False Positive Suppression" section above.
 # All four lists merge additively across config layers (org adds to shipped,

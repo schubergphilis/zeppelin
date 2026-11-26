@@ -41,6 +41,8 @@ Replace `v4.0.0` with the [release tag](https://github.com/schubergphilis/zeppel
 python -m spacy download en_core_web_lg
 ```
 
+A scan never downloads the model. When it is missing, the scan stops with exit code 255 and prints this command.
+
 **3. Install gitleaks:**
 
 ```bash

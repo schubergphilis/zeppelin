@@ -462,6 +462,35 @@ def test_pre_read_symlink_scans_the_file_it_points_to(hook, marker, code):
     assert hook.scanned() == [real.resolve()]
 
 
+ODD_NAMES = ["trail.txt\n", "trail.txt\n\n\n", "\n", "em\nbed.txt", "-dash.txt", " spaced.txt "]
+
+
+@pytest.mark.parametrize("name", ODD_NAMES)
+def test_pre_read_scans_a_file_with_an_odd_name(hook, name):
+    path = hook.write(name, RED_MARKER)
+    result = hook.read(path)
+    assert result.returncode == 2
+    assert hook.log.read_text() == f"{path}\n"
+
+
+def test_pre_read_resolves_a_relative_name_ending_in_a_newline(hook):
+    path = hook.write("trail.txt\n", RED_MARKER)
+    assert hook.read("trail.txt\n").returncode == 2
+    assert hook.log.read_text() == f"{path}\n"
+
+
+def test_pre_read_amber_reason_keeps_a_trailing_newline(hook):
+    path = hook.write("contacts.csv\n", AMBER_MARKER)
+    reason = json.loads(hook.read(path).stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason.endswith(" contacts.csv\n. Allow Claude to read it?")
+
+
+def test_pre_read_scans_an_allow_list_name_with_a_trailing_newline(hook):
+    path = hook.write(".zeppelin-allow\n", RED_MARKER)
+    assert hook.read(path).returncode == 2
+    assert hook.log.read_text() == f"{path}\n"
+
+
 def test_pre_read_scan_failure_blocks(hook):
     path = hook.write("secret.env", CRASH_MARKER)
     result = hook.read(path)
