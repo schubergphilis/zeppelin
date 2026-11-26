@@ -1392,7 +1392,7 @@ class TestHideAllowedPreservesSort:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 # Now f2 is allowed but still shown (_hide_allowed=False)

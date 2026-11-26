@@ -29,7 +29,7 @@ from zeppelin.pathutil import escape_undecodable, printable_path
 from zeppelin.plugins.base import discover_plugins
 from zeppelin.scanner import FatalPluginError, Scanner, SymlinkRefusedError, is_red
 from zeppelin.tui.allowlist_ops import InlineAllowEntry, OrgAllowEntry
-from zeppelin.tui.base import ZeppelinScreen
+from zeppelin.tui.base import ZeppelinScreen, truncate_path
 
 SortColumn = Literal["category", "rule", "file", "trust", "confidence", "match"]
 SortDirection = Literal["asc", "desc"]
@@ -97,34 +97,6 @@ def _finding_in_scope(finding: Finding, scope_path: str | None) -> bool:
     if scope_path.endswith("/"):
         return finding.display_path.startswith(scope_path)
     return finding.display_path == scope_path
-
-
-def _truncate_path(path: str, line: int | None) -> str:
-    """Produce a truncated file:line string for compact display.
-
-    If the path has more than 3 segments, show ``first/[..]/parent/file.ext:line``.
-    Short paths are returned unchanged.
-
-    Examples:
-        >>> _truncate_path("src/app/utils/data/users.csv", 3)
-        'src/[..]/data/users.csv:3'
-        >>> _truncate_path("config/.env", 5)
-        'config/.env:5'
-        >>> _truncate_path("a/b/c/d/e/f.py", 10)
-        'a/[..]/e/f.py:10'
-
-    A name that is not valid UTF-8 is shown in its printable spelling.
-    """
-    path = escape_undecodable(path)
-    parts = Path(path).parts
-    line_suffix = f":{line}" if line is not None else ":?"
-
-    if len(parts) <= 3:
-        return f"{path}{line_suffix}"
-
-    # first / [..] / parent / file
-    truncated = f"{parts[0]}/[..]/{parts[-2]}/{parts[-1]}"
-    return f"{truncated}{line_suffix}"
 
 
 # -- Main Menu -----------------------------------------------------------------
@@ -742,7 +714,7 @@ class ResultsScreen(ZeppelinScreen):
 
         # File:Line — truncated or full
         if self._truncate_paths:
-            file_loc = _truncate_path(finding.file_path, finding.line_number)
+            file_loc = truncate_path(finding.file_path, finding.line_number)
         else:
             file_loc = f"{finding.display_path}:{finding.line_number or '?'}"
 
@@ -993,7 +965,7 @@ class ResultsScreen(ZeppelinScreen):
         table.move_cursor(row=target_pos)
         self._refresh_status_bar(visible[target_pos][0])
 
-    def _refresh_after_allowlist_write(self) -> None:
+    def refresh_after_allowlist_write(self) -> None:
         """Re-resolve the allow-list against the in-memory findings and redraw.
 
         Reads ``.zeppelin-allow`` files fresh from disk, applies the same
@@ -1290,7 +1262,7 @@ class ResultsScreen(ZeppelinScreen):
             display = (
                 f"{f.rule_id} "
                 f'"{f.redacted_match()}" in '
-                f"{_truncate_path(f.file_path, f.line_number)}"
+                f"{truncate_path(f.file_path, f.line_number)}"
             )
         else:
             display = f"{count} findings selected"
@@ -1313,7 +1285,7 @@ class ResultsScreen(ZeppelinScreen):
             # and inline comments without re-executing plugins or touching
             # the scan cache. Replaces the previous (rule_id, match)-only
             # in-memory propagation.
-            self._refresh_after_allowlist_write()
+            self.refresh_after_allowlist_write()
             self.notify(
                 f"Allow-listed: {findings_to_allow[0].rule_id}"
                 if count == 1
@@ -2001,7 +1973,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 reason_display = oentry.reason or "(no reason)"
                 if len(reason_display) > 40:
                     reason_display = reason_display[:37] + "..."
-                scope_display = _truncate_path(oentry.file_path, oentry.line_number)
+                scope_display = truncate_path(oentry.file_path, oentry.line_number)
                 table.add_row(
                     "",
                     oentry.rule_id,
@@ -2039,7 +2011,7 @@ class AllowListManagementScreen(ZeppelinScreen):
                 reason_display = ientry.reason or "(no reason)"
                 if len(reason_display) > 40:
                     reason_display = reason_display[:37] + "..."
-                scope_display = _truncate_path(ientry.file_path, ientry.line_number)
+                scope_display = truncate_path(ientry.file_path, ientry.line_number)
                 table.add_row(
                     "",
                     ientry.rule_id,

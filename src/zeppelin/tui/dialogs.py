@@ -17,6 +17,7 @@ from zeppelin.fileutil import open_regular
 from zeppelin.models import AllowSource, Category, Finding
 from zeppelin.pathutil import escape_undecodable
 from zeppelin.redaction import public_description, public_metadata
+from zeppelin.tui.base import truncate_path
 
 # -- Helpers -------------------------------------------------------------------
 
@@ -358,13 +359,13 @@ class FindingInspectorScreen(Screen):
 
     def action_allow_list(self) -> None:
         """Open the allow-list dialog for this finding."""
-        from zeppelin.tui.screens import ResultsScreen, _truncate_path
+        from zeppelin.tui.screens import ResultsScreen
 
         scope_options = _compute_scope_options([self.finding.file_path])
         display = (
             f"{self.finding.rule_id} "
             f'"{self.finding.redacted_match()}" in '
-            f"{_truncate_path(self.finding.file_path, self.finding.line_number)}"
+            f"{truncate_path(self.finding.file_path, self.finding.line_number)}"
         )
 
         def _on_allow_result(result: tuple[str, Path, str | None] | None) -> None:
@@ -385,7 +386,7 @@ class FindingInspectorScreen(Screen):
             # without a rescan. Refresh the inspector's own status too.
             for screen in self.app.screen_stack:
                 if isinstance(screen, ResultsScreen):
-                    screen._refresh_after_allowlist_write()
+                    screen.refresh_after_allowlist_write()
                     break
             self._allow_status_widget.update(self._allow_status_text())
             self.notify(f"Allow-listed: {self.finding.rule_id}")
