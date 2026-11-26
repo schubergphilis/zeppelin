@@ -737,7 +737,7 @@ The scanner SHALL pass the configured `scan_history` when it walked the scan roo
 
 ### Requirement: zeppelin-named-files
 
-When `use_default_excludes` is True, the system SHALL leave a file named `.zeppelin-allow` or `.zeppelin-cache.json`, in any directory, out of the scanned file set only when it is what its name says: an allow file (`allow-file-recognition` in `pipeline-allow-list`) or a valid cache (`cache-file-excluded` in `pipeline-cache`). Any other file with one of those names SHALL be scanned as ordinary content. No other file name is treated this way; `.zeppelin.toml` is scanned in every directory.
+When `use_default_excludes` is True, the system SHALL leave a file named `.zeppelin-allow` in any directory, or the `.zeppelin-cache.json` in the scan root, out of the scanned file set only when it is what its name says: an allow file (`allow-file-recognition` in `pipeline-allow-list`) or a valid cache (`cache-file-excluded` in `pipeline-cache`). A `.zeppelin-cache.json` in any other directory is not used by the scan and SHALL be scanned, valid cache or not. Any other file with one of those names SHALL be scanned as ordinary content. No other file name is treated this way; `.zeppelin.toml` is scanned in every directory.
 
 #### Rule: where the rule applies
 
@@ -749,11 +749,11 @@ The decision SHALL be made from the bytes of the file, read without following a 
 
 #### Rule: history findings
 
-A finding from git history (one with a commit) in a file with one of the two names SHALL be dropped only when the content of that file in that commit is what its name says. When that content cannot be read (git fails, the object is missing, the reported name lost bytes), the finding SHALL be kept.
+A finding from git history (one with a commit) in a file with one of the two names SHALL be dropped only when the content of that file in that commit is what its name says. When that content cannot be read (git fails, the object is missing, the reported name lost bytes), the finding SHALL be kept. A finding in a `.zeppelin-cache.json` outside the scan root SHALL be kept.
 
 #### Rule: cache file that is not a valid cache
 
-When a file named `.zeppelin-cache.json` is scanned as ordinary content, the scan result SHALL carry the file with a reason in a few words (an older or a newer cache format, not a Zeppelin cache, entries this version of Zeppelin did not write) and what happens next: for the cache at the scan root in a mode that writes the cache, that this scan rewrites it and that the findings in it are gone on the next scan; for the cache at the scan root in any other mode, to delete it; for a file in another directory, to delete it if it is a leftover of an earlier scan. `zeppelin scan` and `zeppelin baseline` SHALL print it as one line on stderr: `Warning: <path> is not a valid Zeppelin cache file, so it is scanned as an ordinary file: <reason>; <what happens next>`. No log line repeats it: the cache loader reports the same file at informational level (`cache-file-excluded`). The warning for an allow file is specified in `allow-file-recognition`.
+When a file named `.zeppelin-cache.json` is scanned as ordinary content, the scan result SHALL carry the file with a reason in a few words (an older or a newer cache format, not a Zeppelin cache, entries this version of Zeppelin did not write, or, for a valid cache in another directory, that it is not at the scan root so this scan does not use it) and what happens next: for the cache at the scan root in a mode that writes the cache, that this scan rewrites it and that the findings in it are gone on the next scan; for the cache at the scan root in any other mode, to delete it; for a file in another directory, to delete it if it is a leftover of an earlier scan. `zeppelin scan` and `zeppelin baseline` SHALL print it as one line on stderr: `Warning: <path> is not a valid Zeppelin cache file, so it is scanned as an ordinary file: <reason>; <what happens next>`. No log line repeats it: the cache loader reports the same file at informational level (`cache-file-excluded`). The warning for an allow file is specified in `allow-file-recognition`.
 
 #### Rule: no stale cached result
 
@@ -784,11 +784,12 @@ A file's place in or out of the scanned file set SHALL depend only on its curren
 - THEN the credential is reported in `sub/.zeppelin-cache.json`
 - AND one warning names the file and says it is not a valid Zeppelin cache
 
-#### Scenario: valid nested cache is not scanned
+#### Scenario: valid cache outside the scan root is scanned
 
 - GIVEN `sub/.zeppelin-cache.json` left behind by an earlier `zeppelin scan sub/`, holding raw matches
-- WHEN a full scan of the repository runs
-- THEN no finding references `sub/.zeppelin-cache.json` and no warning names it
+- WHEN a full scan of the repository runs, with or without `--no-cache`
+- THEN the raw matches are reported in `sub/.zeppelin-cache.json`
+- AND one warning names the file, says it is not at the scan root so this scan does not use it, and says to delete it if it is a leftover of an earlier scan
 
 #### Scenario: diff scan applies the rule
 
