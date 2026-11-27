@@ -226,7 +226,7 @@ class TestOneImplementation:
 class TestMarkSecretLines:
     """SPEC pipeline-classification/secret-line-masking."""
 
-    HOST = "corp.midsynth.internal"
+    HOST = "corp.acmecorp.internal"
 
     def _pair(self, secret_kwargs: dict, other_kwargs: dict) -> Finding:
         secret = _finding(Category.SECRET, "postgres://svc:Zq8rT@" + self.HOST, **secret_kwargs)
@@ -619,8 +619,8 @@ class TestMaskedThenEscaped:
 class TestFragmentOfASecretInEveryFormat:
     """SPEC pipeline-classification/secret-line-masking — end to end."""
 
-    FRAGMENT = "Vfragment.midsynth.internal"
-    ADDRESS = "Xaddress@midsynth.internal"
+    FRAGMENT = "Vfragment.acmecorp.internal"
+    ADDRESS = "Xaddress@acmecorp.internal"
     NEIGHBOUR = "Vneighbour.exampleco.internal"
     UNPLACED_NEIGHBOUR = "Xunplaced@exampleco.internal"
 
@@ -785,7 +785,7 @@ class TestCacheHoldsNoPrefix:
 # A five-character password, and a password with a host-shaped piece in it.
 PW_SHORT = "Xk9q7"
 PW_URL = "Hj4wT"
-PW_FRAGMENT = ("Wm3rT", "corp.midsynth.internal", "Kx7Lm2")
+PW_FRAGMENT = ("Wm3rT", "corp.acmecorp.internal", "Kx7Lm2")
 HOST_DB = "db-01.corp.exampleco.internal"
 HOST_MQ = "mq-01.corp.exampleco.internal"
 URL_PLAIN = f"postgres://svc:{PW_URL}@{HOST_DB}:5432/app"
@@ -794,7 +794,7 @@ URL_FRAGMENT = (
 )
 
 # One character more than nothing, for everything on a line with a credential.
-URL_NEEDLES = ["Xk9", "Hj4", "Wm3", "Kx7", "corp", "db-0", "mq-0", "midsynth", "exampleco.i"]
+URL_NEEDLES = ["Xk9", "Hj4", "Wm3", "Kx7", "corp", "db-0", "mq-0", "acmecorp", "exampleco.i"]
 
 
 @pytest.fixture
@@ -889,7 +889,7 @@ class TestCredentialedUrlInEveryFormat:
 # .netrc and .authinfo: password, account and host
 # ---------------------------------------------------------------------------
 
-NETRC_NEEDLES = ["Xk9", "Hj4", "Wm3", "Kx7", "Rb4", "Yt6", "midsynth", "vaul", "db-0", "mq-0"]
+NETRC_NEEDLES = ["Xk9", "Hj4", "Wm3", "Kx7", "Rb4", "Yt6", "acmecorp", "vaul", "db-0", "mq-0"]
 NETRC_NEEDLES += ["smtp"]
 
 
@@ -904,7 +904,7 @@ def netrc_repo(tmp_path) -> Path:
     (root / ".netrc").write_text(
         "machine db-01.corp.exampleco.internal login svc password Xk9q7 account Hj4wTacct9\n"
         "machine mq-01.corp.exampleco.internal login svc"
-        " password Wm3rT@corp.midsynth.internal\n"
+        " password Wm3rT@corp.acmecorp.internal\n"
     )
     (root / ".authinfo").write_text(
         "machine smtp.corp.exampleco.internal login jan port 587 password Kx7Lm2pw\n"

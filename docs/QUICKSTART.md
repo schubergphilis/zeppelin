@@ -2,7 +2,7 @@
 
 ## Install
 
-Zeppelin requires Python 3.13 or later The distribution is named `zeppelin-scanner` (the bare `zeppelin` name on PyPI belongs to an unrelated package) while the command stays `zeppelin`. It is not on PyPI yet, so install it from a release tag, replacing `v4.0.0` with the tag you want:
+Zeppelin requires Python 3.13 or later. The distribution is named `zeppelin-scanner` (the bare `zeppelin` name on PyPI belongs to an unrelated package) while the command stays `zeppelin`. It is not on PyPI yet, so install it from a release tag, replacing `v4.0.0` with the tag you want:
 
 ```bash
 pip install "zeppelin-scanner @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
