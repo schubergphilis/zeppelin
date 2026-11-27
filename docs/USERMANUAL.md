@@ -47,7 +47,7 @@ Scanning runs entirely locally. No data is sent to external services.
 Zeppelin is not on PyPI yet. Install it from a [release tag](https://github.com/schubergphilis/zeppelin/tags):
 
 ```bash
-pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
+pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.1.0"
 ```
 
 Or, from the root of a Zeppelin clone, `pip install .`.
@@ -2156,7 +2156,7 @@ sha256sum gitleaks_8.29.0_linux_x64.tar.gz
     gitleaks-sha256: "<sha256 of gitleaks_8.29.0_linux_x64.tar.gz>"
 
 # Pin to a specific Zeppelin version
-- uses: schubergphilis/zeppelin/.github/actions/scan@v4.0.0
+- uses: schubergphilis/zeppelin/.github/actions/scan@v4.1.0
 ```
 
 #### How the action works
@@ -2218,7 +2218,7 @@ exit 1
 zeppelin:
   image: python:3.13
   variables:
-    ZEPPELIN_VERSION: "v4.0.0"
+    ZEPPELIN_VERSION: "v4.1.0"
     GITLEAKS_VERSION: "8.30.0"
     GITLEAKS_SHA256: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
     SPACY_MODEL_VERSION: "3.8.0"
@@ -2877,7 +2877,7 @@ The interactive TUI is a terminal UI for reviewing findings and managing allow-l
 The TUI requires an additional dependency. Install it with the `tui` extra:
 
 ```bash
-pip install "zeppelin-scanner[tui] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
+pip install "zeppelin-scanner[tui] @ git+https://github.com/schubergphilis/zeppelin@v4.1.0"
 ```
 
 This adds Textual to the environment. The core `zeppelin scan` command is unaffected; the TUI dependency is only pulled in when you install the extra.

@@ -129,6 +129,17 @@ Bugs, feature requests, and enhancements are tracked as GitHub Issues — not in
 - After merge, delete the feature branch
 - **Test plan before PR**: If the PR includes a test plan, execute every item in it before creating the PR. Tick off checkboxes as you verify each item. Do not create a PR with an unverified test plan
 
+## Releases
+
+Zeppelin is installed from a git tag until it is on PyPI, so the install instructions name the tag of the latest release. Before a release is published, change that tag to the new version in one PR, and publish the release right after it merges, so the tagged tree names its own version:
+
+- `README.md`: the `pip install` line and the "Replace `vX.Y.Z`" sentence
+- `docs/QUICKSTART.md`: the install sentence and every `pip install ... @vX.Y.Z` line
+- `docs/USERMANUAL.md`: every `pip install ... @vX.Y.Z` line, the pinned `actions/scan@vX.Y.Z` example and `ZEPPELIN_VERSION` in the GitLab CI example
+- `docs/examples/central-config/workflows/collect.yml`: the `pip install` line
+
+`git grep -n "vX\.Y\.Z" -- README.md docs` with the previous version must come back empty afterwards. The same strings in `tests/` are sample refs and stay.
+
 ## Agent Instructions
 
 - Read `docs/design/ARCHITECTURE.md` before starting any work
