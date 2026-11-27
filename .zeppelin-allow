@@ -2248,6 +2248,18 @@ reason = 'Synthetic secret value in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'hardcoded-secret'
+match = 'TOKEN = "ghp_ABCDEFghijklmnop1234567890ABCDEF1234"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
+match = 'GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234"'
+path = 'tests/'
+reason = 'Synthetic secret value in documentation example or test fixture'
+
+[[allow]]
+rule_id = 'hardcoded-secret'
 match = 'DATABASE_URL=postgres://...`'
 path = 'docs/'
 reason = 'Synthetic secret value in documentation example or test fixture'

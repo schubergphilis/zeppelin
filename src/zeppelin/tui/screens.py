@@ -24,7 +24,14 @@ from textual.widgets import (
 from zeppelin.allow_entries import AllowEntry
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.config import ZeppelinConfig
-from zeppelin.models import Finding, ScanResult, TLPLevel, TrustLevel, format_skipped_plugins
+from zeppelin.models import (
+    Finding,
+    ScanResult,
+    TLPLevel,
+    TrustLevel,
+    format_files_not_read,
+    format_skipped_plugins,
+)
 from zeppelin.pathutil import escape_undecodable, printable_path, terminal_safe
 from zeppelin.plugins.base import discover_plugins
 from zeppelin.scanner import FatalPluginError, Scanner, SymlinkRefusedError, is_red
@@ -482,6 +489,14 @@ class ResultsScreen(ZeppelinScreen):
         color: white;
         display: none;
     }
+
+    #files-not-read-note {
+        dock: top;
+        height: auto;
+        padding: 0 1;
+        color: $text-muted;
+        display: none;
+    }
     """
 
     # Several keys carry two bindings each so the footer label can flip
@@ -640,6 +655,7 @@ class ResultsScreen(ZeppelinScreen):
         yield Static(literal(*status_text.split("\n")), id="status-bar", classes=tlp_class)
         yield Static("", id="allow-error-warning")
         yield Static("", id="skipped-plugins-warning")
+        yield Static("", id="files-not-read-note")
 
         if self._sorted_findings:
             table = DataTable(id="results-table", cursor_type="row")
@@ -661,6 +677,11 @@ class ResultsScreen(ZeppelinScreen):
             banner = self.query_one("#skipped-plugins-warning", Static)
             banner.update(literal(f"⚠ {format_skipped_plugins(self.result.plugins_skipped)}"))
             banner.display = True
+
+        if self.result.files_not_read:
+            note = self.query_one("#files-not-read-note", Static)
+            note.update(literal(format_files_not_read(self.result.files_not_read)))
+            note.display = True
 
         if not self._sorted_findings:
             return

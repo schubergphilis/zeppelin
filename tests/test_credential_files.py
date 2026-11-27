@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from tests import binary_samples
 from zeppelin.cli import main
 from zeppelin.models import Category, ScanContext, Severity
 from zeppelin.plugins.base import ScannerPlugin
@@ -1462,11 +1463,37 @@ class TestNetrcMalformedInput:
         findings = plugin.scan(ScanContext(root=tmp_path, files=[Path(".netrc")]))
         assert all(f.plugin == "credential_files" for f in findings)
 
-    def test_file_with_a_nul_byte_is_skipped_as_binary(self, tmp_path):
-        (tmp_path / ".netrc").write_bytes(b"\x00\x01machine a.corp login u password x\n")
+    def test_binary_file_is_skipped(self, tmp_path):
+        entry = "machine a.corp login u password x\n"
+        (tmp_path / ".netrc").write_bytes(binary_samples.png(entry))
         plugin = CredentialFilesPlugin()
         plugin.configure({})
         assert plugin.scan(ScanContext(root=tmp_path, files=[Path(".netrc")])) == []
+
+    @pytest.mark.parametrize(
+        "encode",
+        [
+            lambda text: b"\x00" + text.encode(),
+            lambda text: text.encode("utf-16"),
+            lambda text: text.encode("utf-16-le"),
+            lambda text: text.encode("utf-16-be"),
+        ],
+        ids=["leading NUL", "utf-16 with mark", "utf-16-le", "utf-16-be"],
+    )
+    def test_file_with_nul_bytes_that_is_text_is_parsed(self, tmp_path, encode):
+        entry = "machine a.corp login u password x\n"
+        plugin = CredentialFilesPlugin()
+        plugin.configure({})
+        results = []
+        for name, data in (("plain", entry.encode()), ("encoded", encode(entry))):
+            root = tmp_path / name
+            root.mkdir()
+            (root / ".netrc").write_bytes(data)
+            findings = plugin.scan(ScanContext(root=root, files=[Path(".netrc")]))
+            results.append(sorted((f.rule_id, f.line_number, f.match) for f in findings))
+        plain, encoded = results
+        assert "netrc-password" in {rule for rule, _line, _match in plain}
+        assert encoded == plain
 
     def test_one_megabyte_of_entries_is_parsed(self, tmp_path):
         entries = []

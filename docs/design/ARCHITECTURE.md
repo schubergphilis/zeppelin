@@ -265,6 +265,9 @@ class ScanResult:
     plugins_skipped: list[PluginSkip]     # Default-enabled plugins that did not run, unknown names, or modules that failed to import
     plugin_errors: list[PluginError]      # Plugins invoked that raised a non-fatal exception (see PluginError)
 
+    # Diagnostic — does NOT affect classification or exit code
+    files_not_read: list[FileNotRead]     # Files a plugin asked the shared reader for and did not get, ordered by path
+
     # Diagnostic, opt-in — empty unless the caller asks for it
     pre_dedup_findings: list[Finding]     # Findings before cross-plugin dedup; populated only when Scanner(retain_pre_dedup=True)
 ```
@@ -662,6 +665,12 @@ A destination that cannot be written is fatal (exit 255, outside the TLP range),
     "PII": 3,
     "INFRASTRUCTURE": 14,
     "CUSTOM": 0
+  },
+  "scan_coverage": {
+    "files_not_read": {
+      "total": 3,
+      "by_reason": {"binary": 2, "too_large": 1, "unreadable": 0}
+    }
   }
 }
 ```
@@ -689,10 +698,27 @@ A destination that cannot be written is fatal (exit 255, outside the TLP range),
 | `summary.allowed_by_org` | Subset of `allowed` matched by org-level allow entries (`AllowSource.ORG_FILE`) |
 | `summary.allowed_by_repo` | Subset of `allowed` matched by any non-org source — repo `.zeppelin-allow` entries (`AllowSource.FILE`) or inline comments (`AllowSource.INLINE`). Includes repo `.zeppelin-allow` entries **and** inline comments — effectively, every allow source that isn't `ORG_FILE`. |
 | `by_category` | Active finding counts by category (`SECRET`, `PII`, `INFRASTRUCTURE`, `CUSTOM`) |
+| `scan_coverage.files_not_read` | Always present. `total` and `by_reason` (`binary`, `too_large`, `unreadable`, all three always present): the files at least one plugin that ran did not read (see "Reading files" below). Counts only, never a file name. This field is additive: `schema_version` stays `1`. `scan_coverage` is an object so that other statements about what a scan covered can be added next to `files_not_read`. |
 
 The `allowed_by_org` / `allowed_by_repo` split makes org-level suppression visible — central dashboards show when org-wide allow entries are doing most of the suppression work, which may indicate org-config drift or overly broad suppressions.
 
 `plugins_skipped` and `plugin_errors` do not affect TLP classification, `summary` counts, or the process exit code. When `plugins_skipped` is non-empty, the CLI writes a warning line to stderr; when `plugin_errors` is non-empty, it writes a second, independent warning line — both can appear in the same run (see "Skipped-plugins warning" in the CLI section).
+
+### Reading files
+
+The built-in content plugins read a file through `fileutil.read_text(path, max_size=...)`, which returns the text or `None`. It decides text or binary from the head of the file, by the first rule that applies:
+
+1. A byte order mark for UTF-32, UTF-16 or UTF-8: text in that encoding (UTF-32 is tested before UTF-16, whose little-endian mark it starts with).
+2. The first 8192 bytes have the UTF-16 shape: UTF-16 in that byte order. A byte order has the shape when the bytes decode in it without error, the text has no control character other than tab, line feed, form feed and carriage return, and more characters are below U+0100 than are made of two printable ASCII bytes (what 8-bit text looks like read as UTF-16). When both orders qualify, the one with more U+0020, U+0009, U+000A and U+000D wins, then the one with more characters below U+0100; a full tie is not UTF-16.
+3. No NUL among the first 512 bytes: UTF-8, whatever follows. Rules 4 and 5 only apply to a file that this one does not already make text, so NUL bytes beyond the first 512 never make a file binary. The price: UTF-16 prose without a mark, with no NUL among its first 512 bytes and too little ASCII in 8 KB for rule 2, is read as UTF-8 noise and not counted as not read.
+4. At most 8 NUL bytes in the first 8192 bytes: UTF-8.
+5. Otherwise binary: `None`, after reading at most those 8192 bytes.
+
+Decoding uses `errors="replace"`, and every U+0000 in the result becomes a space. A line number or a match length that a plugin derives from the text therefore refers to decoded text. Every later re-read by line number decodes the same way: CSV column assignment and context adjustment call `read_text`, and the inline-allow check and the TUI source view call `fileutil.decode(data)`, which falls back to UTF-8 for content that rule 5 calls binary (gitleaks can report a finding there).
+
+`read_text` also returns `None` for a file larger than `max_size` and for a file it cannot open. Inside `fileutil.record_unread()` it notes which of the three it was (`binary`, `too_large`, `unreadable`). `Scanner._run_plugins` wraps each `plugin.scan()` in that context manager and merges the notes into `ScanResult.files_not_read`: one `FileNotRead(path, reason, plugins)` per file that at least one plugin asked for and did not get, with the first of binary, too large, unreadable when plugins differ. A plugin that raised contributes no notes, as it contributes no findings. On a cache hit the plugin is not called, so the cache entry carries the reason (`not_read`; never `unreadable`, which is not a property of the hashed content). Plugin authors: read scanned files through `fileutil.read_text`, or the files your plugin skips are not reported. A wrapper that lets an external tool read the files (gitleaks) is outside this record.
+
+The CLI prints `format_files_not_read()` above the TLP line (the list with `--verbose`) and adds `scan_coverage.files_not_read` to the JSON and result-json outputs and `scanCoverage.filesNotRead` to the SARIF run properties; the TUI results screen shows the same sentence. None of it affects the TLP level or the exit code.
 
 ### Context Adjustment
 
@@ -849,7 +875,7 @@ The cache operates at the `(file, plugin)` level. Before invoking a plugin on a 
 
 **Cache key**: `(file_content_sha256, plugin_version)`. Both components must match for a cache hit. If the file content changes, or if the plugin version string changes, the entry is invalidated.
 
-**What is cached**: Raw `Finding` objects as produced by the plugin, before allow-list resolution. The allow-list is applied fresh on every run — to both cached and newly scanned findings. This means changing a `.zeppelin-allow` file takes effect immediately without invalidating the cache.
+**What is cached**: Raw `Finding` objects as produced by the plugin, before allow-list resolution, and the reason the plugin could not read the file, if any (see "Reading files"). The allow-list is applied fresh on every run — to both cached and newly scanned findings. This means changing a `.zeppelin-allow` file takes effect immediately without invalidating the cache.
 
 **Cache eviction**: At the end of each full scan, entries for files that no longer exist in the repository are removed automatically. Eviction is skipped whenever the scanned file set was supplied by the caller rather than produced by full discovery — single-file mode, diff mode, and partial (explicit-target) mode all share this rule, and it holds even when the named targets happen to include the scan root itself: the cache file is shared with full scans of the same root, and a caller-supplied set is never guaranteed to be the full repository inventory, so evicting from it would silently discard entries a later full scan still needs. A stale entry surviving one extra scan is cheap and self-correcting (it is keyed on file content hash and plugin version, so it can never be served for changed content); discarding a live one costs a full rescan.
 

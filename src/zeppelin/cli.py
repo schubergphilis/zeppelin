@@ -56,8 +56,11 @@ from zeppelin.models import (
     Severity,
     TLPLevel,
     TrustLevel,
+    files_not_read_summary,
+    format_files_not_read,
     format_plugin_errors,
     format_skipped_plugins,
+    not_read_label,
 )
 from zeppelin.pathutil import STREAM_ERRORS, escape_undecodable, printable_path, terminal_safe
 from zeppelin.plugins.base import discover_plugins
@@ -792,6 +795,21 @@ def scan(
     sys.exit(EXIT_CODES[result.tlp_level])
 
 
+def _files_not_read_lines(result: ScanResult, verbose: bool) -> list[str]:
+    """The report lines about files that were not read; none when every file was read.
+
+    Used by both the rich and plain renderers so the wording stays identical.
+    The lines quote file names: print them terminal-safe.
+    """
+    files = result.files_not_read
+    if not files:
+        return []
+    line = format_files_not_read(files)
+    if not verbose:
+        return [f"{line} (--verbose lists them)"]
+    return [line, *(f"  {not_read_label(f.reason)}: {escape_undecodable(f.path)}" for f in files)]
+
+
 def _diff_banner_text(base_ref: str, scanned_count: int) -> str:
     """Banner wording for a diff scan. Empty and non-empty share one helper.
 
@@ -935,6 +953,8 @@ def _output_rich(
     # Summary at the bottom — last thing the user sees
     counts = result.counts
     console.print()
+    for line in _files_not_read_lines(result, verbose):
+        console.print(Text(terminal_safe(f"  {line}"), style="dim"))
     console.print(
         f"  TLP: [{color} bold]{result.tlp_level.value.upper()}[/]"
         f" \u2502 {counts['active']} active, {counts['allowed']} accepted,"
@@ -1012,6 +1032,8 @@ def _output_plain(
 
     # Summary at the bottom
     counts = result.counts
+    for line in _files_not_read_lines(result, verbose):
+        _print_line(line)
     print(
         f"TLP: {result.tlp_level.value.upper()}"
         f" \u2502 {counts['active']} active, {counts['allowed']} accepted,"
@@ -1191,6 +1213,19 @@ def _output_json(
         "counts_by_category": counts_by_category,
         "counts_by_rule": counts_by_rule,
         "findings": findings_payload,
+        "scan_coverage": {
+            "files_not_read": {
+                **files_not_read_summary(result.files_not_read),
+                "files": [
+                    {
+                        "path": escape_undecodable(f.path),
+                        "reason": f.reason,
+                        "plugins": list(f.plugins),
+                    }
+                    for f in result.files_not_read
+                ],
+            }
+        },
     }
     if show_suppressed and not group_by:
         output["suppressed"] = [_finding_to_dict(f) for f in result.suppressed]
@@ -1205,6 +1240,24 @@ _SEVERITY_TO_SARIF_LEVEL: dict[Severity, str] = {
     Severity.MEDIUM: "warning",
     Severity.LOW: "note",
 }
+
+
+def _sarif_uri(file_path: str) -> str:
+    # Backslashes become "/" on the operating-system name first, so the
+    # "\xNN" escapes of a name that is not valid UTF-8 survive intact.
+    return escape_undecodable(file_path.replace("\\", "/"))
+
+
+def _sarif_files_not_read(result: ScanResult) -> dict:
+    summary = files_not_read_summary(result.files_not_read)
+    return {
+        "total": summary["total"],
+        "byReason": summary["by_reason"],
+        "files": [
+            {"uri": _sarif_uri(f.path), "reason": f.reason, "plugins": list(f.plugins)}
+            for f in result.files_not_read
+        ],
+    }
 
 
 def _output_sarif(result: ScanResult) -> None:
@@ -1237,9 +1290,7 @@ def _output_sarif(result: ScanResult) -> None:
 
     sarif_results = []
     for f in result.findings:
-        # Backslashes become "/" on the operating-system name first, so the
-        # "\xNN" escapes of a name that is not valid UTF-8 survive intact.
-        uri = escape_undecodable(f.file_path.replace("\\", "/")) if f.file_path else ""
+        uri = _sarif_uri(f.file_path) if f.file_path else ""
         location = {
             "physicalLocation": {
                 "artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"},
@@ -1281,7 +1332,10 @@ def _output_sarif(result: ScanResult) -> None:
                     }
                 },
                 "results": sarif_results,
-                "properties": {"tlpLevel": result.tlp_level.value},
+                "properties": {
+                    "tlpLevel": result.tlp_level.value,
+                    "scanCoverage": {"filesNotRead": _sarif_files_not_read(result)},
+                },
             }
         ],
     }

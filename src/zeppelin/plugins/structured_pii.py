@@ -224,7 +224,7 @@ class StructuredPiiPlugin:
     """
 
     name = "structured_pii"
-    version = "0.2.1"
+    version = "0.2.2"
     categories: ClassVar[list[Category]] = [Category.PII]
     # Values printed in reports (see zeppelin.redaction): boolean flags only.
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
@@ -367,12 +367,6 @@ class StructuredPiiPlugin:
         # Read file with size and binary checks
         text = read_text(abs_path, max_size=self._max_file_size)
         if text is None:
-            return []
-
-        # Additional binary check: null bytes in first 8192 bytes.
-        # read_text checks 512 bytes; be more thorough for CSV files
-        # that might have binary preambles.
-        if "\x00" in text[:8192]:
             return []
 
         lines = text.splitlines()

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import binary_samples
 from zeppelin.models import Category, ScanContext, Severity
 from zeppelin.plugins.secrets_regex import (
     _PAT_HARDCODED_SECRET,
@@ -1782,13 +1783,10 @@ class TestPluginInterface:
     def test_binary_file_skipped(self, tmp_path: Path):
         plugin = SecretsRegexPlugin()
         plugin.configure({})
-        # Null byte triggers binary detection
-        (tmp_path / "data.bin").write_bytes(b"\x00\x01\x02AKIAIOSFODNN7EXAMPLE")
+        hidden = "GITHUB_TOKEN=ghp_ABCDEFghijklmnop1234567890ABCDEF1234"
+        (tmp_path / "data.bin").write_bytes(binary_samples.png(hidden))
         ctx = ScanContext(root=tmp_path, files=[Path("data.bin")])
-        # Binary files should either be skipped or produce no text-based findings
-        findings = plugin.scan(ctx)
-        text_findings = [f for f in findings if f.rule_id == "aws-access-key-id"]
-        assert text_findings == []
+        assert plugin.scan(ctx) == []
 
     def test_oversized_file_skipped(self, tmp_path: Path):
         plugin = SecretsRegexPlugin()

@@ -741,7 +741,7 @@ class TestCacheHoldsNoPrefix:
     ):
         _scan(matrix_repo, tmp_path, *FORMAT_ARGS["json"], cache="")
         stored = json.loads((matrix_repo / CACHE_FILENAME).read_text())
-        assert stored["version"] == 3
+        assert stored["version"] == 4
         findings = [
             f
             for plugins in stored["entries"].values()
@@ -775,7 +775,7 @@ class TestCacheHoldsNoPrefix:
         assert result.exit_code == EXIT_CODES[TLPLevel.RED], result.output
         found = [needle for needle in _forbidden() if needle in everything]
         assert not found
-        assert json.loads(path.read_text())["version"] == 3
+        assert json.loads(path.read_text())["version"] == 4
 
 
 # ---------------------------------------------------------------------------

@@ -60,6 +60,7 @@ presidio_required = pytest.mark.skipif(
 # when the plugin IS expected to be present.
 # ---------------------------------------------------------------------------
 
+from tests import binary_samples  # noqa: E402
 from zeppelin.fileutil import line_index  # noqa: E402
 from zeppelin.models import Category, ScanContext  # noqa: E402
 from zeppelin.plugins.presidio_pii import (  # noqa: E402
@@ -1976,14 +1977,42 @@ class TestPresidioDetection:
             assert person_findings[0].match.strip() != ""
 
     def test_binary_file_skipped(self):
-        """Binary files (null bytes) must produce no findings."""
+        """Binary files must produce no findings."""
         plugin = PresidioPiiPlugin()
         plugin.configure({})
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "data.bin"
-            p.write_bytes(b"\x00\x01 Jan de Vries")
+            p.write_bytes(binary_samples.png("Reviewed by Jan de Vries on Tuesday"))
             ctx = ScanContext(root=Path(tmp), files=[Path("data.bin")])
             assert plugin.scan(ctx) == []
+
+    @pytest.mark.parametrize(
+        "encode",
+        [
+            lambda text: text.encode("utf-16"),
+            lambda text: text.encode("utf-16-le"),
+            lambda text: text.encode("utf-16-be"),
+            lambda text: text.encode("utf-32"),
+            lambda text: text.encode() + b"\x00",
+        ],
+        ids=["utf-16 with mark", "utf-16-le", "utf-16-be", "utf-32 with mark", "trailing NUL"],
+    )
+    def test_text_with_nul_bytes_gives_the_findings_of_plain_text(self, encode):
+        """A name in a UTF-16 file, or next to a stray NUL byte, is found on the same line."""
+        text = "Minutes\r\nReviewed by Jan de Vries on Tuesday\r\n"
+        plugin = PresidioPiiPlugin()
+        plugin.configure({})
+        results = []
+        for data in (text.encode(), encode(text)):
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "minutes.txt").write_bytes(data)
+                ctx = ScanContext(root=Path(tmp), files=[Path("minutes.txt")])
+                results.append(
+                    sorted((f.rule_id, f.line_number, f.match) for f in plugin.scan(ctx))
+                )
+        plain, encoded = results
+        assert ("person-name", 2, "Jan de Vries") in plain
+        assert encoded == plain
 
     def test_oversized_file_skipped(self):
         """Files exceeding max_file_size must produce no findings."""

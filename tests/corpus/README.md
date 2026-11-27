@@ -355,6 +355,15 @@ Application log with embedded PII, 9 lines.
 - Email addresses, private IPs, an IBAN, a person's name and an internal hostname in `key=value` log lines.
 - The two `example.org` addresses (lines 8, 9) are not reported; the private IPs on those lines are.
 
+### logs/deploy_transcript.txt
+Output of a deployment script as Windows PowerShell 5.1 writes it with `>`: UTF-16, little-endian, with a byte order mark and CR LF line ends, 6 lines. Every second byte of the file is NUL. It is there so that a text file in this encoding is read like any other; its values all occur elsewhere in the corpus.
+
+**Expected findings (8):** 1 `email`, 1 `github-pat`, 2 `hardcoded-secret`, 1 `odbc-connection-string`, 1 `person-name`, 2 `private-ip`.
+- Line 2 and line 3: the private IP of the database server; line 3 also holds the ODBC-style connection string with its password.
+- Line 4: the GitHub PAT of `config/settings.ini`.
+- Line 5: a person's name and e-mail address.
+- gitleaks matches raw bytes and reports nothing in this file, so the PAT on line 4 comes from `secrets_regex` alone; in `config/settings.ini` gitleaks reports the same value.
+
 ### docs/api_documentation.md
 Markdown API documentation.
 

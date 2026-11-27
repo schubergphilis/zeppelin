@@ -57,7 +57,8 @@ NER detection is model-dependent. The spaCy en_core_web_lg model trained on Engl
 - True positive: "The request was submitted by Jan de Vries on March 15." (English context helps NER)
 - True positive: "Neem contact op met Pieter van den Broek voor meer informatie." (may or may not be detected depending on NER model)
 - True negative: "# Fixed by Jan" (single word, rejected by single-word filter)
-- True negative: binary files (null bytes cause read_text to return None)
+- True negative: binary files (`read_text` returns None for them; see `binary-detection` in `shared-fileutil`)
+- True positive: a name in a UTF-16 file, or in a text file with a stray NUL byte in front
 - True negative: files exceeding max_file_size
 
 #### Known tradeoff: lowercase names invisible
