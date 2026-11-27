@@ -70,7 +70,8 @@ print(json.dumps({"hookSpecificOutput": {
        ;;
     2) # RED — block the read entirely
        echo "Zeppelin: RED findings in $FILE_NAME — read blocked." >&2
-       echo "Run 'zeppelin scan \"$FILE_PATH\"' to review, or 'zeppelin interactive' to allow-list." >&2
+       printf 'To review: zeppelin scan %q\n' "$FILE_PATH" >&2
+       echo "To allow-list: zeppelin interactive" >&2
        exit 2
        ;;
     *) # Unexpected error — fail closed

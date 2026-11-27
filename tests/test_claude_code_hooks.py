@@ -473,6 +473,18 @@ def test_pre_read_scans_a_file_with_an_odd_name(hook, name):
     assert hook.log.read_text() == f"{path}\n"
 
 
+@pytest.mark.parametrize("name", [*ODD_NAMES, "plain.env", 'quo"te.txt', "do$llar `tick`'.txt"])
+def test_pre_read_red_message_gives_a_command_that_pastes(hook, name):
+    path = hook.write(name, RED_MARKER)
+    stderr = hook.read(path).stderr
+    prefix = "To review: zeppelin scan "
+    (argument,) = [line[len(prefix) :] for line in stderr.splitlines() if line.startswith(prefix)]
+    pasted = subprocess.run(
+        ["bash", "-c", f"printf %s {argument}"], capture_output=True, text=True, check=True
+    )
+    assert pasted.stdout == str(path)
+
+
 def test_pre_read_resolves_a_relative_name_ending_in_a_newline(hook):
     path = hook.write("trail.txt\n", RED_MARKER)
     assert hook.read("trail.txt\n").returncode == 2
