@@ -278,7 +278,7 @@ No step after the checkout SHALL depend on stored git credentials. The diff-scan
 
 ### Requirement: result-json-output
 
-The workflow SHALL produce a result JSON artifact matching the schema defined in `design.md` (Decision 7): `schema_version`, `repo`, `ref`, `sha`, `scanned_at`, `scan_mode`, `classification`, `zeppelin_version`, `org_config_loaded`, `org_config_ref`, `plugins_enabled`, `plugin_versions`, `plugins_skipped`, `plugin_errors`, `summary`, `by_category`, `scan_coverage` (with `files_not_read` and `narrowed_by_repo_config`, as `cli-interface` specifies them).
+The workflow SHALL produce a result JSON artifact matching the schema defined in `design.md` (Decision 7): `schema_version`, `repo`, `ref`, `sha`, `scanned_at`, `scan_mode`, `classification`, `zeppelin_version`, `org_config_loaded`, `org_config_ref`, `plugins_enabled`, `plugin_versions`, `plugins_skipped`, `plugin_errors`, `summary`, `by_category`, `scan_coverage` (with `files_not_read` and `narrowed_by_repo_config`, as `cli-interface` specifies them). `base_ref` is added for a diff scan and `timing` when timing output is asked for.
 
 Emission of the result JSON SHALL be delegated to the composite action per `ci-scan-action/optional-result-json-emission`. The reusable workflow's responsibility is limited to selecting when result-json is emitted (push only) and uploading the produced file as the named artifact.
 
