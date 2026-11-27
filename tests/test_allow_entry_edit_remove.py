@@ -266,7 +266,9 @@ class TestInsertMissingReason:
         before = allow_file.read_bytes()
         entries = load_allow_entries(tmp_path)
 
-        assert "by hand" in (reason_edit_refusal(entries[1]) or "")
+        refusal = reason_edit_refusal(entries[1]) or ""
+        assert "it ends in a sub-table" in refusal
+        assert "add a reason to entry 2 in .zeppelin-allow by hand" in refusal
         with pytest.raises(ValueError, match=r"entry 2 in \.zeppelin-allow by hand"):
             edit_entry_reason(entries[1], _NEW)
         assert allow_file.read_bytes() == before
