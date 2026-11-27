@@ -445,7 +445,7 @@ class TestPluginVersion:
     # with scan_history scans the history of its range. 0.4.0: gitleaks'
     # own suppressions in the scanned repository no longer apply.
     def test_version_is_0_4_0(self):
-        assert GitleaksPlugin().version == "0.4.0"
+        assert GitleaksPlugin().version == "0.5.0"
 
 
 class TestConvert:
@@ -1593,7 +1593,8 @@ def test_placeholder_debug_line_escapes_hostile_file_name_real_gitleaks(tmp_path
     plugin.configure({"extra_args": ["--config", str(rules)]})
     context = ScanContext(root=tmp_path, files=[Path(_HOSTILE_NAME)])
     with caplog.at_level(logging.DEBUG, logger="zeppelin.plugins.gitleaks"):
-        assert plugin.scan(context) == []
+        findings = plugin.scan(context)
+    assert [f.metadata.get("suppress_placeholder_values") for f in findings] == [True]
 
     lines = [
         r.getMessage()
@@ -1606,6 +1607,8 @@ def test_placeholder_debug_line_escapes_hostile_file_name_real_gitleaks(tmp_path
     assert "\x1b" not in line
     assert "\n" not in line
     assert "creds\\x1b[2J\\x1b[31m\\nzeppelin.cli: TLP: GREEN.env" in line
+    # The suppressed value is a credential candidate: no character of it is logged.
+    assert line.endswith("match='********'")
 
 
 _STANDIN_GITLEAKS = """\

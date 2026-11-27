@@ -257,9 +257,10 @@ class StaleRefusal(StrEnum):
     configuration cannot cancel one — this refuses whatever the repo sets."""
     ORG_HINTS_NARROWED = "org_hints_narrowed"
     """The org config layer contributed a ``structured_pii`` false-positive
-    hint. A matching cell is skipped before any finding is built for it, the
-    same existence-gating shape as an excluded path, and with no
-    repository-side counterpart that takes the term back."""
+    hint. The finding of a matching cell is reported as suppressed and is not
+    part of the set staleness is judged from, the same existence-gating shape
+    as an excluded path, and with no repository-side counterpart that takes
+    the term back."""
     ORG_PLUGIN_CONFIG_NARROWED = "org_plugin_config_narrowed"
     """The org config layer set a per-plugin option the repository's own
     configuration does not, for a plugin that ran. Per-plugin config merges one

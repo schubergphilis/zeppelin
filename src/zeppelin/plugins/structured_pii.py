@@ -161,6 +161,11 @@ _KEY_INFERRED_RULE_IDS: dict[str, str] = {
 }
 
 
+# Metadata key set to True on a finding a false-positive hint suppressed: the
+# option's own name (see SUPPRESSION_LISTS in zeppelin.config).
+HINT_KEY = "false_positive_hints"
+
+
 def _normalise_hint_entries(raw: list[str]) -> set[tuple[str, ...]]:
     result: set[tuple[str, ...]] = set()
     for entry in raw:
@@ -224,11 +229,11 @@ class StructuredPiiPlugin:
     """
 
     name = "structured_pii"
-    version = "0.2.1"
+    version = "0.3.0"
     categories: ClassVar[list[Category]] = [Category.PII]
     # Values printed in reports (see zeppelin.redaction): boolean flags only.
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
-        {"co_occurrence_applied", "pii_dataset"}
+        {"co_occurrence_applied", "pii_dataset", HINT_KEY}
     )
 
     def __init__(self) -> None:
@@ -367,12 +372,6 @@ class StructuredPiiPlugin:
         # Read file with size and binary checks
         text = read_text(abs_path, max_size=self._max_file_size)
         if text is None:
-            return []
-
-        # Additional binary check: null bytes in first 8192 bytes.
-        # read_text checks 512 bytes; be more thorough for CSV files
-        # that might have binary preambles.
-        if "\x00" in text[:8192]:
             return []
 
         lines = text.splitlines()
@@ -536,17 +535,12 @@ class StructuredPiiPlugin:
                 cell = row[action.col_idx]
                 if not self._passes_heuristic(cell, action.subtype):
                     continue
-                if self._false_positive_hints:
-                    value_words = {w.lower() for w in cell.split()}
-                    if any(
-                        all(w in value_words for w in entry)
-                        for entry in self._false_positive_hints
-                    ):
-                        continue
 
                 metadata: dict[str, Any] = {}
                 if pii_dataset:
                     metadata["pii_dataset"] = True
+                if self._matches_hint(cell):
+                    metadata[HINT_KEY] = True
 
                 findings.append(
                     Finding(
@@ -762,13 +756,6 @@ class StructuredPiiPlugin:
                 value_str = str(value) if value is not None else ""
                 if not self._passes_heuristic(value_str, subtype):
                     continue
-                if self._false_positive_hints:
-                    value_words = {w.lower() for w in value_str.split()}
-                    if any(
-                        all(w in value_words for w in entry)
-                        for entry in self._false_positive_hints
-                    ):
-                        continue
 
                 base_confidence = self._base_confidence_for_subtype(subtype)
                 if base_confidence is None:
@@ -803,6 +790,8 @@ class StructuredPiiPlugin:
                 metadata: dict[str, Any] = {"co_occurrence_applied": True}
                 if pii_dataset:
                     metadata["pii_dataset"] = True
+                if self._matches_hint(value_str):
+                    metadata[HINT_KEY] = True
 
                 findings.append(
                     Finding(
@@ -828,6 +817,13 @@ class StructuredPiiPlugin:
     # ------------------------------------------------------------------
     # Value heuristics
     # ------------------------------------------------------------------
+
+    def _matches_hint(self, value: str) -> bool:
+        """Whether every word of some ``false_positive_hints`` entry is a word of *value*."""
+        if not self._false_positive_hints:
+            return False
+        value_words = {w.lower() for w in value.split()}
+        return any(all(w in value_words for w in entry) for entry in self._false_positive_hints)
 
     @staticmethod
     def _passes_heuristic(cell: str, subtype: str) -> bool:

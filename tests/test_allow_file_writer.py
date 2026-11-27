@@ -366,13 +366,12 @@ class TestReadExistingKeys:
 
         assert read_existing_keys(tmp_path / ".zeppelin-allow") == set()
 
-    def test_unparseable_file_warns_and_is_empty(self, tmp_path, caplog):
+    def test_unparseable_file_is_empty(self, tmp_path):
         from zeppelin.allow_entries import read_existing_keys
 
         allow_file = tmp_path / ".zeppelin-allow"
         allow_file.write_text('[[allow]]\nmatch = "unterminated\n', encoding="utf-8")
         assert read_existing_keys(allow_file) == set()
-        assert "will not be de-duplicated" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -470,17 +469,6 @@ class TestLineSeparatorsInValues:
 
         target = next(e for e in load_allow_entries(root) if e.match == "test.jks")
         remove_entry(target)
-        assert set(_allow_by_match(root)) == {_TRAP_NAME.format(sep=sep), "prod.jks"}
-
-    @pytest.mark.parametrize("sep", _SPLITLINES_ONLY_BREAKS, ids=lambda c: f"U+{ord(c):04X}")
-    def test_remove_entries_bulk_with_raw_separator_in_file(self, tmp_path, sep):
-        from zeppelin.allow_entries import load_allow_entries, remove_entries_bulk
-
-        root = _keystore_repo(tmp_path / "repo", sep)
-        _raw_allow_file(root, sep)
-
-        target = [e for e in load_allow_entries(root) if e.match == "test.jks"]
-        remove_entries_bulk(target)
         assert set(_allow_by_match(root)) == {_TRAP_NAME.format(sep=sep), "prod.jks"}
 
     @pytest.mark.parametrize("sep", _SPLITLINES_ONLY_BREAKS, ids=lambda c: f"U+{ord(c):04X}")

@@ -94,7 +94,7 @@ class TestCacheFileIsNeverFollowed:
         assert other.read_text() == "other content\n"
         cache = repo / CACHE_FILENAME
         assert not cache.is_symlink()
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 4
 
     def test_cache_is_not_written_through_a_symlinked_directory(self, tmp_path):
         real = tmp_path / "real"
@@ -117,7 +117,7 @@ class TestCacheFileIsNeverFollowed:
         _scanner().scan(repo)
 
         assert stat.S_IMODE(cache.stat().st_mode) == 0o600
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 4
 
     def test_no_temporary_file_is_left_behind(self, tmp_path):
         repo = _repo(tmp_path / "repo")
@@ -201,10 +201,11 @@ class TestCacheEntryValidation:
         loaded = ScanCache.load(path)
         assert loaded.lookup("app.py", "secrets_regex", app["file_hash"], "x", "") is None
 
-    def test_cache_of_the_previous_format_is_discarded_and_rewritten(self, tmp_path):
+    @pytest.mark.parametrize("version", [1, 2, 3])
+    def test_cache_of_a_previous_format_is_discarded_and_rewritten(self, tmp_path, version):
         repo = _repo(tmp_path / "repo")
         old = json.loads(_forged_clean_cache(tmp_path))
-        old["version"] = 1
+        old["version"] = version
         for plugins in old["entries"].values():
             for entry in plugins.values():
                 entry["findings"] = [{"rule_id": "x", "context": "old field"}]
@@ -213,7 +214,7 @@ class TestCacheEntryValidation:
         result = _scanner().scan(repo)
 
         assert result.tlp_level == TLPLevel.RED
-        assert json.loads((repo / CACHE_FILENAME).read_text())["version"] == 2
+        assert json.loads((repo / CACHE_FILENAME).read_text())["version"] == 4
 
     def test_malformed_cache_does_not_crash_the_cli(self, tmp_path):
         path, data = _saved_cache(tmp_path)
@@ -503,7 +504,9 @@ class TestCacheContentCannotCrashTheScan:
 
     def test_cli_exit_code_is_the_tlp_code(self, tmp_path):
         repo = _repo(tmp_path / "repo")
-        (repo / ".zeppelin.toml").write_text('plugins_enabled = ["secrets_regex"]\n')
+        # One regex plugin: the file is scanned as content, and presidio_pii
+        # needs minutes for 200000 brackets in a file of any name.
+        (repo / ".zeppelin.toml").write_text('[plugins]\nenabled = ["secrets_regex"]\n')
         (repo / CACHE_FILENAME).write_bytes(b"[" * 200_000)
         run = CliRunner().invoke(main, ["scan", str(repo), "--non-interactive"])
         assert run.exit_code == 2, run.output
@@ -565,7 +568,7 @@ class TestTemporaryFile:
         _scanner().scan(repo)  # writes the cache
         _scanner().scan(repo)  # replaces it
         cache = repo / CACHE_FILENAME
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 4
         assert stat.S_IMODE(cache.stat().st_mode) == 0o600
         assert sorted(p.name for p in repo.iterdir()) == [CACHE_FILENAME, "app.py", "notes.txt"]
 
@@ -587,7 +590,7 @@ class TestTemporaryFile:
         (repo / CACHE_FILENAME).write_text("{}")
         _scanner().scan(repo)
         cache = repo / CACHE_FILENAME
-        assert json.loads(cache.read_text())["version"] == 2
+        assert json.loads(cache.read_text())["version"] == 4
         assert stat.S_IMODE(cache.stat().st_mode) == 0o600
         assert sorted(p.name for p in repo.iterdir()) == [CACHE_FILENAME, "app.py", "notes.txt"]
 
@@ -733,11 +736,11 @@ class TestTuiUnmaskOnCachedRun:
                     await pilot.pause()
                 finding = results._sorted_findings[idx]
                 assert finding.match == TOKEN
-                assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell(str(idx), "match") == TOKEN
+                assert str(table.get_cell(str(idx), "match")) == TOKEN
 
                 await pilot.press("enter")
                 await pilot.pause()

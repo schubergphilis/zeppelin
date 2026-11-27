@@ -284,9 +284,9 @@ The cache stores raw findings as produced by the plugin, before any post-process
 
 The system SHALL persist the cache as a JSON file named `.zeppelin-cache.json`.
 
-The system SHALL include a `version` field at the top level of the JSON structure. The current version is 2.
+The system SHALL include a `version` field at the top level of the JSON structure. The current version is 4.
 
-The system SHALL reject cache files with a mismatched version (including version 1, written before `cached-finding-content`) and start fresh.
+The system SHALL reject cache files with a mismatched version and start fresh. That includes version 1, written before `cached-finding-content`, version 2, whose stored descriptions and metadata show the first four characters of a match where they repeat it, and version 3, whose entries have no `not_read` field.
 
 The system SHALL start with an empty cache when the cache file does not exist.
 
@@ -299,6 +299,18 @@ The system SHALL not raise exceptions on save failure (log a warning instead).
 No content of the cache file SHALL crash a scan: a file that cannot be parsed (including nesting that exhausts the recursion limit, or one too large for memory) is discarded whole, and an entry whose validation fails for any reason is discarded alone.
 
 The cache is persisted as a JSON file with a version field for forward compatibility. The file is written to the repository root, as described in `cache-file-safety`.
+
+#### Rule: an entry records a file its plugin could not read
+
+Each cache entry SHALL have the field `not_read`: `null`, `"binary"` or `"too_large"`. A cache hit SHALL replay it together with the findings, so the scan result's list of files that were not read (`scan-result-files-not-read` in `shared-data-models`) is the same with and without the cache. An entry with any other value SHALL be rejected like any other entry the scanner could not have written (`cache-entry-validation`).
+
+#### Rule: an unreadable file is not cached
+
+The system SHALL NOT store an entry for a (file, plugin) pair when the plugin found the file unreadable: that state belongs to the moment of the scan, not to the file content the entry is validated against.
+
+#### Rule: within the limits of an untrusted cache
+
+A forged entry can claim that a file was read; this is the same limit as a forged clean entry (`untrusted-cache`).
 
 #### Scenario: roundtrip persistence
 
@@ -320,9 +332,9 @@ The cache is persisted as a JSON file with a version field for forward compatibi
 
 #### Scenario: version mismatch returns empty cache
 
-- GIVEN a cache file with `"version": 99`, or a version 1 cache file
+- GIVEN a cache file with `"version": 99`, or a version 1, version 2 or version 3 cache file
 - WHEN load is called
-- THEN an empty cache is returned, and the next `auto` scan writes a version 2 file
+- THEN an empty cache is returned, and the next `auto` scan writes a version 4 file
 
 #### Scenario: deeply nested cache does not crash the scan
 
@@ -336,13 +348,69 @@ The cache is persisted as a JSON file with a version field for forward compatibi
 - WHEN load is called
 - THEN the entry for "good.py" is loaded successfully
 
+#### Scenario: reason is replayed
+
+- GIVEN a cache entry for `logo.png` and plugin `regex_pii` with `not_read` `"binary"` whose file hash, plugin version and config hash match
+- WHEN a scan is served from the cache
+- THEN `logo.png` is in the list of files that were not read, with reason `binary` and plugin `regex_pii`
+
+#### Scenario: read file has a null reason
+
+- GIVEN a text file that a cached plugin read
+- WHEN the cache is saved
+- THEN the entry's `not_read` is `null`
+
+#### Scenario: size limit change invalidates the reason
+
+- GIVEN a cache entry with `not_read` `"too_large"` written with `max_file_size = 100`
+- WHEN the plugin's `max_file_size` is raised above the file's size and the repository is scanned again
+- THEN the entry is a miss, the file is read, and it is no longer listed
+
+#### Scenario: unreadable file is asked for again
+
+- GIVEN a file that a plugin found unreadable during a scan that wrote the cache
+- WHEN the file is made readable and the repository is scanned again
+- THEN the plugin reads the file and reports its findings
+
+#### Scenario: unknown reason is rejected
+
+- GIVEN a cache entry whose `not_read` is `"skipped"`
+- WHEN the cache is loaded
+- THEN the entry is a miss and the file is rescanned
+
+#### Scenario: cache of the previous format is rebuilt
+
+- GIVEN a version 3 cache file that holds an entry, without a `not_read` field, with no findings for a UTF-16 file with a secret
+- WHEN the repository is scanned in `auto` mode
+- THEN the secret is reported and a version 4 cache file is written
+
 ### Requirement: cache-file-excluded
 
-The system SHALL exclude `.zeppelin-cache.json` at the repository root from scanning.
+The system SHALL leave the `.zeppelin-cache.json` in the scan root out of the scan only when it is a **valid cache**: a file the scanner could have written in the current format. Any other file with that name, in the scan root or in any other directory, SHALL be scanned as ordinary content (`zeppelin-named-files` in `pipeline-scanning`).
 
-The system SHALL exclude `.zeppelin-cache.json` in any subdirectory from scanning.
+#### Rule: skipped only in the scan root
 
-The cache file itself must not be scanned. Since it contains serialized finding data (including matched text like email addresses), scanning it would produce false positives.
+A valid cache holds raw matched text, so scanning the cache a scan reads and writes would report every finding a second time. A scan uses only the cache in its scan root. A cache in another directory, such as one an earlier scan of a subdirectory left there, is not used, so it is scanned like any other file and reported with the advice to delete it if it is a leftover of an earlier scan.
+
+#### Rule: valid cache
+
+A file is a valid cache only when ALL of the following hold:
+
+- it is UTF-8 JSON, with no object key repeated at any level;
+- its top level is an object with exactly the keys `version` and `entries`;
+- `version` is the integer of the current format;
+- `entries` maps each file path to a non-empty object that maps each plugin name to an entry (the scanner never writes a file without an entry, and an empty object would leave its key as text nothing validates);
+- every entry passes `cache-entry-validation`. One rejected entry makes the whole file not a valid cache. Entry validation depends on the registered plugins, so a cache written with a plugin that is not registered now is not a valid cache.
+
+No content SHALL make the decision raise: a file the parser cannot handle (nesting that exhausts the recursion limit, a file too large for memory) is not a valid cache, as `json-persistence` already requires of the loader.
+
+#### Rule: one definition for the scan and the loader
+
+The scan's decision and the cache loader SHALL use one definition of a cache in the current format and of a valid entry. The loader SHALL start with an empty cache for a file that is not a cache in the current format (unparseable, repeated key, other top-level keys, another version), and SHALL still load the valid entries of a file whose only defect is rejected entries (`json-persistence`); such a file is scanned as ordinary content in the same run. In both cases the loader SHALL report the file at informational level only, so that the scan's warning (`zeppelin-named-files`) is the one line a user sees for it.
+
+#### Rule: what a valid cache can still hold
+
+A valid cache is not proof that the scanner wrote it (`untrusted-cache`). Its file paths, plugin names, hashes, plugin versions and each finding's `rule_id`, `commit`, `match`, description and declared metadata values are strings the format does not constrain further, so a file built to pass this check can carry text that is not scanned. Documentation SHALL say so.
 
 #### Scenario: cache file at root not scanned
 
@@ -350,11 +418,67 @@ The cache file itself must not be scanned. Since it contains serialized finding 
 - WHEN a scan runs
 - THEN no findings reference the cache file
 
-#### Scenario: cache file in subdirectory not scanned
+#### Scenario: valid cache in a subdirectory is scanned
 
-- GIVEN a `.zeppelin-cache.json` file exists in a subdirectory
+- GIVEN a valid `.zeppelin-cache.json` in a subdirectory, holding a raw match a detector reports
+- WHEN a scan of the parent directory runs
+- THEN the match is reported in that cache file
+
+#### Scenario: file that is not JSON is scanned
+
+- GIVEN a root `.zeppelin-cache.json` holding a credential in text that is not JSON
 - WHEN a scan runs
-- THEN no findings reference that cache file
+- THEN the credential is reported in `.zeppelin-cache.json`
+
+#### Scenario: deeply nested file named like a cache does not crash discovery
+
+- GIVEN `sub/.zeppelin-cache.json` holding `[` repeated 200000 times
+- WHEN a scan runs
+- THEN the scan completes with its TLP exit code and the file is in the scanned file set
+
+#### Scenario: JSON that is not a cache is scanned
+
+- GIVEN `sub/.zeppelin-cache.json` holding `{"db_password": "<credential>"}`
+- WHEN a scan runs
+- THEN the credential is reported in `sub/.zeppelin-cache.json`
+
+#### Scenario: cache in an old format is scanned until it is rewritten
+
+- GIVEN a root `.zeppelin-cache.json` with `"version": 1` holding a raw match a detector reports
+- WHEN a scan runs in `auto` mode, and then a second time
+- THEN the first scan reports the match in `.zeppelin-cache.json`, warns that the file is in an older cache format and that this scan rewrites it, and writes a cache in the current format
+- AND the second scan reports nothing in that file and prints no warning
+
+#### Scenario: cache in an old format is reported until deleted when nothing rewrites it
+
+- GIVEN a root `.zeppelin-cache.json` that is a cache of the previous format version
+- WHEN `zeppelin scan --no-cache` or `zeppelin scan --cache-readonly` runs twice
+- THEN both runs report its stored matches and print one warning that says to delete it
+- AND a run after the file is deleted reports nothing for it and prints no warning
+
+#### Scenario: extra content next to a valid cache makes it not a cache
+
+- GIVEN a file that is a valid cache except for one of: a third top-level key, a repeated `entries` key whose first value holds a credential, a file path that maps to an empty object, an entry with an extra field, or a finding whose confidence is a string
+- WHEN a scan runs
+- THEN the file is scanned as ordinary content
+
+#### Scenario: well-formed cache with a forged entry is the documented limit
+
+- GIVEN a root `.zeppelin-cache.json` that is a valid cache whose one finding has a credential as its `match`
+- WHEN a scan runs
+- THEN the file is not scanned
+
+#### Scenario: one line for a root cache that is not valid
+
+- GIVEN a root `.zeppelin-cache.json` that is not JSON, or one in the current format with one rejected entry
+- WHEN a scan runs in `auto` mode
+- THEN exactly one warning names the file
+
+#### Scenario: loader and scan agree on the format
+
+- GIVEN a root `.zeppelin-cache.json` with a third top-level key and an otherwise valid entry for `app.py`
+- WHEN a scan runs in `read-only` mode
+- THEN the file is scanned as ordinary content and the entry for `app.py` is not replayed
 
 ### Requirement: file-hash-computation
 
@@ -472,6 +596,7 @@ The system SHALL store a finding's raw `match`, and SHALL store its description 
 - GIVEN a finding whose context, description and an undeclared metadata key hold raw values
 - WHEN the cache is saved
 - THEN the file holds the raw match once, no context, a masked description and a `[redacted-key-1]` placeholder
+- AND where the description repeats the match, the stored text shows asterisks only
 
 #### Scenario: cached run reports what a fresh run reports
 

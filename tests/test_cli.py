@@ -14,7 +14,6 @@ import pytest
 from click.testing import CliRunner
 
 from zeppelin import gitutil
-from zeppelin.allow_entries import redact_match
 from zeppelin.cli import EXIT_CODES, main
 from zeppelin.models import (
     AllowSource,
@@ -1489,7 +1488,7 @@ class TestUiPluginControl:
         with patch("zeppelin.tui.app.ZeppelinApp", side_effect=capturing_app):
             runner.invoke(main, ["ui", str(tmp_path), *args])
 
-        # Should succeed (exit code 0) or fail due to missing TUI extra (exit code 1)
+        # Should succeed (exit code 0) or fail due to missing TUI extra (exit code 255)
         # We just want to verify the config was passed correctly
         if captured:
             return captured[0]
@@ -2328,11 +2327,11 @@ class TestInteractiveCommands:
         assert out.exit_code == 0
 
     def test_interactive_graceful_error_when_textual_missing(self, runner, tmp_path):
-        """When zeppelin.tui.app cannot be imported, the CLI must exit 1 with a helpful message."""
+        """When zeppelin.tui.app cannot be imported, exit 255 with a helpful message."""
         with patch.dict("sys.modules", {"zeppelin.tui": None, "zeppelin.tui.app": None}):
             out = runner.invoke(main, ["interactive", str(tmp_path)])
 
-        assert out.exit_code == 1
+        assert out.exit_code == 255
         assert "tui" in out.output.lower() or "pip install" in out.output.lower()
 
     def test_ui_graceful_error_when_textual_missing(self, runner, tmp_path):
@@ -2340,7 +2339,7 @@ class TestInteractiveCommands:
         with patch.dict("sys.modules", {"zeppelin.tui": None, "zeppelin.tui.app": None}):
             out = runner.invoke(main, ["ui", str(tmp_path)])
 
-        assert out.exit_code == 1
+        assert out.exit_code == 255
         assert "tui" in out.output.lower() or "pip install" in out.output.lower()
 
     def test_interactive_and_ui_share_error_message(self, runner, tmp_path):
@@ -4769,7 +4768,7 @@ class TestCleanBehavior:
 
         assert result.exit_code == 0
         assert "123456782" not in result.output
-        assert redact_match("123456782") in result.output
+        assert "bsn  *********  in .zeppelin-allow" in result.output
 
     def test_plugin_error_skips_stale_removal_but_still_removes_duplicates(self, runner, tmp_path):
         """An implementation that refuses ALL removal on any plugin trouble
@@ -5036,6 +5035,43 @@ class TestCleanOrgSubsumption:
         assert repo_allow.read_bytes() == repo_before
         assert org_allow.read_bytes() == org_before
 
+    def test_org_file_that_is_not_an_allow_file_subsumes_nothing(self, runner, tmp_path):
+        """SPEC cleanup-org-subsumption: an org file that is not an allow file subsumes nothing."""
+        repo = tmp_path / "repo"
+        org_dir = tmp_path / "org"
+        allow_file = _write_allow(
+            repo,
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\npath = "src/"\n'
+            'reason = "would be org-subsumed if the org file were an allow file"\n',
+        )
+        before = allow_file.read_bytes()
+        org_allow = _write_allow(
+            org_dir,
+            'version = 1\n\n[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\n'
+            'reason = "org-wide"\n',
+        )
+
+        scan_result = _result(
+            TLPLevel.GREEN,
+            plugins_ran=["regex_pii"],
+            pre_dedup_findings=[
+                _finding(
+                    rule_id="bsn",
+                    category=Category.PII,
+                    match="123456782",
+                    file_path="src/data/persons.csv",
+                )
+            ],
+        )
+        with patch("zeppelin.cli.Scanner", _mock_scanner(scan_result)):
+            result = runner.invoke(main, ["clean", str(repo), "--org-config", str(org_dir)])
+
+        assert result.exit_code == 0
+        assert allow_file.read_bytes() == before
+        assert "Org-subsumed" not in result.output
+        assert "The org allow file is not a Zeppelin allow file" in result.output
+        assert f"{org_allow} — 1 top-level key other than 'allow';" in result.output
+
     def test_invalid_org_allow_file_reports_parse_error_and_retains_entries(
         self, runner, tmp_path
     ):
@@ -5238,7 +5274,7 @@ class TestCleanOrgSubsumption:
 
         assert result.exit_code == 0
         assert "No .zeppelin-allow files found." in result.output
-        assert "Could not parse the org allow file" in result.output
+        assert "The org allow file is not a Zeppelin allow file" in result.output
         assert str(org_dir / ".zeppelin-allow") in result.output
 
 
@@ -5902,15 +5938,12 @@ class TestCleanReportOutput:
         assert "is not an array of tables" in result.output
         assert allow_file.read_bytes() == original
 
-    def test_header_regex_miscount_is_caught_by_post_write_verification(self, runner, tmp_path):
+    def test_header_shaped_line_inside_a_string_is_skipped(self, runner, tmp_path):
         """The allow_entries reproduction, end to end: a `[[allow]]`-shaped
-        line inside a multi-line string plus a real header carrying a
-        trailing comment (`[[allow]] # note`, which the header regex does
-        not match) fool the pre-write position check into agreeing even
-        though the counted header positions are wrong. Pre-fix this was
-        reported REWRITTEN with exit 0 while leaving unterminated TOML behind
-        -- the scanner would silently drop every entry in the file on the
-        next scan.
+        line inside a multi-line string is no header, so the header lines do
+        not delimit the two entries the parser sees. Cutting entry 1 at the
+        line inside the string would leave unterminated TOML behind -- the
+        scanner would silently drop every entry in the file on the next scan.
         """
         allow_file = _write_allow(
             tmp_path,
@@ -5944,11 +5977,100 @@ class TestCleanReportOutput:
         with patch("zeppelin.cli.Scanner", _mock_scanner(scan_result)):
             result = runner.invoke(main, ["clean", str(tmp_path)])
 
-        assert result.exit_code == 1
-        assert "FAILED to update" in result.output
-        assert "no longer parses after the rewrite" in result.output
+        assert result.exit_code == 0
+        assert "Skipped 1 allow file" in result.output
+        assert "does not write every entry as an [[allow]] block of its own" in result.output
+        assert "Removed 0 of 1 entries" in result.output
         assert allow_file.read_bytes() == before
         assert len(tomllib.loads(allow_file.read_text())["allow"]) == 2
+
+    _TAILED_ENTRY = (
+        "[[allow]]\n"
+        'rule_id = "hardcoded-secret"\n'
+        'reason = "placeholder key block"\n'
+        "match = '''\n"
+        "placeholder-head\n"
+        "# placeholder-tail-9f8e7d'''\n"
+    )
+    _EMAIL_ENTRY = (
+        '[[allow]]\nrule_id = "email"\nmatch = "jan.devries@example.com"\nreason = "fixture"\n'
+    )
+
+    def _clean_with_finding(self, runner, root, **finding):
+        scan_result = _result(
+            TLPLevel.GREEN,
+            plugins_ran=["regex_pii", "secrets_regex"],
+            pre_dedup_findings=[_finding(file_path="src/app.py", **finding)],
+        )
+        with patch("zeppelin.cli.Scanner", _mock_scanner(scan_result)):
+            return runner.invoke(main, ["clean", str(root)])
+
+    def test_removed_entry_leaves_nothing_of_a_value_ending_in_a_comment_shaped_line(
+        self, runner, tmp_path
+    ):
+        """The last line of a multi-line ``match`` starts with ``#``. Read as a
+        comment it stayed in the file after its entry was reported removed.
+        """
+        allow_file = _write_allow(tmp_path, self._TAILED_ENTRY + self._EMAIL_ENTRY)
+
+        result = self._clean_with_finding(
+            runner,
+            tmp_path,
+            rule_id="email",
+            category=Category.PII,
+            match="jan.devries@example.com",
+        )
+
+        assert result.exit_code == 0
+        assert "Removed 1 entry" in result.output
+        assert allow_file.read_text() == self._EMAIL_ENTRY
+        assert "placeholder" not in allow_file.read_text()
+
+    def test_entry_below_a_value_ending_in_a_comment_shaped_line_is_removed(
+        self, runner, tmp_path
+    ):
+        """Read as the comment above the entry below, the value's last line was
+        cut with that entry, and the file was reported as failed.
+        """
+        allow_file = _write_allow(tmp_path, self._TAILED_ENTRY + self._EMAIL_ENTRY)
+
+        result = self._clean_with_finding(
+            runner,
+            tmp_path,
+            rule_id="hardcoded-secret",
+            match="placeholder-head\n# placeholder-tail-9f8e7d",
+        )
+
+        assert result.exit_code == 0
+        assert "Removed 1 entry" in result.output
+        assert allow_file.read_text() == self._TAILED_ENTRY
+
+    def test_file_with_a_table_after_the_entries_is_not_an_allow_file(self, runner, tmp_path):
+        """SPEC cleanup-file-preservation: a file that holds another table when
+        it is read is not an allow file, so none of its entries is loaded.
+        """
+        allow_file = _write_allow(
+            tmp_path,
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "stale"\n\n'
+            + self._EMAIL_ENTRY
+            + "\n[settings]\nowner = 'Exampleco'\n",
+        )
+        before = allow_file.read_bytes()
+
+        result = self._clean_with_finding(
+            runner,
+            tmp_path,
+            rule_id="email",
+            category=Category.PII,
+            match="jan.devries@example.com",
+        )
+
+        assert result.exit_code == 0
+        assert "1 file is not a Zeppelin allow file — left unchanged:" in result.output
+        assert "1 top-level key other than 'allow';" in result.output
+        assert "Skipped" not in result.output
+        assert "Removed" not in result.output
+        assert allow_file.read_bytes() == before
 
 
 def _low_trust_mix() -> ScanResult:

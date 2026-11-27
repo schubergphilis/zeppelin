@@ -643,8 +643,8 @@ _HIGH_CONFIDENCE_RULES: frozenset[str] = frozenset(
 # Default placeholder values to suppress. Real codebases are full of
 # .env.example and template files with values like "CHANGEME" or "REDACTED".
 # Gitleaks flags these because they match password/secret patterns, but they
-# carry zero risk. Suppressing them before they enter the pipeline avoids
-# noise that erodes user trust.
+# carry zero risk. Keeping them out of the active findings avoids noise that
+# erodes user trust.
 _DEFAULT_PLACEHOLDER_VALUES: list[str] = [
     "REDACTED",
     "CHANGEME",
@@ -659,6 +659,10 @@ _DEFAULT_PLACEHOLDER_VALUES: list[str] = [
     "TEST",
     "SAMPLE",
 ]
+
+# Metadata key set to True on a finding the placeholder list suppressed: the
+# option's own name (see SUPPRESSION_LISTS in zeppelin.config).
+PLACEHOLDER_KEY = "suppress_placeholder_values"
 
 # Characters stripped from the edges of a matched value before placeholder
 # comparison. Gitleaks often captures surrounding quotes as part of the
@@ -705,13 +709,14 @@ class GitleaksPlugin:
         suppress_placeholder_values
                        List of placeholder strings to suppress (case-insensitive).
                        Findings whose matched value — after stripping surrounding
-                       quotes and whitespace — matches any entry are dropped before
-                       entering the pipeline. Replaces the built-in defaults when
-                       set. Set to an empty list to disable suppression.
+                       quotes and whitespace — matches any entry are returned
+                       marked, and the pipeline reports them as suppressed.
+                       Replaces the built-in defaults when set. Set to an empty
+                       list to disable suppression.
     """
 
     name = "gitleaks"
-    version = "0.4.0"
+    version = "0.5.0"
     categories: ClassVar[list[Category]] = [Category.SECRET]
     supports_cache = False
     # Values printed in reports (see zeppelin.redaction): the gitleaks rule id,
@@ -719,9 +724,17 @@ class GitleaksPlugin:
     # it does not contain the secret). The two attribution keys are set only
     # on a finding flagged by _LossyNameResolver: a fixed word, and the
     # printable names of the in-scope files the finding is reported against
-    # (each is also the file path of one of those findings).
+    # (each is also the file path of one of those findings). The placeholder
+    # key is the boolean True on a finding the placeholder list suppressed.
     public_metadata_keys: ClassVar[frozenset[str]] = frozenset(
-        {"entropy", "fingerprint", "gitleaks_rule", ATTRIBUTION_KEY, ATTRIBUTION_CANDIDATES_KEY}
+        {
+            "entropy",
+            "fingerprint",
+            "gitleaks_rule",
+            ATTRIBUTION_KEY,
+            ATTRIBUTION_CANDIDATES_KEY,
+            PLACEHOLDER_KEY,
+        }
     )
 
     def __init__(self) -> None:
@@ -1201,13 +1214,13 @@ class GitleaksPlugin:
             finding = self._convert(item, root, index=index)
             if self._is_placeholder_value(finding.match):
                 suppressed_count += 1
+                finding.metadata[PLACEHOLDER_KEY] = True
                 logger.debug(
                     "Suppressed placeholder finding: rule=%s file=%s match=%r",
                     _log_safe(finding.rule_id),
                     _log_safe(finding.file_path),
                     finding.redacted_match(),
                 )
-                continue
             findings.append(finding)
 
         if suppressed_count:

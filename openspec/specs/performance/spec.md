@@ -54,24 +54,23 @@ The total SHALL be surfaced as a dedicated `total_seconds: float` field on `Scan
 
 ### Requirement: bounded-binary-read
 
-`read_text` SHALL reject a binary file without reading it fully into memory. When the first binary-sniff window (the leading 512 bytes) contains a null byte, `read_text` SHALL return `None` after reading at most that window, and MUST NOT read the remainder of the file.
+`read_text` SHALL reject a binary file without reading it fully into memory. The text-or-binary decision (`binary-detection` in `shared-fileutil`) uses the sniff window, the leading 8192 bytes: for a binary file `read_text` SHALL return `None` after reading at most that window, and MUST NOT read the remainder of the file.
 
-This requirement constrains read volume only. The observable result of `read_text` for every input MUST remain identical to the prior implementation:
+This requirement constrains read volume only:
 
-- a text file (no null byte in the first 512 bytes) is decoded with `utf-8` and `errors="replace"`, returning byte-identical text;
 - a file exceeding the size limit returns `None` via the `stat()` size guard, without being opened for reading;
 - an unreadable file (raising `OSError`) returns `None`;
-- the 512-byte null-sniff threshold and its boundary behavior are unchanged.
+- a text file is read once, in full, and decoded as `utf8-text-reading` in `shared-fileutil` says.
 
 #### Scenario: large binary rejected without full read
 
-- **WHEN** `read_text` is called on a file within the size limit whose first 512 bytes contain a null byte and whose total size far exceeds 512 bytes
+- **WHEN** `read_text` is called on a binary file within the size limit whose total size far exceeds the sniff window
 - **THEN** it returns `None` and reads at most the leading sniff window — it does not read the entire file into memory
 
 #### Scenario: text file decoded byte-identically
 
-- **WHEN** `read_text` is called on a non-binary UTF-8 file within the size limit
-- **THEN** it returns the same decoded string the prior whole-file-read implementation produced
+- **WHEN** `read_text` is called on a UTF-8 file within the size limit that holds no NUL byte and no byte order mark
+- **THEN** it returns the UTF-8 decoding of the whole file, with invalid bytes replaced
 
 #### Scenario: oversized file rejected by size guard
 
@@ -111,9 +110,11 @@ For every input `text` and every offset `pos`, `line_number(line_index(text), po
 
 ### Requirement: pruned-file-discovery
 
-File discovery SHALL prune wholly-excluded directory subtrees **during** the walk — never descending into them — while producing a discovered file set and ordering that are byte-identical to a full-walk-then-filter implementation for the same tree and configuration.
+File discovery SHALL prune wholly-excluded directory subtrees **during** the walk — never descending into them, with the one exception below — while producing a discovered file set and ordering that are byte-identical to a full-walk-then-filter implementation for the same tree and configuration.
 
 `Scanner._discover_files` SHALL walk the repository top-down and, at each directory, remove from further descent every immediate subdirectory that is **provably wholly excluded**, so that no object beneath such a subdirectory is enumerated or stat-ed. Files SHALL continue to be filtered individually against the combined exclude patterns (`exclude_paths` plus `DEFAULT_EXCLUDES` when `use_default_excludes` is set) using the existing matching logic, with unchanged pattern semantics.
+
+**Exception: subtrees excluded only by the repository's own patterns.** A subdirectory that is wholly excluded by an own exclude pattern of the repository and by no other pattern in effect SHALL be walked, so that the regular files beneath it can be counted (`scan-result-narrowing` in `shared-data-models`). Those files are enumerated, never returned, and not opened, except a file named `.zeppelin-allow` or `.zeppelin-cache.json`, which is read to tell whether it is the Zeppelin file its name says. Inside such a subtree a directory that another pattern wholly excludes is still pruned. A configuration without own patterns of the repository — no repository `exclude_paths`, or patterns given only by the org layer, `--exclude` or code — walks exactly as before.
 
 A directory is **provably wholly excluded** — and therefore prunable — only when its own relative POSIX path matches an exclude pattern whose final segment is `**` (a subtree-terminated pattern such as `.git/**` or `**/node_modules/**`). Matching such a pattern guarantees every descendant of that directory also matches it, so pruning cannot drop a file the per-file filter would have kept. A directory MUST NOT be pruned merely because its own path matches a pattern that is not subtree-terminated — specifically:
 
@@ -135,8 +136,14 @@ This optimization MUST NOT change which files plugins ultimately see (`ScanConte
 
 #### Scenario: custom and default excludes both prune at directory level
 
-- **WHEN** a custom `exclude_paths` subtree pattern (e.g. `vendor/**`) is configured alongside the defaults
+- **WHEN** a custom `exclude_paths` subtree pattern (e.g. `vendor/**`) that is not an own pattern of the repository is configured alongside the defaults
 - **THEN** both the custom and the default subtree directories are pruned during the walk and absent from the result
+
+#### Scenario: subtree excluded by the repository's own pattern is counted, not read
+
+- **WHEN** the repository's own `exclude_paths` holds `vendor/**` and the tree contains `vendor/a.py`, `vendor/node_modules/x.js` and `.git/config`
+- **THEN** `vendor` is walked and `vendor/a.py` is counted as excluded, without being opened and without appearing in the discovered file set
+- **AND** `vendor/node_modules` and `.git` are not descended
 
 #### Scenario: segment-only pattern does not over-prune nested subtrees
 

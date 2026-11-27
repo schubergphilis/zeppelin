@@ -37,13 +37,25 @@ Dependabot (`.github/dependabot.yml`) proposes weekly updates for the GitHub Act
 
 ## Running the checks
 
+CI lints with the ruff version pinned in `ci/requirements-ruff.txt`. Install that version into your environment:
+
+```bash
+pip install --require-hashes -r ci/requirements-ruff.txt
+# or, in the uv-managed .venv:
+uv pip install --require-hashes -r ci/requirements-ruff.txt
+```
+
+Then run the same checks as CI:
+
 ```bash
 ruff check ./src ./tests ./scripts
 ruff format --check ./src ./tests ./scripts
 pytest tests/test_gitleaks_plugin.py       # run the tests for what you touched
 ```
 
-Use the ruff version pinned in `ci/requirements-ruff.txt`. The full test suite is heavy because it loads spaCy and runs gitleaks, and it can exhaust memory on a small machine. Run targeted tests locally and let CI run the full suite on your pull request.
+Optionally, `pre-commit install` (with [pre-commit](https://pre-commit.com/) installed) runs the two ruff commands above when a commit touches `src/`, `tests/`, `scripts/` or `pyproject.toml`. The hooks in `.pre-commit-config.yaml` download nothing and run the `ruff` found on PATH when you commit, so commit from the environment where you installed the pinned ruff (with `uv`, activate `.venv` first). They are a convenience only: CI stays the gate.
+
+The full test suite is heavy because it loads spaCy and runs gitleaks, and it can exhaust memory on a small machine. Run targeted tests locally and let CI run the full suite on your pull request.
 
 ### The sample corpus
 

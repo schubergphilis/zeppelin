@@ -10,13 +10,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from zeppelin.allow_entries import (
     AllowEntry,
+    apply_removals,
     edit_entry_reason,
     load_allow_entries,
     mark_stale_entries,
     redact_match,
-    remove_entries_bulk,
     remove_entry,
 )
 from zeppelin.allowlist import apply_allow_list
@@ -647,7 +649,10 @@ class TestMarkStaleEntries:
 
 
 class TestRedactMatch:
-    """redact_match replaces most characters with asterisks."""
+    """redact_match replaces every character with an asterisk.
+
+    An allow entry names a rule, not a category: its match may be a credential.
+    """
 
     def test_short_string_fully_masked(self):
         assert redact_match("abc") == "***"
@@ -655,13 +660,16 @@ class TestRedactMatch:
     def test_exactly_four_chars_fully_masked(self):
         assert redact_match("abcd") == "****"
 
-    def test_string_longer_than_four_shows_first_four(self):
+    def test_string_longer_than_four_shows_no_prefix(self):
         result = redact_match("abcde12345")
-        assert result.startswith("abcd")
+        assert not result.startswith("a")
 
-    def test_tail_is_all_asterisks(self):
+    def test_is_all_asterisks(self):
         result = redact_match("abcde12345")
-        assert result == "abcd******"
+        assert result == "**********"
+
+    def test_long_string_shows_no_prefix(self):
+        assert redact_match("ghp_" + "a1B2" * 9) == "*" * 40
 
     def test_length_preserved(self):
         original = "f4k3_s3cr3t_v4lu3"
@@ -674,13 +682,9 @@ class TestRedactMatch:
     def test_one_char_returns_single_asterisk(self):
         assert redact_match("x") == "*"
 
-    def test_visible_chars_parameter_respected(self):
-        result = redact_match("abcdefgh", visible_chars=2)
-        assert result == "ab******"
-
-    def test_visible_chars_zero_fully_masked(self):
-        result = redact_match("abcdef", visible_chars=0)
-        assert result == "******"
+    def test_caller_cannot_ask_for_visible_characters(self):
+        with pytest.raises(TypeError):
+            redact_match("abcdefgh", visible_chars=2)
 
 
 # ---------------------------------------------------------------------------
@@ -932,16 +936,16 @@ class TestRemoveEntry:
 
 
 # ---------------------------------------------------------------------------
-# remove_entries_bulk
+# apply_removals on several entries
 # ---------------------------------------------------------------------------
 
 
 class TestRemoveEntriesBulk:
-    """remove_entries_bulk removes multiple entries and returns deleted file paths."""
+    """apply_removals removes multiple entries and reports the deleted files."""
 
     def test_empty_list_returns_empty(self, tmp_path):
-        result = remove_entries_bulk([])
-        assert result == []
+        result = apply_removals([])
+        assert result.files == ()
 
     def test_removes_multiple_entries_from_same_file(self, tmp_path):
         allow_file = tmp_path / ".zeppelin-allow"
@@ -970,8 +974,8 @@ class TestRemoveEntriesBulk:
                 index_in_file=1,
             ),
         ]
-        deleted = remove_entries_bulk(entries)
-        assert deleted == []  # file still has one entry left
+        result = apply_removals(entries)
+        assert result.deleted == ()  # file still has one entry left
         content = allow_file.read_text()
         assert "aaa" not in content
         assert "bbb" not in content
@@ -1003,8 +1007,8 @@ class TestRemoveEntriesBulk:
                 index_in_file=1,
             ),
         ]
-        deleted = remove_entries_bulk(entries)
-        assert allow_file in deleted
+        result = apply_removals(entries)
+        assert [file.path for file in result.deleted] == [allow_file]
         assert not allow_file.exists()
 
     def test_removes_entries_across_different_files(self, tmp_path):
@@ -1036,10 +1040,10 @@ class TestRemoveEntriesBulk:
                 index_in_file=0,
             ),
         ]
-        deleted = remove_entries_bulk(entries)
+        result = apply_removals(entries)
         assert not file_a.exists()
         assert not file_b.exists()
-        assert len(deleted) == 2
+        assert len(result.deleted) == 2
 
     def test_handles_reverse_index_order_correctly(self, tmp_path):
         """Entries passed in ascending index order must still be removed cleanly."""
@@ -1070,7 +1074,7 @@ class TestRemoveEntriesBulk:
                 index_in_file=2,
             ),
         ]
-        remove_entries_bulk(entries)
+        apply_removals(entries)
         content = allow_file.read_text()
         assert "aaa" not in content
         assert "ccc" not in content
@@ -1089,8 +1093,9 @@ class TestRemoveEntriesBulk:
             source_file_rel="ghost/.zeppelin-allow",
             index_in_file=0,
         )
-        deleted = remove_entries_bulk([entry])
-        assert deleted == []
+        result = apply_removals([entry])
+        assert result.deleted == ()
+        assert result.removed_entries == ()
 
 
 # ---------------------------------------------------------------------------

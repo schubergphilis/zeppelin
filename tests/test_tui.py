@@ -23,6 +23,7 @@ from zeppelin.models import (
     TLPLevel,
     TrustLevel,
 )
+from zeppelin.tui.base import truncate_path
 from zeppelin.tui.screens import (
     AllowListManagementScreen,
     ComingSoonScreen,
@@ -30,7 +31,6 @@ from zeppelin.tui.screens import (
     ResultsScreen,
     _sort_key,
     _summary_line,
-    _truncate_path,
 )
 
 # ---------------------------------------------------------------------------
@@ -736,9 +736,128 @@ class TestResultsScreenWithFindings:
                 table = app.screen.query_one("#results-table", DataTable)
                 cell = table.get_cell("0", "match")
                 assert "t0p_s3cr3t_p4ssphr4s3" not in str(cell)
-                # The first four characters are visible; the rest are asterisks.
-                assert "t0p_" in str(cell)
-                assert "*" in str(cell)
+                # A credential: no character is visible, only asterisks.
+                assert str(cell) == "*" * 21
+
+        _run(_test())
+
+    @pytest.mark.parametrize("length", [1, 2, 5, 8, 12, 40])
+    def test_secret_shows_no_character_until_revealed(self, length):
+        """Masked: asterisks only, whatever the length. Revealed: the exact match."""
+
+        async def _test():
+            from textual.widgets import DataTable, Static
+
+            from zeppelin.tui.dialogs import AllowListDialog, FindingInspectorScreen
+
+            secret = ("Xk9q7" + "Zq8SyntheticPw3x" * 3)[:length]
+            result = _result(TLPLevel.RED, findings=[_finding(match=secret)])
+            app = self._make_app(result)
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                results = app.screen
+                table = results.query_one("#results-table", DataTable)
+                assert str(table.get_cell("0", "match")) == "*" * length
+
+                # The allow-list dialog names the finding by its masked match.
+                await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                summary = str(app.screen.query_one("#allowlist-finding-summary", Static).render())
+                assert f'"{"*" * length}"' in summary
+                if length > 1:
+                    assert secret[:2] not in summary
+                await pilot.press("escape")
+                await pilot.pause()
+                assert app.screen is results
+
+                await pilot.press("m")
+                await pilot.pause()
+                assert str(table.get_cell("0", "match")) == secret
+
+                # The inspector is the review surface: the exact match.
+                await pilot.press("enter")
+                await pilot.pause()
+                assert isinstance(app.screen, FindingInspectorScreen)
+                texts = [str(w.render()) for w in app.screen.query(Static)]
+                assert f"  {secret}" in texts
+
+        _run(_test())
+
+    @pytest.mark.parametrize(
+        ("match", "masked"),
+        [
+            ("Anna", "****"),
+            ("123456782", "12*******"),
+            ("Jan de Vries", "Jan*********"),
+            ("jan.devries@exampleco.nl", "jan.********************"),
+        ],
+    )
+    def test_other_categories_show_the_scaled_prefix_until_revealed(self, match, masked):
+        async def _test():
+            from textual.widgets import DataTable
+
+            finding = _finding(rule_id="pii-rule", category=Category.PII, match=match)
+            result = _result(TLPLevel.AMBER, findings=[finding])
+            app = self._make_app(result)
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                table = app.screen.query_one("#results-table", DataTable)
+                assert str(table.get_cell("0", "match")) == masked
+                await pilot.press("m")
+                await pilot.pause()
+                assert str(table.get_cell("0", "match")) == match
+
+        _run(_test())
+
+    def test_masked_prefix_is_counted_on_the_match_and_escaped_for_display(self):
+        async def _test():
+            from textual.widgets import DataTable
+
+            match = "\x1b[2Jjan.devries@exampleco.nl"
+            finding = _finding(rule_id="pii-rule", category=Category.PII, match=match)
+            app = self._make_app(_result(TLPLevel.AMBER, findings=[finding]))
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                table = app.screen.query_one("#results-table", DataTable)
+                # Four characters of twenty-eight: ESC, "[", "2" and "J".
+                assert str(table.get_cell("0", "match")) == "\\x1b[2J" + "*" * 24
+                await pilot.press("m")
+                await pilot.pause()
+                assert str(table.get_cell("0", "match")) == "\\x1b[2Jjan.devries@exampleco.nl"
+
+        _run(_test())
+
+    def test_piece_of_a_secret_shows_no_character_until_revealed(self):
+        """A host-shaped piece of a password, reported on the line of the secret."""
+
+        async def _test():
+            from textual.widgets import DataTable
+
+            from zeppelin.scanner import mark_secret_lines
+
+            piece = "corp.midsynth.internal"
+            findings = [
+                _finding(rule_id="connection-string", match=f"amqp://svc:Zq8rT@{piece}>x@mq"),
+                _finding(
+                    rule_id="internal-hostname", category=Category.INFRASTRUCTURE, match=piece
+                ),
+            ]
+            mark_secret_lines(findings)
+            app = self._make_app(_result(TLPLevel.RED, findings=findings))
+            async with app.run_test(headless=True, size=(200, 50)) as pilot:
+                await pilot.pause()
+                results = app.screen
+                table = results.query_one("#results-table", DataTable)
+                idx = next(
+                    i
+                    for i, f in enumerate(results._sorted_findings)
+                    if f.rule_id == "internal-hostname"
+                )
+                assert str(table.get_cell(str(idx), "match")) == "*" * len(piece)
+                await pilot.press("M")
+                await pilot.pause()
+                assert str(table.get_cell(str(idx), "match")) == piece
 
         _run(_test())
 
@@ -757,7 +876,7 @@ class TestResultsScreenWithFindings:
                 # Press m to reveal.
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell("0", "match") == "t0p_s3cr3t_p4ssphr4s3"
+                assert str(table.get_cell("0", "match")) == "t0p_s3cr3t_p4ssphr4s3"
 
         _run(_test())
 
@@ -805,8 +924,8 @@ class TestResultsScreenWithFindings:
             async with app.run_test(headless=True) as pilot:
                 await pilot.pause()
                 table = app.screen.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "rule") == "credit_card"
-                assert table.get_cell("1", "rule") == "private-ip"
+                assert str(table.get_cell("0", "rule")) == "credit_card"
+                assert str(table.get_cell("1", "rule")) == "private-ip"
 
         _run(_test())
 
@@ -858,7 +977,7 @@ class TestResultsScreenWithFindings:
                 table = app.screen.query_one("#results-table", DataTable)
                 # Only the active finding appears; the allowed one does not.
                 assert table.row_count == 1
-                assert table.get_cell("0", "rule") == "aws-key"
+                assert str(table.get_cell("0", "rule")) == "aws-key"
 
         _run(_test())
 
@@ -952,7 +1071,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 table = app.screen.query_one("#results-table", DataTable)
@@ -977,7 +1096,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
             assert cache_file.stat().st_mtime == mtime_before
@@ -1004,7 +1123,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
                 table = app.screen.query_one("#results-table", DataTable)
                 assert table.row_count == 0
@@ -1029,7 +1148,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 # All these should be filtered out of the footer
@@ -1096,7 +1215,7 @@ class TestHideAllowedViewMode:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "222222224"\nreason = "fixture"\n'
                 )
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 2
@@ -1218,57 +1337,57 @@ class TestSettingsSavePropagation:
 
 
 # ---------------------------------------------------------------------------
-# Phase 5 Step 2 — _truncate_path
+# Phase 5 Step 2 — truncate_path
 # ---------------------------------------------------------------------------
 
 
 class TestTruncatePath:
-    """_truncate_path produces compact file:line strings for the results table."""
+    """truncate_path produces compact file:line strings for the results table."""
 
     def test_long_path_is_truncated(self):
         # src/app/utils/data/users.csv has 5 segments — triggers truncation
-        result = _truncate_path("src/app/utils/data/users.csv", 3)
+        result = truncate_path("src/app/utils/data/users.csv", 3)
         assert result == "src/[..]/data/users.csv:3"
 
     def test_short_path_is_not_truncated(self):
         # config/.env has 2 segments — below the 3-segment threshold
-        result = _truncate_path("config/.env", 5)
+        result = truncate_path("config/.env", 5)
         assert result == "config/.env:5"
 
     def test_exactly_three_segments_not_truncated(self):
         # a/b/c.py has exactly 3 segments — boundary, should not truncate
-        result = _truncate_path("a/b/c.py", 7)
+        result = truncate_path("a/b/c.py", 7)
         assert result == "a/b/c.py:7"
 
     def test_deep_path_keeps_first_and_last_two(self):
         # a/b/c/d/e/f.py has 6 segments — show a/[..]/e/f.py
-        result = _truncate_path("a/b/c/d/e/f.py", 10)
+        result = truncate_path("a/b/c/d/e/f.py", 10)
         assert result == "a/[..]/e/f.py:10"
 
     def test_single_segment_path(self):
         # file.py has 1 segment — no truncation possible
-        result = _truncate_path("file.py", 1)
+        result = truncate_path("file.py", 1)
         assert result == "file.py:1"
 
     def test_none_line_number_renders_as_question_mark(self):
-        result = _truncate_path("a/b/c.py", None)
+        result = truncate_path("a/b/c.py", None)
         assert result.endswith(":?")
 
     def test_none_line_number_short_path(self):
-        result = _truncate_path("file.py", None)
+        result = truncate_path("file.py", None)
         assert result == "file.py:?"
 
     def test_truncated_path_none_line_number(self):
         # Truncated + None line number
-        result = _truncate_path("src/app/utils/data/users.csv", None)
+        result = truncate_path("src/app/utils/data/users.csv", None)
         assert result == "src/[..]/data/users.csv:?"
 
     def test_marker_present_in_truncated(self):
-        result = _truncate_path("src/app/utils/data/users.csv", 3)
+        result = truncate_path("src/app/utils/data/users.csv", 3)
         assert "[..]" in result
 
     def test_marker_absent_in_short_path(self):
-        result = _truncate_path("config/.env", 5)
+        result = truncate_path("config/.env", 5)
         assert "[..]" not in result
 
 
@@ -1763,7 +1882,7 @@ class TestReadSourceContext:
 
 
 class TestFormatSourceContext:
-    """_format_source_context produces Rich-marked-up text for the inspector."""
+    """_format_source_context produces styled text for the inspector."""
 
     def test_empty_context_returns_not_available(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -1776,14 +1895,18 @@ class TestFormatSourceContext:
 
         ctx = [(1, "normal line", False), (2, "SECRET = x", True), (3, "normal", False)]
         result = _format_source_context(ctx)
-        assert "[bold reverse]" in result
+        highlighted = [
+            result.plain[s.start : s.end] for s in result.spans if s.style == "bold reverse"
+        ]
+        assert highlighted == [" 2 "]
 
     def test_non_finding_lines_use_dim(self):
         from zeppelin.tui.dialogs import _format_source_context
 
         ctx = [(1, "normal line", False), (2, "SECRET = x", True)]
         result = _format_source_context(ctx)
-        assert "[dim]" in result
+        dimmed = [result.plain[s.start : s.end] for s in result.spans if s.style == "dim"]
+        assert dimmed == [" 1 "]
 
     def test_line_numbers_are_present(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -1794,13 +1917,14 @@ class TestFormatSourceContext:
         assert "11" in result
         assert "12" in result
 
-    def test_rich_brackets_in_source_are_escaped(self):
+    def test_brackets_in_source_are_shown_as_written(self):
         from zeppelin.tui.dialogs import _format_source_context
 
-        # Source text containing '[' must be escaped so Rich does not interpret it
-        ctx = [(1, "value = [1, 2, 3]", False)]
+        # Source text is never read as markup, whatever brackets it holds.
+        ctx = [(1, "value = [1, 2, 3] [bold]x[/bold] \\[/]", False)]
         result = _format_source_context(ctx)
-        assert "\\[" in result
+        assert result.plain == " 1  value = [1, 2, 3] [bold]x[/bold] \\[/]"
+        assert [s.style for s in result.spans] == ["dim"]
 
     def test_output_is_multiline_for_multiple_context_lines(self):
         from zeppelin.tui.dialogs import _format_source_context
@@ -2178,6 +2302,74 @@ class TestFindingInspectorAllowListRefresh:
 
         _run(_test())
 
+    @pytest.mark.parametrize("from_inspector", [True, False], ids=["inspector", "results"])
+    def test_allow_write_to_a_file_that_is_not_an_allow_file_is_refused(
+        self, tmp_path, from_inspector
+    ):
+        """SPEC allow-file-recognition: the TUI adds no entry to a file that is not one."""
+
+        async def _test():
+            from zeppelin.tui.dialogs import AllowListDialog
+
+            (tmp_path / "config.py").write_text("# inspector source context placeholder\n")
+            allow_file = tmp_path / ".zeppelin-allow"
+            allow_file.write_text('title = "accepted"\n')
+            f = _finding(file_path="config.py", line_number=1, match="f4k3_s3cr3t_v4lu3")
+            app = self._make_app(tmp_path, [f])
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                if from_inspector:
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    app.screen.action_allow_list()
+                else:
+                    await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("test fixture", tmp_path, None))
+                await pilot.pause()
+
+                [notice] = app._notifications
+                assert notice.severity == "error"
+                assert "is not a Zeppelin allow file, so no entry can be added" in notice.message
+                assert "1 top-level key other than 'allow'" in notice.message
+                assert "title" not in notice.message
+                assert allow_file.read_text() == 'title = "accepted"\n'
+                assert f.allowed is False
+
+        _run(_test())
+
+    def test_refusal_notice_for_a_hostile_directory_name_is_shown_as_written(self, tmp_path):
+        """SPEC terminal-safe-output: a path in the refusal cannot act on the screen."""
+
+        async def _test():
+            from zeppelin.tui.dialogs import AllowListDialog
+
+            (tmp_path / "config.py").write_text("# inspector source context placeholder\n")
+            hostile = tmp_path / "evil\x1b[31m\n[bold]dir"
+            hostile.mkdir()
+            (hostile / ".zeppelin-allow").write_text('title = "accepted"\n')
+            f = _finding(file_path="config.py", line_number=1, match="f4k3_s3cr3t_v4lu3")
+            app = self._make_app(tmp_path, [f])
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                assert isinstance(app.screen, AllowListDialog)
+                app.screen.dismiss(("test fixture", hostile, None))
+                await pilot.pause()
+
+                [notice] = app._notifications
+                assert notice.markup is False
+                assert (
+                    "evil\\x1b[31m\\n[bold]dir/.zeppelin-allow is not a Zeppelin" in notice.message
+                )
+                assert "\x1b" not in notice.message
+                assert "\n" not in notice.message
+                assert f.allowed is False
+
+        _run(_test())
+
     def test_parent_results_screen_refreshes_after_inspector_allow_write(self, tmp_path):
         """After allow-listing from the inspector, the ResultsScreen behind it
         must also re-resolve so popping back shows the updated state — fixes
@@ -2416,17 +2608,17 @@ class TestCredentialedUrlInResultsAndInspector:
 
                 # Masked by default, for every row.
                 for idx, finding in enumerate(results._sorted_findings):
-                    assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                    assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 # --- the credential finding -------------------------------
                 secret_idx = await self._put_cursor_on(pilot, results, "connection-string")
                 await pilot.press("m")
                 await pilot.pause()
                 # Unmask reveals the raw match, as it always has; only this row.
-                assert table.get_cell(str(secret_idx), "match") == self.URL
+                assert str(table.get_cell(str(secret_idx), "match")) == self.URL
                 for idx, finding in enumerate(results._sorted_findings):
                     if idx != secret_idx:
-                        assert table.get_cell(str(idx), "match") == finding.redacted_match()
+                        assert str(table.get_cell(str(idx), "match")) == finding.redacted_match()
 
                 await pilot.press("enter")
                 await pilot.pause()
@@ -2450,12 +2642,11 @@ class TestCredentialedUrlInResultsAndInspector:
 
                 # --- its INFRASTRUCTURE sibling ----------------------------
                 host_idx = await self._put_cursor_on(pilot, results, "connection-string-host")
-                assert table.get_cell(str(host_idx), "match") == "db-0" + "*" * (
-                    len(self.HOST) - 4
-                )
+                # On the line of the credential: no character of it is shown.
+                assert str(table.get_cell(str(host_idx), "match")) == "*" * len(self.HOST)
                 await pilot.press("m")
                 await pilot.pause()
-                assert table.get_cell(str(host_idx), "match") == self.HOST
+                assert str(table.get_cell(str(host_idx), "match")) == self.HOST
 
                 await pilot.press("enter")
                 await pilot.pause()
@@ -3164,10 +3355,11 @@ class TestAllowListManagementScreen:
                 await pilot.pause()
                 table = app.screen.query_one("#allowmgmt-table", DataTable)
                 match_cell = str(table.get_cell("entry-0", "match"))
-                # The raw match must not appear; first 4 chars may be visible
-                assert "fake" in match_cell
-                assert "*" in match_cell
-                assert "example.com" not in match_cell
+                # An entry names a rule, not a category: no character is visible.
+                assert match_cell == "*" * len("fake@example.com")
+                await pilot.press("m")
+                await pilot.pause()
+                assert str(table.get_cell("entry-0", "match")) == "fake@example.com"
 
         _run(_test())
 
@@ -3717,8 +3909,7 @@ class TestAllowListManagementInlineEntries:
                 assert table.row_count >= 2
                 # The inline entry row should exist
                 match_cell = str(table.get_cell("inline-0", "match"))
-                assert "fake" in match_cell  # first 4 chars visible
-                assert "*" in match_cell  # rest masked
+                assert match_cell == "*" * len("fake@example.com")
 
         _run(_test())
 
@@ -3923,8 +4114,7 @@ class TestAllowListManagementOrgEntries:
                 table = app.screen.query_one("#allowmgmt-table", DataTable)
                 assert table.row_count >= 2  # org header + one entry
                 match_cell = str(table.get_cell("org-0", "match"))
-                assert "1234" in match_cell  # first 4 chars visible
-                assert "*" in match_cell  # rest masked
+                assert match_cell == "*" * len("123456789012")
 
         _run(_test())
 
@@ -4069,10 +4259,9 @@ class TestZeppelinAppOrgConfig:
                 table = app.screen.query_one("#allowmgmt-table", DataTable)
                 header_cell = str(table.get_cell("header-org", "rule"))
                 assert "Org-level allow entries (read-only)" in header_cell
-                # The first 4 chars of the match should be visible, the rest masked.
+                # The match is there, masked: one asterisk per character.
                 match_cell = str(table.get_cell("org-0", "match"))
-                assert "tui_" in match_cell
-                assert "*" in match_cell
+                assert match_cell == "*" * len("tui_org_allowed_value")
 
         _run(_test())
 
@@ -4141,7 +4330,7 @@ class TestZeppelinAppOrgConfig:
                 header_cell = str(table.get_cell("header-org", "rule"))
                 assert "Org-level allow entries (read-only)" in header_cell
                 match_cell = str(table.get_cell("org-0", "match"))
-                assert "org_" in match_cell
+                assert match_cell == "*" * len("org_guard_secret_value")
 
         _run(_test())
 
@@ -6768,7 +6957,7 @@ class TestResultsScreenRescanContinuity:
                 # Row 0 must still be masked
                 assert "s3cr3t_aaaa" not in str(table.get_cell("0", "match"))
                 # Row 1 must be revealed
-                assert table.get_cell("1", "match") == "s3cr3t_bbbb"
+                assert str(table.get_cell("1", "match")) == "s3cr3t_bbbb"
 
         _run(_test())
 
@@ -6793,7 +6982,7 @@ class TestResultsScreenRescanContinuity:
                 await pilot.pause()
                 # Row 0 is in the valid range and must be unmasked
                 table = app.screen.query_one("#results-table", DataTable)
-                assert table.get_cell("0", "match") == "s3cr3t_aaaa"
+                assert str(table.get_cell("0", "match")) == "s3cr3t_aaaa"
                 # The screen must not have raised an exception — if we get
                 # here without an error the stale index was silently dropped
 
@@ -7630,7 +7819,7 @@ class TestTrustLevelFilter:
         """Both filters on: only non-allowed, non-LOW findings are visible.
 
         Uses an allow-list file so the finding becomes allowed at runtime via
-        _refresh_after_allowlist_write (matching how the TUI allow-lists work).
+        refresh_after_allowlist_write (matching how the TUI allow-lists work).
         """
 
         async def _test():
@@ -7670,7 +7859,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 1
@@ -7717,7 +7906,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "111111110"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 2
@@ -7765,7 +7954,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "222222224"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 2
@@ -7812,7 +8001,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "333333336"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert table.row_count == 3
@@ -7858,7 +8047,7 @@ class TestTrustLevelFilter:
                 allow_file.write_text(
                     '[[allow]]\nrule_id = "bsn"\nmatch = "444444440"\nreason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 table = app.screen.query_one("#results-table", DataTable)
@@ -7928,7 +8117,7 @@ class TestTrustLevelFilter:
                     'match = "10.30.40.59"\n'
                     'reason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 # hide_allowed is off, so the now-allowed LOW row would
@@ -8228,7 +8417,7 @@ class TestTrustLevelFilter:
                 await pilot.pause()
                 await pilot.press("m")  # reveal the LOW finding's match
                 await pilot.pause()
-                assert table.get_cell("1", "match") == "10.30.40.54"
+                assert str(table.get_cell("1", "match")) == "10.30.40.54"
 
                 await pilot.press("3")  # hide LOW
                 await pilot.pause()
@@ -8238,7 +8427,7 @@ class TestTrustLevelFilter:
                 await pilot.pause()
                 assert table.row_count == 2
                 # Still unmasked — the real match is displayed in cleartext
-                assert table.get_cell("1", "match") == "10.30.40.54"
+                assert str(table.get_cell("1", "match")) == "10.30.40.54"
                 # The other row is still masked
                 assert "s3cr3t-unmask-01" not in str(table.get_cell("0", "match"))
 
@@ -8442,7 +8631,7 @@ class TestTrustLevelFilter:
                     'match = "10.10.11.12"\n'
                     'reason = "fixture"\n'
                 )
-                app.screen._refresh_after_allowlist_write()
+                app.screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert app.screen.check_action("toggle_hide_allowed", ()) is True
@@ -8479,7 +8668,7 @@ class TestTrustLevelFilter:
                 assert table.row_count == 0
                 assert screen._visible_trust == set()
 
-                screen._refresh_after_allowlist_write()
+                screen.refresh_after_allowlist_write()
                 await pilot.pause()
 
                 assert screen._visible_trust == set()
@@ -10431,24 +10620,34 @@ class TestSaveDetectorsAndWritePath:
         reloaded = load_config(repo, org_config_dir=org)
         assert reloaded.plugin_config("secrets_regex")["enabled_detectors"] == choices
 
-    def test_symlinked_settings_file_is_updated_through_the_link(self, tmp_path):
+    def test_settings_file_that_became_a_symlink_is_not_written_through(self, tmp_path):
+        """A session cannot start on a symlinked file, so the link appears while it is open."""
+        original = 'exclude_paths = ["build/**"]\n'
         shared = tmp_path / "shared"
         shared.mkdir()
-        (shared / "zeppelin.toml").write_text('exclude_paths = ["build/**"]\n', encoding="utf-8")
+        (shared / "zeppelin.toml").write_text(original, encoding="utf-8")
         repo = tmp_path / "repo"
         repo.mkdir()
-        (repo / ".zeppelin.toml").symlink_to("../shared/zeppelin.toml")
+        (repo / ".zeppelin.toml").write_text(original, encoding="utf-8")
 
         def _edit(screen):
             screen.config.cache = "off"
             screen._mark_dirty()
 
-        _save_via_screen(repo, None, edit=_edit)
+        def _replace_by_link():
+            (repo / ".zeppelin.toml").unlink()
+            (repo / ".zeppelin.toml").symlink_to("../shared/zeppelin.toml")
+
+        notifications, screen = _save_via_screen(
+            repo, None, edit=_edit, before_save=_replace_by_link
+        )
         assert (repo / ".zeppelin.toml").is_symlink()
-        assert _read_repo_toml(repo) == {
-            "exclude_paths": ["build/**"],
-            "cache": "off",
-        }
+        assert (shared / "zeppelin.toml").read_text(encoding="utf-8") == original
+        assert screen._dirty
+        errors = [msg for msg, sev in notifications if sev == "error"]
+        assert len(errors) == 1, notifications
+        assert "it is a symbolic link" in errors[0]
+        assert "replace the link with a regular file" in errors[0]
         assert sorted(p.name for p in shared.iterdir()) == ["zeppelin.toml"]
         assert sorted(p.name for p in repo.iterdir()) == [".zeppelin.toml"]
 
@@ -11906,3 +12105,142 @@ class TestResetAndInheritedEntriesMatchARestart:
             "Now overrides the org configuration in .zeppelin.toml: "
             "plugins.structured_pii.name_confidence = 0.7 (org: 0.5)"
         ) in saved[0]
+
+
+class TestResultsScreenFilesNotReadLine:
+    """SPEC tui/scan-results-files-not-read-line."""
+
+    def _make_app(self, result: ScanResult):
+        from textual.app import App
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(Path("/tmp"), ZeppelinConfig(), result))
+
+        return _DriverApp()
+
+    def _note(self, result: ScanResult) -> tuple[bool, str, str]:
+        from textual.widgets import Static
+
+        async def _test():
+            app = self._make_app(result)
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                note = app.screen.query_one("#files-not-read-note", Static)
+                status = app.screen.query_one("#status-bar", Static)
+                return bool(note.display), str(note.render()), str(status.render())
+
+        return _run(_test())
+
+    def test_line_shown(self):
+        from zeppelin.models import FileNotRead
+
+        result = ScanResult(
+            tlp_level=TLPLevel.AMBER,
+            findings=[_finding()],
+            files_not_read=[
+                FileNotRead("assets/icon.png", "binary", ("regex_pii",)),
+                FileNotRead("assets/logo.png", "binary", ("regex_pii",)),
+                FileNotRead("dump.csv", "too_large", ("regex_pii",)),
+            ],
+        )
+        shown, text, status = self._note(result)
+        assert shown
+        assert text == "3 files not read: 2 binary, 1 over the size limit"
+        assert "TLP: AMBER" in status and "1 active" in status
+
+    def test_no_line_when_every_file_was_read(self):
+        result = ScanResult(tlp_level=TLPLevel.AMBER, findings=[_finding()])
+        shown, _text, _status = self._note(result)
+        assert not shown
+
+    def test_line_shown_without_findings(self):
+        from zeppelin.models import FileNotRead
+
+        result = ScanResult(
+            tlp_level=TLPLevel.GREEN,
+            files_not_read=[FileNotRead("logo.png", "binary", ("regex_pii",))],
+        )
+        shown, text, status = self._note(result)
+        assert shown
+        assert text == "1 file not read: 1 binary"
+        assert "TLP: GREEN" in status and "0 active" in status
+
+
+class TestResultsScreenNarrowingLine:
+    """SPEC tui/scan-results-narrowing-line."""
+
+    def _notes(self, result: ScanResult) -> dict[str, tuple[bool, str]]:
+        from textual.app import App
+        from textual.widgets import Static
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(Path("/tmp"), ZeppelinConfig(), result))
+
+        async def _test():
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                shown = {}
+                for name in ("scan-narrowing-note", "files-not-read-note", "status-bar"):
+                    widget = app.screen.query_one(f"#{name}", Static)
+                    shown[name] = (bool(widget.display), str(widget.render()))
+                banner = app.screen.query_one("#skipped-plugins-warning", Static)
+                shown["skipped-plugins-warning"] = (bool(banner.display), str(banner.render()))
+                return shown
+
+        return _run(_test())
+
+    @staticmethod
+    def _narrowing(files: int, plugins: tuple[str, ...] = ()):
+        from zeppelin.models import NarrowedOption, ScanNarrowing
+
+        options = [NarrowedOption("exclude_paths", "added")]
+        if plugins:
+            options.append(NarrowedOption("plugins.enabled", "removed"))
+        return ScanNarrowing(
+            files_excluded=files, plugins_disabled=plugins, options=tuple(options)
+        )
+
+    def test_line_shown(self):
+        result = ScanResult(
+            tlp_level=TLPLevel.AMBER,
+            findings=[_finding()],
+            narrowing=self._narrowing(12, ("gitleaks",)),
+        )
+        shown, text = self._notes(result)["scan-narrowing-note"]
+        assert shown
+        assert (
+            text
+            == "Scan narrowed by 2 settings of .zeppelin.toml: 12 files excluded, 1 plugin off"
+        )
+
+    def test_no_line_when_nothing_was_narrowed(self):
+        result = ScanResult(tlp_level=TLPLevel.AMBER, findings=[_finding()])
+        shown, _text = self._notes(result)["scan-narrowing-note"]
+        assert not shown
+
+    def test_line_shown_without_findings(self):
+        result = ScanResult(tlp_level=TLPLevel.GREEN, narrowing=self._narrowing(1))
+        notes = self._notes(result)
+        assert notes["scan-narrowing-note"] == (
+            True,
+            "Scan narrowed by 1 setting of .zeppelin.toml: 1 file excluded",
+        )
+        assert "TLP: GREEN" in notes["status-bar"][1] and "0 active" in notes["status-bar"][1]
+
+    def test_line_next_to_the_other_notes(self):
+        from zeppelin.models import FileNotRead, PluginSkip
+
+        result = ScanResult(
+            tlp_level=TLPLevel.AMBER,
+            findings=[_finding()],
+            plugins_skipped=[PluginSkip("gitleaks", "config")],
+            files_not_read=[FileNotRead("logo.png", "binary", ("regex_pii",))],
+            narrowing=self._narrowing(1, ("gitleaks",)),
+        )
+        notes = self._notes(result)
+        assert notes["skipped-plugins-warning"][0]
+        assert notes["scan-narrowing-note"][0]
+        assert notes["files-not-read-note"] == (True, "1 file not read: 1 binary")

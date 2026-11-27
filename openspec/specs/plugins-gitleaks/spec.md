@@ -335,9 +335,9 @@ The system SHALL strip surrounding quote characters (single quotes, double quote
 
 The system SHALL compare the stripped value against the blocklist case-insensitively.
 
-The system SHALL drop findings whose stripped matched value appears in the blocklist before they enter the findings pipeline.
+The system SHALL mark findings whose stripped matched value appears in the blocklist as suppressed: the finding is returned with `suppress_placeholder_values` set to the boolean `true` in its metadata, and the pipeline reports it as suppressed (`confidence-determines-trust` in `pipeline-classification`). The finding SHALL NOT be discarded, so that it is counted and can be listed. Like every other finding it is returned only when its file is in scope (`excluded-path-filtering`), and it keeps the mark when it is mapped onto the files that share a lossy name (`lossy-name-candidates`) and when it comes from the history scan.
 
-The system SHALL preserve findings whose matched value does not appear in the blocklist.
+The system SHALL return findings whose matched value does not appear in the blocklist without that key.
 
 The system SHALL allow a user-configured suppress_placeholder_values list that fully replaces the default blocklist.
 
@@ -353,50 +353,50 @@ Suppresses findings whose matched value is a known placeholder. Comparison is ca
 
 - GIVEN a finding with match value '"REDACTED"'
 - WHEN placeholder suppression runs
-- THEN the finding is dropped
+- THEN the finding is marked as suppressed
 
 #### Scenario: REDACTED suppressed (single-quoted)
 
 - GIVEN a finding with match value "'REDACTED'"
 - WHEN placeholder suppression runs
-- THEN the finding is dropped
+- THEN the finding is marked as suppressed
 
 #### Scenario: REDACTED suppressed (unquoted)
 
 - GIVEN a finding with match value "REDACTED"
 - WHEN placeholder suppression runs
-- THEN the finding is dropped
+- THEN the finding is marked as suppressed
 
 #### Scenario: case-insensitive match
 
 - GIVEN a finding with match value "redacted" or "Changeme"
 - WHEN placeholder suppression runs
-- THEN the finding is dropped
+- THEN the finding is marked as suppressed
 
 #### Scenario: quoted with inner whitespace
 
 - GIVEN a finding with match value '"  REDACTED  "'
 - WHEN placeholder suppression runs
-- THEN the finding is dropped (whitespace and quotes stripped)
+- THEN the finding is marked as suppressed (whitespace and quotes stripped)
 
 #### Scenario: real secret not suppressed
 
 - GIVEN a finding with match value '"xK9#mP2$vL5@nQ8"'
 - WHEN placeholder suppression runs
-- THEN the finding passes through
+- THEN the finding is returned without the key
 
 #### Scenario: custom list replaces defaults
 
 - GIVEN suppress_placeholder_values configured as ["CUSTOM_PLACEHOLDER"]
 - WHEN a finding with match "CUSTOM_PLACEHOLDER" is checked
-- THEN it is suppressed
-- AND a finding with match "REDACTED" is NOT suppressed (not in custom list)
+- THEN it is marked as suppressed
+- AND a finding with match "REDACTED" is NOT marked (not in custom list)
 
 #### Scenario: empty list disables suppression
 
 - GIVEN suppress_placeholder_values configured as []
 - WHEN a finding with match "REDACTED" is checked
-- THEN it passes through (suppression disabled)
+- THEN it is returned without the key (suppression disabled)
 
 #### Scenario: hostile file name in the suppression debug line
 
@@ -408,7 +408,25 @@ Suppresses findings whose matched value is a known placeholder. Comparison is ca
 
 - GIVEN a report with two findings: '"REDACTED"' (placeholder) and "ghp_1234..." (real)
 - WHEN placeholder suppression runs
-- THEN only the real finding survives
+- THEN both findings are returned and only the placeholder finding is marked as suppressed
+
+#### Scenario: a placeholder finding in a scan result
+
+- GIVEN a repository in which gitleaks reports one finding whose value is `CHANGEME` and no other plugin reports anything
+- WHEN the repository is scanned with the default configuration
+- THEN the result has 0 active findings and 1 suppressed finding, and the TLP level is GREEN
+
+#### Scenario: a placeholder finding under a lossy file name
+
+- GIVEN gitleaks reports a placeholder finding under a file name that is not valid UTF-8, and one scanned file has that name
+- WHEN the repository is scanned
+- THEN the finding reported for that file is marked as suppressed
+
+#### Scenario: a placeholder finding in an excluded file
+
+- GIVEN gitleaks reports a placeholder finding in a file that an exclude pattern leaves out of the scan
+- WHEN the repository is scanned
+- THEN the finding is in neither the active nor the suppressed findings
 
 #### Known gap: no pattern-based suppression
 
@@ -933,4 +951,3 @@ When the repository is a shallow clone (`git rev-parse --is-shallow-repository`)
 - GIVEN a `--depth 1` clone of a repository whose older commit held a token
 - WHEN scan() is called with scan_history True
 - THEN no history finding is returned and exactly one warning names the shallow clone and `fetch-depth: 0`
-

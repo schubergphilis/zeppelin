@@ -4,14 +4,10 @@ Layered configuration: built-in defaults -> org .zeppelin.toml -> repo
 .zeppelin.toml -> CLI overrides. Zero configuration is needed to get started.
 """
 
-import contextlib
 import copy
-import errno
 import logging
 import math
 import os
-import secrets
-import shutil
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
@@ -20,8 +16,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from zeppelin import gitutil
 from zeppelin.cache import CACHE_FILENAME
+from zeppelin.fileutil import read_regular, write_regular
+from zeppelin.models import NarrowedOption
 
 if TYPE_CHECKING:
+    from zeppelin.models import Finding
     from zeppelin.plugins.base import ConfigOption
 
 logger = logging.getLogger(__name__)
@@ -51,6 +50,14 @@ TRUSTED_LAYER_ONLY_OPTIONS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# Suppression lists: list options whose entries make the plugin set a finding
+# aside because of its value. The plugin returns such a finding with the
+# boolean True in its metadata under the option's key (see suppressing_option).
+SUPPRESSION_LISTS: dict[str, tuple[str, ...]] = {
+    "gitleaks": ("suppress_placeholder_values",),
+    "structured_pii": ("false_positive_hints",),
+}
+
 # Additive fields whose repository entries are edited apart from the merged
 # list (the settings screen's technical-terms editor), so ``load_config``
 # records them in ``ZeppelinConfig.repo_list_entries``.
@@ -61,6 +68,18 @@ _REPO_TRACKED_LIST_FIELDS: frozenset[tuple[str, str]] = frozenset(
 
 class ZeppelinConfigError(Exception):
     """Raised for configuration errors (parse failures, invalid values)."""
+
+
+def suppressing_option(finding: "Finding") -> str | None:
+    """TOML path of the suppression list that suppressed *finding*, or None.
+
+    Only the boolean True counts, and only under a list of the plugin that
+    produced the finding: anything else leaves it an ordinary finding.
+    """
+    for key in SUPPRESSION_LISTS.get(finding.plugin, ()):
+        if finding.metadata.get(key) is True:
+            return f"plugins.{finding.plugin}.{key}"
+    return None
 
 
 @dataclass(slots=True)
@@ -207,6 +226,14 @@ class ZeppelinConfig:
     # including ones an inherited layer also lists. Filled by load_config and
     # kept current by the TUI settings screen; never written to disk directly.
     repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+
+    # How the repository layer narrows a scan, compared with what it inherits
+    # (see repo_scan_narrowing). Filled by load_config and kept current by the
+    # TUI settings screen; never read from TOML, empty for a config built in code.
+    # Derived from the layers, so two configurations with the same values are equal.
+    repo_narrowing: "RepoNarrowing" = field(
+        default_factory=lambda: NO_REPO_NARROWING, compare=False
+    )
 
     def plugin_config(self, plugin_name: str) -> dict[str, Any]:
         """Get the config dict for a specific plugin (empty dict if none)."""
@@ -613,6 +640,7 @@ def load_config(
 
     config_path = project_root / ".zeppelin.toml"
     raw = _load_toml_file(config_path, "")
+    inherited = copy.deepcopy(config) if raw is not None else None
     if raw is not None:
         _reject_trusted_layer_only_options(raw, config_path)
         _apply_toml_file(config, raw, layer="repo", source_path=config_path)
@@ -623,6 +651,8 @@ def load_config(
         config.repo_list_entries[(plugin_name, key)] = list(dict.fromkeys(entries))
 
     config.thresholds.validate()
+    if inherited is not None:
+        config.repo_narrowing = repo_scan_narrowing(config, inherited)
     return config
 
 
@@ -673,26 +703,33 @@ def load_inherited_config(org_config_dir: Path | None = None) -> ZeppelinConfig:
             )
         else:
             org_path = org_config_dir / ".zeppelin.toml"
-            org_raw = _load_toml_file(org_path, "org config ")
+            org_raw = _load_toml_file(org_path, "org config ", follow_symlinks=True)
             if org_raw is not None:
                 _apply_toml_file(config, org_raw, layer="org", source_path=org_path)
 
     return config
 
 
-def _load_toml_file(path: Path, kind: str) -> dict[str, Any] | None:
+def _load_toml_file(
+    path: Path, kind: str, *, follow_symlinks: bool = False
+) -> dict[str, Any] | None:
     """Parse the ``.zeppelin.toml`` at *path*, or None when there is none.
 
     Anything at the path that cannot be read as a TOML file (a directory, a
-    dangling symlink, no permission, bytes that are not UTF-8) is a
-    configuration error rather than an absent file: skipping it would scan
-    with a layer silently missing.
+    symlink, no permission, bytes that are not UTF-8) is a configuration
+    error rather than an absent file: skipping it would scan with a layer
+    silently missing.
+
+    A symlink is never read, whatever it points to: the repository's file is
+    repository content, and a link would apply settings from a file outside
+    it and quote that file in a parse error. *follow_symlinks* is for the org
+    layer alone, whose directory the operator names on the command line.
     """
     if not os.path.lexists(path):
         return None
     try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
+        data = read_regular(path, follow_symlinks=follow_symlinks)
+        return tomllib.loads(data.decode("utf-8"))
     except tomllib.TOMLDecodeError as e:
         raise ZeppelinConfigError(f"Failed to parse {kind}{path}: {e}") from e
     except UnicodeDecodeError as e:
@@ -852,16 +889,17 @@ def org_scan_scope_risk(
     ``()``, since an empty default would silently disable that check for any
     caller that forgets to pass it.
 
-    Every other check re-parses both ``.zeppelin.toml`` files: the merged
-    config records the resulting values, never which layer supplied them, and
-    only the layer answers the question here. A missing file sets nothing,
-    matching ``load_config``.
+    Every other check re-parses both ``.zeppelin.toml`` files, the way
+    ``load_config`` read them: the merged config records the resulting values,
+    never which layer supplied them, and only the layer answers the question
+    here. A missing file sets nothing.
     """
     if org_config_dir is None:
         return NO_ORG_SCAN_SCOPE_RISK
 
-    repo_raw = _read_toml(root / ".zeppelin.toml")
-    org_raw = _read_toml(org_config_dir / ".zeppelin.toml")
+    repo_raw = _load_toml_file(root / ".zeppelin.toml", "") or {}
+    org_path = org_config_dir / ".zeppelin.toml"
+    org_raw = _load_toml_file(org_path, "org config ", follow_symlinks=True) or {}
 
     return OrgScanScopeRisk(
         # A repo-level plugins.enabled replaces the org's outright, so the
@@ -877,16 +915,240 @@ def org_scan_scope_risk(
     )
 
 
-def _read_toml(path: Path) -> dict[str, Any]:
-    """Parse a ``.zeppelin.toml``, or an empty mapping when there is none.
+# ---------------------------------------------------------------------------
+# What the repository layer narrowed
+# ---------------------------------------------------------------------------
 
-    Only reached after ``load_config`` has already parsed the same files, so a
-    syntax error has been raised long before this.
+_NEVER = "never"
+
+# The change of a plugin option, away from the inherited value, that can reduce
+# what a scan reports: a change code of models.NARROWING_CHANGES, or _NEVER.
+# An option without an entry is reported as "changed" on any difference.
+_PLUGIN_OPTION_NARROWS: dict[tuple[str, str], str] = {
+    ("credential_files", "max_file_size"): "lowered",
+    ("gitleaks", "min_confidence"): "lowered",
+    ("gitleaks", "timeout"): _NEVER,
+    ("gitleaks", "suppress_placeholder_values"): "added",
+    ("infrastructure", "enabled_detectors"): "removed",
+    ("infrastructure", "max_file_size"): "lowered",
+    ("infrastructure", "internal_domains"): "removed",
+    ("infrastructure", "flag_common_defaults"): "disabled",
+    ("infrastructure", "flag_well_known_dns"): "disabled",
+    ("presidio_pii", "enabled_entities"): "removed",
+    ("presidio_pii", "ner_confidence_factor"): "lowered",
+    ("presidio_pii", "single_name_penalty"): "lowered",
+    ("presidio_pii", "min_score"): "raised",
+    ("presidio_pii", "max_file_size"): "lowered",
+    ("presidio_pii", "languages"): "removed",
+    ("presidio_pii", "technical_terms"): "added",
+    ("presidio_pii", "technical_terms_exclude"): _NEVER,
+    ("presidio_pii", "false_positive_hints"): "added",
+    ("presidio_pii", "false_positive_hints_exclude"): _NEVER,
+    ("presidio_pii", "hint_penalty_single"): "raised",
+    ("presidio_pii", "hint_penalty_multiple"): "raised",
+    ("regex_pii", "enabled_detectors"): "removed",
+    ("regex_pii", "max_file_size"): "lowered",
+    ("secrets_regex", "enabled_detectors"): "removed",
+    ("secrets_regex", "max_file_size"): "lowered",
+    ("structured_pii", "pii_dataset_threshold"): _NEVER,
+    ("structured_pii", "name_confidence"): "lowered",
+    ("structured_pii", "name_ambiguous_confidence"): "lowered",
+    ("structured_pii", "address_confidence"): "lowered",
+    ("structured_pii", "address_ambiguous_confidence"): "lowered",
+    ("structured_pii", "dob_confidence"): "lowered",
+    ("structured_pii", "max_file_size"): "lowered",
+    ("structured_pii", "sibling_boost_per_key"): "lowered",
+    ("structured_pii", "sibling_boost_cap"): "lowered",
+    ("structured_pii", "false_positive_hints"): "added",
+    ("test_plugin", "count"): "lowered",
+}
+
+# The same for [context_adjustment]: every boost adds confidence and every
+# factor multiplies it, so a lower number narrows.
+_CONTEXT_ADJUSTMENT_NARROWS: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "boost_same_line",
+            "boost_adjacent",
+            "boost_nearby",
+            "boost_cap",
+            "structured_lowering_factor",
+            "env_boost_secret",
+            "env_boost_other",
+            "csv_boost_pii",
+            "csv_lowering_factor",
+            "json_yaml_boost_secret",
+            "json_yaml_boost_other",
+            "ini_boost_secret",
+            "ini_boost_other",
+            "credential_file_boost_secret",
+            "credential_file_boost_other",
+        ),
+        "lowered",
+    ),
+    "structured_lowering_enabled": "enabled",
+    # Switches the file-type boosts and the CSV lowering together.
+    "file_type_adjustment_enabled": "changed",
+    "test_context_enabled": _NEVER,
+}
+
+# And for the top-level scalars. The cache is special: only switching it on
+# against an inherited "off" narrows (a committed cache can leave findings out).
+_TOP_LEVEL_NARROWS: dict[str, str] = {
+    "scan_history": "disabled",
+    "use_default_excludes": "enabled",
+    "cache": "enabled",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RepoNarrowing:
+    """How the repository's own ``.zeppelin.toml`` narrows a scan.
+
+    Everything is relative to the configuration the repository inherits (the
+    built-in defaults plus the org layer), and holds names only, never a
+    configured value other than the repository's own exclude patterns, which
+    the scanner needs to count the files they leave out.
+
+    ``exclude_paths`` keeps a pattern as often as the repository's file lists
+    it, so that the same pattern given by another source can be told apart.
+    ``options`` does not hold ``exclude_paths``: whether the patterns narrowed
+    a scan depends on the files of that scan.
     """
-    if not path.is_file():
-        return {}
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+
+    exclude_paths: tuple[str, ...] = ()
+    plugins_disabled: tuple[str, ...] = ()
+    detectors_disabled: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    options: tuple[NarrowedOption, ...] = ()
+
+
+NO_REPO_NARROWING = RepoNarrowing()
+"""No repository file, or one that narrows nothing."""
+
+
+def _narrowing_change(direction: str | None, current: Any, inherited: Any) -> str | None:
+    """The change code for *current* against *inherited*, or None when it does not narrow."""
+    if current == inherited or direction == _NEVER:
+        return None
+    match direction:
+        case "raised" | "lowered":
+            if not _is_number(current):
+                return None
+            if not _is_number(inherited):
+                return direction
+            return direction if (current > inherited) == (direction == "raised") else None
+        case "added":
+            narrows = set(_string_list(current)) - set(_string_list(inherited))
+        case "removed":
+            narrows = set(_string_list(inherited)) - set(_string_list(current))
+        case "enabled":
+            narrows = current is True
+        case "disabled":
+            narrows = current is False
+        case _:
+            return "changed"
+    return direction if narrows else None
+
+
+def _effective_option(config: ZeppelinConfig, plugin: str, key: str, default: Any) -> Any:
+    """The value of a plugin option as the plugin reads it: the key, else a legacy alias."""
+    conf = config.plugin_config(plugin)
+    if key in conf:
+        return conf[key]
+    for (alias_plugin, alias), target in _PLUGIN_OPTION_ALIASES.items():
+        if alias_plugin == plugin and target == key and alias in conf:
+            return conf[alias]
+    return default
+
+
+def repo_scan_narrowing(config: ZeppelinConfig, inherited: ZeppelinConfig) -> RepoNarrowing:
+    """What the repository layer of *config* narrows, compared with *inherited*.
+
+    *config* is a file-derived configuration (no command-line overrides) and
+    *inherited* what ``load_inherited_config`` returns for the same org layer.
+    The repository's own values come from the comparison the settings save
+    uses (``_config_to_toml_dict``), so both agree on what belongs to the
+    repository; each is then judged by its direction table. An option without
+    a direction is recorded as "changed": over-reporting is the safe side.
+    """
+    from zeppelin.plugins.base import registry
+
+    schemas = {name: registry.get_schema(name) for name in registry.available}
+    own = _config_to_toml_dict(config, schemas, inherited=inherited)
+    own_plugins = _table(own.get("plugins"))
+    options: list[NarrowedOption] = []
+
+    def note(option: str, direction: str | None, current: Any, base: Any, plugin=None) -> None:
+        change = _narrowing_change(direction, current, base)
+        if change is not None:
+            options.append(NarrowedOption(option, change, plugin))
+
+    plugins_disabled: tuple[str, ...] = ()
+    if "enabled" in own_plugins:
+        base_enabled = (
+            registry.default_names
+            if inherited.plugins_enabled is None
+            else inherited.plugins_enabled
+        )
+        still_on = set(own_plugins["enabled"])
+        plugins_disabled = tuple(
+            sorted(n for n in set(base_enabled) - still_on if n in registry.available)
+        )
+        if plugins_disabled:
+            options.append(NarrowedOption("plugins.enabled", "removed"))
+
+    for name in _MANAGED_TOP_LEVEL_KEYS:
+        if name == "cache":
+            # Any mode but "off" replays a cache file the repository can commit.
+            if inherited.cache == "off" and own.get("cache", "off") != "off":
+                options.append(NarrowedOption("cache", "enabled"))
+        elif name != "exclude_paths" and name in own:
+            note(name, _TOP_LEVEL_NARROWS.get(name), own[name], getattr(inherited, name))
+    for name, value in _table(own.get("thresholds")).items():
+        note(f"thresholds.{name}", "raised", value, getattr(inherited.thresholds, name))
+    for name, value in _table(own.get("context_adjustment")).items():
+        note(
+            f"context_adjustment.{name}",
+            _CONTEXT_ADJUSTMENT_NARROWS.get(name),
+            value,
+            getattr(inherited.context_adjustment, name),
+        )
+
+    detectors_disabled: list[tuple[str, tuple[str, ...]]] = []
+    for plugin_name in sorted(own_plugins):
+        if plugin_name == "enabled":
+            continue
+        by_key = {opt.key: opt for opt in schemas.get(plugin_name, [])}
+        judged: set[str] = set()
+        for key in own_plugins[plugin_name]:
+            canonical = _PLUGIN_OPTION_ALIASES.get((plugin_name, key), key)
+            if canonical in judged:
+                continue
+            judged.add(canonical)
+            opt = by_key.get(canonical)
+            default = opt.default if opt is not None else None
+            value = _effective_option(config, plugin_name, canonical, default)
+            base = _effective_option(inherited, plugin_name, canonical, default)
+            option = f"plugins.{plugin_name}.{key}"
+            if opt is not None and opt.type == "detectors":
+                choices = list(opt.choices or [])
+                kept = set(choices if value is None else value)
+                was_on = set(choices if base is None else base)
+                off = tuple(d for d in choices if d in was_on and d not in kept)
+                if off:
+                    detectors_disabled.append((plugin_name, off))
+                    options.append(NarrowedOption(option, "removed", plugin_name))
+                continue
+            direction = _PLUGIN_OPTION_NARROWS.get((plugin_name, canonical))
+            note(option, direction, value, base, plugin_name)
+
+    inherited_excludes = set(inherited.exclude_paths)
+    return RepoNarrowing(
+        exclude_paths=tuple(p for p in config.exclude_paths if p not in inherited_excludes),
+        plugins_disabled=plugins_disabled,
+        detectors_disabled=tuple(detectors_disabled),
+        options=tuple(options),
+    )
 
 
 def _apply_shipped_defaults(config: ZeppelinConfig) -> None:
@@ -1561,62 +1823,6 @@ def _merge_into_existing(
     return doc
 
 
-def _overwrite(path: Path, data: bytes) -> None:
-    """Write *data* over the file at *path* in place, then cut it to that length."""
-    with open(path, "r+b", buffering=0) as f:
-        view = memoryview(data)
-        while view:
-            view = view[f.write(view) :]
-        f.truncate()
-        os.fsync(f.fileno())
-
-
-def _write_settings_file(path: Path, data: bytes) -> None:
-    """Write the already-serialised *data* to the settings file at *path*.
-
-    - A symlink is followed: the real file is updated and the link is kept,
-      so a ``.zeppelin.toml`` that points at a shared file keeps doing so.
-    - An existing file that is not writable is refused with
-      ``PermissionError``, as an in-place write would be.
-    - A file with more than one hard link is written in place, so every
-      name sees the new content (replacing it would silently detach this
-      name from the others). The old bytes are kept in memory and written
-      back if the write fails part-way. That restore is best effort: it can
-      itself fail (for example on a full disk), and a reader can see the
-      partial content while it runs.
-    - Otherwise the content goes to a temporary file next to the real file,
-      which then replaces it atomically: readers see the old file or the
-      complete new one, and a failure leaves the old file untouched. The
-      temporary file is created with ``open(..., "xb")`` (umask-derived
-      mode); an existing file's mode is copied over.
-    """
-    target = Path(os.path.realpath(path))
-    if target.exists():
-        if not os.access(target, os.W_OK):
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
-        if target.is_file() and os.stat(target).st_nlink > 1:
-            old = target.read_bytes()
-            try:
-                _overwrite(target, data)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    _overwrite(target, old)
-                raise
-            return
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    try:
-        with open(tmp, "xb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        if target.exists():
-            shutil.copymode(target, tmp)
-        os.replace(tmp, target)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def _uncleared_inherited_entries(
     config: ZeppelinConfig,
     inherited: ZeppelinConfig,
@@ -1835,6 +2041,8 @@ class RepoConfigSave:
     # The repository entries written for each field in ``repo_list_entries``,
     # what a reload records; a caller keeping the config should adopt them.
     repo_list_entries: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    # What the saved repository layer narrows (``repo_scan_narrowing``); likewise.
+    repo_narrowing: "RepoNarrowing" = field(default_factory=lambda: NO_REPO_NARROWING)
 
 
 def save_repo_config(
@@ -1852,13 +2060,14 @@ def save_repo_config(
     (used only to report added entries an inherited layer already provides).
     Keys the save does not manage are carried over from the existing file.
     The whole document is serialised before the file is touched and then
-    replaces it atomically (see ``_write_settings_file``), so a failure at any
-    point leaves the existing file as it was; a hard-linked file is written in
-    place and restored best effort.
+    replaces it atomically (see ``fileutil.write_regular``), so a failure at
+    any point leaves the existing file as it was; a hard-linked file is
+    written in place and restored best effort.
 
     Raises:
         ZeppelinConfigError: the existing repository file cannot be read or
-            parsed, or the org configuration is invalid. Nothing is written.
+            parsed (a symlink is never read or written through), or the org
+            configuration is invalid. Nothing is written.
         ModuleNotFoundError: ``tomli_w`` (the ``tui`` extra) is not installed.
         Exception: serialising or writing failed (for example ``TypeError``
             for a value TOML cannot represent, ``OSError`` from the disk).
@@ -1877,11 +2086,14 @@ def save_repo_config(
     inherited = load_inherited_config(org_config_dir)
     managed = _config_to_toml_dict(config, plugin_schemas, inherited=inherited, existing=existing)
     doc = _order_like(_merge_into_existing(existing, managed, plugin_schemas), existing)
-    _write_settings_file(path, tomli_w.dumps(doc).encode("utf-8"))
+    write_regular(path, tomli_w.dumps(doc).encode("utf-8"))
 
     org_raw: dict[str, Any] = {}
     if org_config_dir is not None and _has_org_layer(org_config_dir):
-        org_raw = _load_toml_file(org_config_dir / ".zeppelin.toml", "org config ") or {}
+        org_raw = (
+            _load_toml_file(org_config_dir / ".zeppelin.toml", "org config ", follow_symlinks=True)
+            or {}
+        )
     written_plugins = _table(doc.get("plugins"))
     uncleared, from_shorthand = _uncleared_inherited_entries(config, inherited, existing)
     return RepoConfigSave(
@@ -1898,4 +2110,5 @@ def save_repo_config(
             (name, key): list(_string_list(_table(written_plugins.get(name)).get(key)))
             for name, key in _REPO_TRACKED_LIST_FIELDS
         },
+        repo_narrowing=repo_scan_narrowing(config, inherited),
     )

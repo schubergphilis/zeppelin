@@ -28,8 +28,9 @@ from pathlib import Path
 
 import pytest
 
-from zeppelin.models import Category, ScanContext, Severity
-from zeppelin.plugins.base import ScannerPlugin
+from tests import binary_samples
+from zeppelin.models import Category, Finding, ScanContext, Severity
+from zeppelin.plugins.base import ScannerPlugin, registry
 from zeppelin.plugins.structured_pii import StructuredPiiPlugin
 
 # ---------------------------------------------------------------------------
@@ -71,7 +72,7 @@ class TestPluginInterface:
     def test_name_and_version(self):
         plugin = StructuredPiiPlugin()
         assert plugin.name == "structured_pii"
-        assert plugin.version == "0.2.1"
+        assert plugin.version == "0.3.0"
 
     def test_categories(self):
         plugin = StructuredPiiPlugin()
@@ -715,8 +716,9 @@ class TestEdgeCases:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bin_path = root / "data.csv"
-            # Null byte triggers binary detection
-            bin_path.write_bytes(b"\x00\x01\x02first_name,last_name\nAlice,Jansen\n")
+            bin_path.write_bytes(
+                binary_samples.zip_archive("first_name,last_name\nAlice,Jansen\n")
+            )
             ctx = ScanContext(root=root, files=[Path("data.csv")])
             findings = plugin.scan(ctx)
 
@@ -2021,180 +2023,118 @@ class TestSiblingBoostBoundaryConditions:
 
 
 class TestFalsePositiveHints:
-    """SPEC: structured_pii.false_positive_hints suppression."""
+    """SPEC plugins-structured-pii/false-positive-hints-suppression.
 
-    def test_json_value_matching_hint_suppressed(self):
-        """JSON name key whose value contains a hint word → no finding."""
+    A value a hint matches is returned as its finding, marked with
+    ``false_positive_hints = True``; the pipeline reports it as suppressed.
+    """
+
+    @staticmethod
+    def _scan(hints: list[str], files: dict[str, str]) -> list[Finding]:
         plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["exampleco"]})
-
-        content = '{"name": "Exampleco Treasury"}'
+        plugin.configure({"false_positive_hints": hints})
         with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"config.json": content})
-            findings = plugin.scan(ctx)
+            return plugin.scan(_make_context(tmp, files))
 
-        assert findings == [], (
-            "'Exampleco Treasury' matches hint 'exampleco' — finding must be suppressed"
+    @staticmethod
+    def _marks(findings: list[Finding]) -> dict[str, bool]:
+        return {f.match: f.metadata.get("false_positive_hints") is True for f in findings}
+
+    def test_json_value_matching_hint_is_marked(self):
+        """Scenario: single-word hint suppresses matching value"""
+        files = {"config.json": '{"name": "Exampleco Treasury"}'}
+        (marked,) = self._scan(["exampleco"], files)
+        (plain,) = self._scan([], files)
+
+        assert marked.metadata["false_positive_hints"] is True
+        assert "false_positive_hints" not in plain.metadata
+        assert (marked.rule_id, marked.line_number, marked.match, marked.confidence) == (
+            plain.rule_id,
+            plain.line_number,
+            plain.match,
+            plain.confidence,
         )
 
-    def test_json_value_not_matching_hint_not_suppressed(self):
-        """JSON name key whose value does not match any hint word → finding present."""
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["exampleco"]})
-
-        content = '{"name": "Jan de Vries"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"config.json": content})
-            findings = plugin.scan(ctx)
-
-        assert findings, "'Jan de Vries' does not match hint 'exampleco' — finding must remain"
+    def test_json_value_not_matching_hint_is_not_marked(self):
+        findings = self._scan(["exampleco"], {"config.json": '{"name": "Jan de Vries"}'})
+        assert self._marks(findings) == {"Jan de Vries": False}
+        assert "false_positive_hints" not in findings[0].metadata
 
     def test_multi_word_hint_all_words_must_match(self):
-        """Multi-word hint requires ALL words present; partial match does not suppress."""
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["fictitious holdings"]})
+        """Scenario: multi-word hint requires all words present"""
+        hints = ["fictitious holdings"]
+        partial = self._scan(hints, {"partial.json": '{"name": "Fictitious"}'})
+        full = self._scan(hints, {"full.json": '{"name": "Fictitious Holdings"}'})
 
-        # Only one word of the two-word hint present → must NOT be suppressed
-        content_partial = '{"name": "Fictitious"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"partial.json": content_partial})
-            findings_partial = plugin.scan(ctx)
+        assert self._marks(partial) == {"Fictitious": False}
+        assert self._marks(full) == {"Fictitious Holdings": True}
 
-        assert findings_partial, (
-            "'Fictitious' alone does not satisfy two-word hint 'fictitious holdings' "
-            "— finding must remain"
-        )
+    def test_csv_value_matching_hint_is_marked(self):
+        """Scenario: CSV value matched by a hint"""
+        csv_content = "id,full_name\n1,Exampleco Treasury\n2,Jan de Vries\n"
+        findings = self._scan(["exampleco"], {"accounts.csv": csv_content})
 
-        # Both words present → must be suppressed
-        content_full = '{"name": "Fictitious Holdings"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"full.json": content_full})
-            findings_full = plugin.scan(ctx)
+        assert self._marks(findings) == {"Exampleco Treasury": True, "Jan de Vries": False}
+        assert [f.line_number for f in findings] == [2, 3]
 
-        assert findings_full == [], (
-            "'Fictitious Holdings' satisfies hint 'fictitious holdings' — "
-            "finding must be suppressed"
-        )
-
-    def test_csv_value_matching_hint_suppressed(self):
-        """CSV first_name column cell that matches a hint word → no finding for that cell."""
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["treasury"]})
-
-        with tempfile.TemporaryDirectory() as tmp:
-            csv_content = "first_name,id\nTreasury Support,1\n"
-            ctx = _make_context(tmp, {"accounts.csv": csv_content})
-            findings = plugin.scan(ctx)
-
-        assert findings == [], (
-            "'Treasury Support' matches hint 'treasury' — finding must be suppressed"
-        )
-
-    def test_yaml_value_matching_hint_suppressed(self):
-        """YAML first_name key whose value matches a hint word → no finding."""
+    def test_yaml_value_matching_hint_is_marked(self):
         pytest.importorskip("yaml")
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["exampleco"]})
-
-        content = "first_name: Exampleco\n"
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"service.yaml": content})
-            findings = plugin.scan(ctx)
-
-        assert findings == [], "'Exampleco' matches hint 'exampleco' — finding must be suppressed"
+        findings = self._scan(["exampleco"], {"service.yaml": "first_name: Exampleco\n"})
+        assert self._marks(findings) == {"Exampleco": True}
 
     def test_hint_matching_is_case_insensitive(self):
-        """Hint matching ignores case — uppercase value matches lowercase hint."""
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["treasury"]})
+        findings = self._scan(["treasury"], {"data.json": '{"first_name": "TREASURY"}'})
+        assert self._marks(findings) == {"TREASURY": True}
 
-        content = '{"first_name": "TREASURY"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"data.json": content})
-            findings = plugin.scan(ctx)
-
-        assert findings == [], (
-            "'TREASURY' must match hint 'treasury' case-insensitively — finding must be suppressed"
-        )
-
-    def test_empty_hints_suppresses_nothing(self):
-        """Default config (no hints) leaves all findings intact."""
-        plugin = StructuredPiiPlugin()
-        plugin.configure({})
-
-        content = '{"name": "Exampleco Treasury"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"config.json": content})
-            findings = plugin.scan(ctx)
-
-        assert findings, (
-            "With no hints configured, 'Exampleco Treasury' must still produce a finding"
-        )
+    def test_empty_hints_mark_nothing(self):
+        findings = self._scan([], {"config.json": '{"name": "Exampleco Treasury"}'})
+        assert self._marks(findings) == {"Exampleco Treasury": False}
 
     def test_punctuation_attached_to_token_does_not_match(self):
-        """design.md documents that 'Acme, Corp' does NOT match hint 'acme' (comma stays attached).
+        """'Acme, Corp' tokenises to {'acme,', 'corp'}: the hint 'acme' does not match."""
+        findings = self._scan(["acme"], {"data.json": '{"first_name": "Acme, Corp"}'})
+        assert self._marks(findings) == {"Acme, Corp": False}
 
-        Whitespace splitting keeps punctuation joined to its token. 'Acme,' != 'acme'.
-        This pins the documented behavior so a future punctuation-stripping cleanup
-        cannot silently change suppression semantics.
-        """
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["acme"]})
+    def test_a_hint_does_not_create_a_finding(self):
+        """Scenario: a hint does not create a finding"""
+        files = {"config.json": '{"name": "System"}'}
+        assert self._scan([], files) == []
+        assert self._scan(["system"], files) == []
 
-        # Comma attached → token is "acme," which does not equal hint word "acme"
-        content = '{"first_name": "Acme, Corp"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"data.json": content})
-            findings = plugin.scan(ctx)
+    def test_a_hint_does_not_move_later_findings(self):
+        """Scenario: a hint does not move later findings"""
+        content = '[\n  {"full_name": "Acme Treasury Desk"},\n  {"full_name": "Jan de Vries"}\n]\n'
+        hinted = self._scan(["acme"], {"people.json": content})
+        plain = self._scan([], {"people.json": content})
 
-        assert findings, (
-            "'Acme, Corp' tokenises to {'acme,', 'corp'} — 'acme' (no comma) must NOT match"
-        )
+        assert {f.match: f.line_number for f in plain} == {
+            "Acme Treasury Desk": 2,
+            "Jan de Vries": 3,
+        }
+        assert {f.match: f.line_number for f in hinted} == {
+            "Acme Treasury Desk": 2,
+            "Jan de Vries": 3,
+        }
+        assert self._marks(hinted) == {"Acme Treasury Desk": True, "Jan de Vries": False}
 
-    def test_suppressed_key_still_contributes_sibling_boost(self):
-        """A suppressed name value still counts as a PII sibling for the co-occurrence boost.
-
-        The sibling count is computed from keys, not values. Suppressing the value of one key
-        must not reduce the boost applied to other findings in the same mapping.
-        """
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["acme"]})
-
-        # "name" key suppressed (value matches hint), "first_name" key not suppressed.
-        # With email as a third PII sibling, first_name gets base 0.70 + 2*0.05 = 0.80.
+    def test_marked_key_still_contributes_sibling_boost(self):
+        """The sibling count comes from keys, so a marked value does not lower the boost."""
         content = '{"name": "Acme Corp", "first_name": "Jan", "email": "jan@example.com"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"record.json": content})
-            findings = plugin.scan(ctx)
+        findings = self._scan(["acme"], {"record.json": content})
 
-        structured_findings = [f for f in findings if f.plugin == "structured_pii"]
-        assert len(structured_findings) == 1, (
-            "Only first_name should produce a structured_pii finding "
-            f"(name suppressed by hint); got {[f.rule_id for f in structured_findings]}"
-        )
-        assert structured_findings[0].rule_id == "key-inferred-name"
-        # Three PII siblings (name, first_name, email) -> boost = 2 * 0.05 = 0.10
-        import pytest as _pytest
+        assert self._marks(findings) == {"Acme Corp": True, "Jan": False}
+        (first_name,) = [f for f in findings if f.match == "Jan"]
+        # Three PII siblings (name, first_name, email): 0.70 + 2 * 0.05.
+        assert first_name.confidence == pytest.approx(0.80)
 
-        assert structured_findings[0].confidence == _pytest.approx(0.80)
-
-    def test_per_value_suppression_not_per_mapping(self):
-        """Suppression fires per value, not per mapping — other keys in same mapping still emit."""
-        plugin = StructuredPiiPlugin()
-        plugin.configure({"false_positive_hints": ["acme"]})
-
-        # first_name matches hint → suppressed; last_name does not → finding emitted
+    def test_marking_is_per_value_not_per_mapping(self):
         content = '{"first_name": "Acme", "last_name": "Jansen"}'
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = _make_context(tmp, {"record.json": content})
-            findings = plugin.scan(ctx)
+        findings = self._scan(["acme"], {"record.json": content})
+        assert self._marks(findings) == {"Acme": True, "Jansen": False}
 
-        structured_findings = [f for f in findings if f.plugin == "structured_pii"]
-        assert len(structured_findings) == 1, (
-            "first_name suppressed, last_name must still produce a finding; "
-            f"got {[f.rule_id + ':' + f.match for f in structured_findings]}"
-        )
-        assert structured_findings[0].match == "Jansen"
+    def test_key_is_declared_public(self):
+        """SPEC shared-plugin-system/plugin-public-metadata-keys: suppression-list keys"""
+        assert "false_positive_hints" in registry.public_metadata_keys("structured_pii")
 
 
 # ---------------------------------------------------------------------------

@@ -6,13 +6,59 @@ Spec: openspec/specs/shared-fileutil/spec.md
 
 import os
 import stat
+import struct
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from tests import binary_samples
 from zeppelin import fileutil
-from zeppelin.fileutil import is_regular_file, line_index, line_number, open_regular, read_text
+from zeppelin.fileutil import (
+    BINARY,
+    TOO_LARGE,
+    UNREADABLE,
+    decode,
+    is_regular_file,
+    line_index,
+    line_number,
+    open_regular,
+    read_text,
+    record_unread,
+)
+
+SAMPLE = 'server = "db01"\r\nowner = "Jan de Vries"\r\ntoken = "abc"\r\n'
+
+# Prose with spaces and line ends, per script, for UTF-16 without a byte order mark.
+PROSE = {
+    "english": "The password was changed on 12 March.\r\nRegards, the service desk.\r\n",
+    "dutch": "Uw aanvraag is ontvangen; het één-loket-bureau belt u terug.\r\n",
+    "russian": "Уважаемый клиент, ваш пароль был изменён 12 марта.\r\n",
+    "greek": "Αγαπητέ κύριε Παπαδόπουλε, ο κωδικός σας άλλαξε.\r\n",  # noqa: RUF001
+    "arabic": "عزيزي المستخدم، تم تغيير كلمة المرور في 12 مارس.\r\n",
+    "hindi": "प्रिय उपयोगकर्ता, आपका पासवर्ड 12 मार्च को बदल दिया गया था।\r\n",
+    "thai": "เรียนผู้ใช้ รหัสผ่านของคุณถูกเปลี่ยนเมื่อวันที่ 12 มีนาคม\r\n",
+    "korean": "고객님께, 비밀번호가 3월 12일에 변경되었습니다. 고객센터로 가 주세요.\r\n",
+    "emoji": "deploy ok 🚀🚀 token rotated ✅\r\n",
+}
+CHINESE_PROSE = (
+    "尊敬的用户您的密码已于三月十二日更改如有疑问请联系客服中心一开始最重要的是确认账户信息\n"
+)
+JAPANESE_PROSE = (
+    "お客様各位　パスワードは３月１２日に変更されました。ご不明な点はサポートまで。\r\n"
+)
+# No character of it has a NUL byte in UTF-16, and it has no line end.
+NO_NUL_PROSE = "尊敬的用户您的密码已于三月十二日更改如有疑问请联系客服中心" * 12
+CHINESE_CSV = "张伟,北京市朝阳区建国路88号,13800138000,zhang.wei@example.com\r\n"
+JAPANESE_CSV = "山田太郎,東京都千代田区丸の内1-1,090-1234-5678,yamada@example.com\r\n"
+BYTE_ORDERS = ("utf-16-le", "utf-16-be")
+
+
+def _read(tmp_path: Path, data: bytes, name: str = "sample.dat") -> str | None:
+    path = tmp_path / name
+    path.write_bytes(data)
+    return read_text(path, max_size=50_000_000)
 
 
 class TestUtf8TextReading:
@@ -40,34 +86,303 @@ class TestUtf8TextReading:
         assert read_text(f) == ""
 
 
+class TestEncodings:
+    """Requirement: utf8-text-reading (encodings other than plain UTF-8)"""
+
+    @pytest.mark.parametrize("byte_order", ["utf-16-le", "utf-16-be"])
+    def test_utf16_with_byte_order_mark(self, tmp_path, byte_order):
+        """Scenario: UTF-16 with a byte order mark"""
+        mark = "\ufeff".encode(byte_order)
+        text = _read(tmp_path, mark + SAMPLE.encode(byte_order))
+        assert text == SAMPLE
+        assert text.splitlines()[2] == 'token = "abc"'
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_utf16_without_byte_order_mark(self, tmp_path, byte_order):
+        """Scenario: UTF-16 without a byte order mark"""
+        assert _read(tmp_path, SAMPLE.encode(byte_order)) == SAMPLE
+
+    @pytest.mark.parametrize("byte_order", ["utf-32-le", "utf-32-be"])
+    def test_utf32_with_byte_order_mark(self, tmp_path, byte_order):
+        """Scenario: UTF-32 with a byte order mark"""
+        mark = "\ufeff".encode(byte_order)
+        assert _read(tmp_path, mark + SAMPLE.encode(byte_order)) == SAMPLE
+
+    def test_utf32_mark_is_not_taken_for_the_utf16_mark(self, tmp_path):
+        """The UTF-32 LE mark starts with the bytes of the UTF-16 LE mark."""
+        assert _read(tmp_path, "a\n".encode("utf-32")) == "a\n"
+
+    def test_utf8_byte_order_mark_is_left_out(self, tmp_path):
+        """Scenario: UTF-8 byte order mark is left out"""
+        assert _read(tmp_path, b"\xef\xbb\xbfkey=value\n") == "key=value\n"
+
+    def test_stray_nul_becomes_a_space(self, tmp_path):
+        """Scenario: a stray NUL byte becomes a space"""
+        assert _read(tmp_path, b"ab\x00cd") == "ab cd"
+
+    def test_nul_beyond_the_sniffed_bytes_becomes_a_space(self, tmp_path):
+        """Scenario: NUL bytes beyond the sniffed bytes become spaces"""
+        data = b"a" * 20000 + b"\x00" + b"b" * 10
+        text = _read(tmp_path, data)
+        assert text == "a" * 20000 + " " + "b" * 10
+
+    def test_character_outside_the_basic_plane_counts_once(self, tmp_path):
+        """Scenario: characters outside the basic plane count once"""
+        text = _read(tmp_path, "ok 🚀 done\r\n".encode("utf-16"))
+        assert text == "ok 🚀 done\r\n"
+        assert len(text) == len("ok ") + 1 + len(" done\r\n")
+
+    def test_truncated_utf16_gets_a_replacement_character(self, tmp_path):
+        text = _read(tmp_path, "abc".encode("utf-16") + b"d")
+        assert text == "abc\ufffd"
+
+    def test_latin1_is_read_as_utf8_with_replacement(self, tmp_path):
+        text = _read(tmp_path, "één loket\n".encode("latin-1"))
+        assert text == "\ufffd\ufffdn loket\n"
+
+
 class TestBinaryDetection:
     """Requirement: binary-detection"""
 
-    def test_returns_none_for_binary_file(self, tmp_path):
+    def test_text_with_three_control_bytes_in_front(self, tmp_path):
         """Scenario: null byte in first 512 bytes"""
-        f = tmp_path / "binary.bin"
-        f.write_bytes(b"\x00\x01\x02\x03" + b"text content")
-        assert read_text(f) is None
+        assert _read(tmp_path, b"\x00\x01\x02" + b"text content") == " \x01\x02text content"
 
     def test_null_byte_at_position_511(self, tmp_path):
         """Scenario: null byte at position 511"""
-        f = tmp_path / "edge_null.bin"
-        f.write_bytes(b"a" * 511 + b"\x00" + b"more text")
-        assert read_text(f) is None
+        body = b"x = 1\n" * 2000
+        inside = body[:503] + b"\x00" * 9 + body[503:]
+        assert inside[511] == 0 and inside[512] != 0
+        assert _read(tmp_path, inside) is None
+        beyond = body[:512] + b"\x00" * 9 + body[512:]
+        assert _read(tmp_path, beyond) == (body[:512] + b" " * 9 + body[512:]).decode()
 
-    def test_binary_detection_only_checks_first_512_bytes(self, tmp_path):
+    def test_binary_detection_gate_is_the_first_512_bytes(self, tmp_path):
         """Scenario: null byte only after first 512 bytes"""
-        f = tmp_path / "late_null.txt"
-        # null byte after first 512 bytes should NOT trigger binary detection
-        f.write_bytes(b"a" * 512 + b"\x00")
-        result = read_text(f)
-        assert result is not None
+        assert _read(tmp_path, b"a" * 512 + b"\x00" * 5000) == "a" * 512 + " " * 5000
 
     def test_file_of_only_null_bytes(self, tmp_path):
         """Scenario: file consisting entirely of null bytes"""
-        f = tmp_path / "allnull.bin"
-        f.write_bytes(b"\x00" * 100)
-        assert read_text(f) is None
+        assert _read(tmp_path, b"\x00" * 100) is None
+        assert _read(tmp_path, b"\x00" * 9) is None
+
+    def test_eight_nul_bytes_are_text_nine_are_binary(self, tmp_path):
+        """Scenario: eight NUL bytes are text, nine are binary"""
+        body = b"x = 1\n" * 1700
+        assert len(body) > 10000
+        assert _read(tmp_path, b"\x00" * 8 + body) == " " * 8 + body.decode()
+        assert _read(tmp_path, b"\x00" * 9 + body) is None
+
+    def test_nul_bytes_beyond_the_sniff_window_do_not_count(self, tmp_path):
+        """Scenario: NUL bytes beyond the first 8192 bytes do not count"""
+        data = b"\x00" + b"a" * 8999 + b"\x00" * 1000
+        assert _read(tmp_path, data) == " " + "a" * 8999 + " " * 1000
+
+    def test_the_ninth_nul_at_the_window_end(self, tmp_path):
+        """The window is bytes 0..8191: a ninth NUL at 8191 counts, at 8192 it does not."""
+        head = b"\x00" * 8 + b"a" * 8183
+        assert len(head) == 8191
+        assert _read(tmp_path, head + b"\x00" + b"tail") is None
+        assert _read(tmp_path, head + b"a\x00" + b"tail") is not None
+
+    def test_real_binary_formats_are_binary(self, tmp_path):
+        """Scenario: real binary formats are binary"""
+        hidden = "contact: jan@devries.nl"
+        samples = {
+            "png": binary_samples.png(hidden),
+            "zip": binary_samples.zip_archive(hidden),
+            "sqlite": binary_samples.sqlite_database(tmp_path, hidden),
+            "pyc": binary_samples.compiled_python(tmp_path, hidden),
+            "gzip": binary_samples.gzip_stream(),
+            "executable": Path(sys.executable).resolve().read_bytes()[:2_000_000],
+        }
+        assert len(samples["gzip"]) > 8192
+        for name, data in samples.items():
+            assert _read(tmp_path, data, f"sample.{name}") is None, name
+
+    @pytest.mark.parametrize("script", sorted(PROSE))
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_utf16_prose_without_a_mark(self, tmp_path, script, byte_order):
+        """Scenario: UTF-16 text in a non-Latin script"""
+        text = PROSE[script] * 20
+        assert _read(tmp_path, text.encode(byte_order)) == text
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_directory_listing_with_box_characters(self, tmp_path, byte_order):
+        """Scenario: UTF-16 text with some characters whose low byte is NUL"""
+        text = "C:\\repo\r\n├───src\r\n│   ├───app\r\n│   └───lib\r\n└───docs\r\n" * 30
+        assert _read(tmp_path, text.encode(byte_order)) == text
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_more_nul_low_bytes_than_nul_high_bytes(self, tmp_path, byte_order):
+        """Scenario: more NUL low bytes than NUL high bytes"""
+        text = (
+            "┌" + "─" * 40 + "┐\r\n"
+            "│ jan@devries.nl          0031 20 000 0000    │\r\n"
+            "├" + "─" * 40 + "┤\r\n"
+        ) * 12
+        data = text.encode(byte_order)
+        low_nuls = data[0::2] if byte_order == "utf-16-le" else data[1::2]
+        high_nuls = data[1::2] if byte_order == "utf-16-le" else data[0::2]
+        assert low_nuls.count(0) > high_nuls.count(0)
+        assert _read(tmp_path, data) == text
+
+    @pytest.mark.parametrize("prose", [CHINESE_PROSE, JAPANESE_PROSE])
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_chinese_or_japanese_prose_without_a_mark_is_binary(self, tmp_path, prose, byte_order):
+        """Scenario: Chinese prose without a byte order mark is binary"""
+        text = prose * 40
+        assert _read(tmp_path, text.encode(byte_order)) is None
+        assert _read(tmp_path, "\ufeff".encode(byte_order) + text.encode(byte_order)) == text
+
+    @pytest.mark.parametrize("row", [CHINESE_CSV, JAPANESE_CSV])
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_chinese_text_with_ascii_structure(self, tmp_path, row, byte_order):
+        """Scenario: Chinese text with ASCII structure is recognised"""
+        text = row * 50
+        assert _read(tmp_path, text.encode(byte_order)) == text
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_utf16_whose_first_512_bytes_hold_no_nul(self, tmp_path, byte_order):
+        """Scenario: UTF-16 text whose first 512 bytes hold no NUL byte"""
+        text = NO_NUL_PROSE[:340] + "\r\ncontact=jan@devries.nl\r\nbsn=123456782\r\n" * 4
+        data = text.encode(byte_order)
+        assert 0 not in data[:512]
+        assert _read(tmp_path, data) == text
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_prose_whose_first_512_bytes_hold_no_nul_is_read_as_utf8(self, tmp_path, byte_order):
+        """Scenario: Chinese prose with no NUL byte among its first 512 bytes"""
+        text = NO_NUL_PROSE + "\n" + NO_NUL_PROSE
+        data = text.encode(byte_order)
+        assert 0 not in data[:512] and data.count(0) > 0
+        misread = _read(tmp_path, data)
+        assert misread is not None
+        assert misread != text
+
+    def test_utf8_text_before_16_bit_data_stays_utf8(self, tmp_path):
+        """Text read as UTF-8 before is not taken for UTF-16 because of what follows it."""
+        header = b"# format: counters\n" * 40
+        assert len(header) > 512
+        counters = struct.pack("<400H", *range(400))
+        text = _read(tmp_path, header + counters)
+        assert text is not None
+        assert text.startswith(header.decode())
+
+    def test_utf8_byte_order_mark_makes_a_file_text(self, tmp_path):
+        """Scenario: UTF-8 byte order mark makes a file text"""
+        data = b"\xef\xbb\xbf" + b"key=value\x00" * 20
+        assert data[:512].count(0) == 20
+        assert _read(tmp_path, data) == "key=value " * 20
+
+    def test_stray_nul_at_an_odd_position_is_not_utf16(self, tmp_path):
+        """Scenario: text with a stray NUL at an odd position is not UTF-16"""
+        assert _read(tmp_path, b"abc\x00defghijklmn") == "abc defghijklmn"
+
+    def test_16_bit_binary_data_is_not_utf16(self, tmp_path):
+        """Scenario: 16-bit binary data is not UTF-16"""
+        assert _read(tmp_path, struct.pack("<200H", *range(200))) is None
+
+    def test_nul_separated_strings_are_not_utf16(self, tmp_path):
+        """Scenario: NUL-separated strings are not UTF-16"""
+        data = b"".join(b"KEY%02d=value\x00" % index for index in range(40))
+        assert set(data[1::2]) >= {0} and 0 not in data[0::2]
+        assert _read(tmp_path, data) is None
+
+    def test_nul_separated_strings_at_mixed_positions_are_binary(self, tmp_path):
+        data = b"\x00".join(b"KEY%d=value%d" % (index, index) for index in range(40))
+        assert _read(tmp_path, data) is None
+
+    @pytest.mark.parametrize("byte_order", ["utf-32-le", "utf-32-be"])
+    def test_utf32_without_a_mark_is_binary(self, tmp_path, byte_order):
+        """Scenario: UTF-32 without a byte order mark is binary"""
+        assert _read(tmp_path, (SAMPLE * 5).encode(byte_order)) is None
+
+    @pytest.mark.parametrize("byte_order", BYTE_ORDERS)
+    def test_short_utf16_file_without_a_mark(self, tmp_path, byte_order):
+        """Scenario: a short UTF-16 file without a byte order mark"""
+        assert _read(tmp_path, "hello".encode(byte_order)) == "hello"
+
+    def test_a_single_nul_byte_is_text(self, tmp_path):
+        assert _read(tmp_path, b"\x00") == " "
+
+    def test_surrogate_pair_cut_by_the_window_end(self, tmp_path):
+        """A pair that straddles byte 8192 does not make UTF-16 text binary."""
+        text = "a" * 4095 + "🚀" + " tail\r\n"
+        data = text.encode("utf-16-le")
+        assert data[8190:8192] == "🚀".encode("utf-16-le")[:2]
+        assert _read(tmp_path, data) == text
+
+
+class TestDecode:
+    """Rule: one decoding for every re-read"""
+
+    def test_decodes_utf16_like_read_text(self, tmp_path):
+        data = SAMPLE.encode("utf-16")
+        assert decode(data) == _read(tmp_path, data) == SAMPLE
+
+    def test_binary_content_falls_back_to_utf8(self):
+        data = binary_samples.png("line one\nline two")
+        text = decode(data)
+        assert "line one\nline two" in text
+        assert "\x00" not in text
+
+
+class TestRecordUnread:
+    """The reasons read_text notes for the scan result's list of files not read."""
+
+    def test_reasons(self, tmp_path):
+        binary = tmp_path / "logo.png"
+        binary.write_bytes(binary_samples.png())
+        large = tmp_path / "large.txt"
+        large.write_text("x" * 200)
+        text = tmp_path / "notes.txt"
+        text.write_text("hello")
+        missing = tmp_path / "gone.txt"
+        with record_unread() as noted:
+            assert read_text(binary) is None
+            assert read_text(large, max_size=100) is None
+            assert read_text(text) == "hello"
+            assert read_text(missing) is None
+            assert read_text(tmp_path) is None
+        assert noted == {
+            binary: BINARY,
+            large: TOO_LARGE,
+            missing: UNREADABLE,
+            tmp_path: UNREADABLE,
+        }
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+    def test_permission_denied_is_unreadable(self, tmp_path):
+        locked = tmp_path / "locked.txt"
+        locked.write_text("text")
+        locked.chmod(0o000)
+        try:
+            with record_unread() as noted:
+                assert read_text(locked) is None
+        finally:
+            locked.chmod(0o644)
+        assert noted == {locked: UNREADABLE}
+
+    def test_nothing_is_noted_outside_the_block(self, tmp_path):
+        binary = tmp_path / "logo.png"
+        binary.write_bytes(binary_samples.png())
+        with record_unread() as noted:
+            pass
+        assert read_text(binary) is None
+        assert noted == {}
+
+    def test_blocks_nest_and_restore(self, tmp_path):
+        first = tmp_path / "a.png"
+        second = tmp_path / "b.png"
+        for path in (first, second):
+            path.write_bytes(binary_samples.png())
+        with record_unread() as outer:
+            with record_unread() as inner:
+                read_text(first)
+            read_text(second)
+        assert inner == {first: BINARY}
+        assert outer == {second: BINARY}
 
 
 class TestSizeLimit:
@@ -206,7 +521,7 @@ class TestBoundedBinaryRead:
     """Requirement: bounded-binary-read (task 4.3).
 
     Assert that read_text bails on a binary file after reading at most the
-    512-byte sniff window — the unbounded fh.read() must never be called.
+    8192-byte sniff window — the unbounded fh.read() must never be called.
 
     Strategy: monkeypatch the file opener to return a spy wrapper so we can
     record which arguments .read() was called with.
@@ -235,13 +550,10 @@ class TestBoundedBinaryRead:
     def test_binary_bails_after_sniff_no_full_read(self, tmp_path):
         """Scenario: large binary rejected without full read.
 
-        A file with a null byte within the first 512 bytes and a body much
-        larger than 512 bytes must cause read_text to call fh.read(512) exactly
+        A 16 MB binary file must cause read_text to call fh.read(8192) exactly
         once and never invoke the unbounded fh.read().
         """
-        null_in_head = b"\x41" * 100 + b"\x00" + b"\x41" * 411  # null at pos 100, total 512
-        big_body = b"\x42" * 10_000  # 10 KB body after the head
-        raw_bytes = null_in_head + big_body
+        raw_bytes = binary_samples.png() + b"\x42" * 16_000_000
 
         f = tmp_path / "large_binary.bin"
         f.write_bytes(raw_bytes)
@@ -256,12 +568,11 @@ class TestBoundedBinaryRead:
             return real_open(self_path)
 
         with patch.object(fileutil, "_open_no_follow", patched_open):
-            result = read_text(f)
+            result = read_text(f, max_size=20_000_000)
 
         assert result is None  # binary file correctly rejected
 
-        # Must have called read(512) exactly once
-        assert 512 in read_calls, f"Expected read(512) call, got: {read_calls}"
+        assert read_calls == [8192], f"Expected one read(8192) call, got: {read_calls}"
 
         # Must NOT have called the unbounded read (n == -1)
         assert -1 not in read_calls, (
@@ -269,7 +580,7 @@ class TestBoundedBinaryRead:
         )
 
     def test_text_file_calls_both_reads(self, tmp_path):
-        """A text file (no null in first 512 bytes) calls both read(512) and fh.read().
+        """A text file calls both read(8192) and fh.read().
 
         This validates that the spy infrastructure works correctly: for text files,
         the second (unbounded) read IS expected.
@@ -292,8 +603,8 @@ class TestBoundedBinaryRead:
             result = read_text(f)
 
         assert result is not None
-        # Both reads occurred: sniff (512) and then full body (-1)
-        assert 512 in read_calls
+        # Both reads occurred: sniff (8192) and then full body (-1)
+        assert 8192 in read_calls
         assert -1 in read_calls
 
 
@@ -368,16 +679,6 @@ class TestReadTextRegressions:
         """Scenario: unreadable file (OSError on stat) returns None."""
         missing = tmp_path / "does_not_exist.txt"
         assert read_text(missing) is None
-
-    def test_null_byte_exactly_at_position_511(self, tmp_path):
-        """Scenario: null byte exactly at position 511 is detected.
-
-        Position 511 is the last byte of the 512-byte sniff window (indices 0-511).
-        """
-        data = b"a" * 511 + b"\x00" + b"safe text afterwards"
-        f = tmp_path / "edge.bin"
-        f.write_bytes(data)
-        assert read_text(f) is None
 
 
 # ---------------------------------------------------------------------------

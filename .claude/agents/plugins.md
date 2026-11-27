@@ -1,7 +1,7 @@
 ---
 name: plugins
 description: "Plugin developer — builds scanning plugins that implement the ScannerPlugin protocol. Use when writing a new plugin or changing existing plugin code."
-tools: Read, Glob, Grep, Edit, Write, Bash, Agent, WebFetch, WebSearch
+tools: Read, Glob, Grep, Edit, Write, Bash, WebFetch, WebSearch
 model: opus
 color: cyan
 ---

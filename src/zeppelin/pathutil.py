@@ -1,8 +1,10 @@
 """Path helpers: segment-aware glob matching, the printable spelling of file names,
-and finding executables without searching the working directory."""
+the terminal-safe spelling of scanned text, and finding executables without
+searching the working directory."""
 
 import codecs
 import os
+import re
 import shutil
 from collections.abc import Iterable
 from fnmatch import fnmatch as _fnmatch_segment
@@ -58,6 +60,61 @@ def _escape_char(char: str) -> str:
 def printable_path(path: str | PathLike[str]) -> str:
     """The printable spelling (see :func:`escape_undecodable`) of a path object or string."""
     return escape_undecodable(fspath(path))
+
+
+# What a terminal or log viewer acts on instead of showing: C0 controls, DEL,
+# C1 controls, the Unicode line and paragraph separators, the bidi controls,
+# and the surrogates escape_undecodable spells out.
+_TERMINAL_UNSAFE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f\ud800-\udfff]"
+)
+_SHORT_ESCAPES = {"\t": "\\t", "\n": "\\n", "\r": "\\r"}
+
+
+def terminal_safe(text: str | PathLike[str]) -> str:
+    r"""Return *text* as one line that a terminal displays and never acts on.
+
+    A file name, a rule id, matched text, a configuration value or the output
+    of an external tool can hold an escape sequence that clears the screen, a
+    newline that starts a forged report line, or a bidi control that reorders
+    what follows. Every string that comes from the scanned repository passes
+    through here before it is written to a text surface a person reads: the
+    terminal report, warnings and errors, log lines, the crash report and the
+    terminal UI. JSON, SARIF and result-json do not use it: their encoder
+    escapes, and they keep the exact name.
+
+    - tab, newline and carriage return become ``\t``, ``\n`` and ``\r``;
+    - every other C0 control, DEL and every C1 control becomes ``\xNN``;
+    - U+2028, U+2029 and the bidi controls (U+202A..U+202E, U+2066..U+2069,
+      U+200E, U+200F, U+061C, and the deprecated U+206A..U+206F) become
+      ``\uNNNN``;
+    - a surrogate is spelled as :func:`escape_undecodable` spells it, so the
+      result is a superset of the printable spelling;
+    - everything else is kept: accented letters, CJK, emoji (and the joiners
+      inside them) and a literal backslash.
+
+    The result is for display only and is not a second identity of the text:
+    allow entries, configuration and the machine-readable formats keep the
+    printable spelling. Like that spelling it is not reversible: a literal
+    ``\x1b`` in a name and an escaped ESC read the same.
+    """
+    text = fspath(text)
+    if text.isprintable():  # no control, separator or surrogate: nothing to escape
+        return text
+    return _TERMINAL_UNSAFE.sub(_terminal_escape, text)
+
+
+def _terminal_escape(match: re.Match[str]) -> str:
+    char = match.group()
+    short = _SHORT_ESCAPES.get(char)
+    if short is not None:
+        return short
+    code = ord(char)
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    if code in _SURROGATES:
+        return _escape_char(char)
+    return f"\\u{code:04x}"
 
 
 # Name of a codec error handler that writes what an output stream cannot

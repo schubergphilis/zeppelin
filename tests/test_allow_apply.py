@@ -539,10 +539,9 @@ class TestExcludedAllowFiles:
         assert entries == []
         assert errors == []
 
-    def test_symlink_out_of_the_root_is_skipped(self, tmp_path):
-        """Writes follow a symlink to its target, so a link pointing out of the
-        tree would have cleanup rewrite a file it was never asked to touch
-        while the report named only the in-root path.
+    def test_symlink_out_of_the_root_is_named_and_not_loaded(self, tmp_path):
+        """No entry is loaded through a link, so cleanup has nothing to rewrite
+        at its target, and the file is named instead of silently left out.
         """
         outside = tmp_path / "outside"
         outside.mkdir()
@@ -552,27 +551,31 @@ class TestExcludedAllowFiles:
 
         root = tmp_path / "repo"
         (root / "sub").mkdir(parents=True)
-        (root / "sub" / ".zeppelin-allow").symlink_to(target)
+        link = root / "sub" / ".zeppelin-allow"
+        link.symlink_to(target)
 
         entries, errors = load_allow_entries_with_errors(root)
 
         assert entries == []
-        assert errors == []
+        assert [path for path, _ in errors] == [link]
+        assert "symbolic link" in errors[0][1]
         assert target.read_bytes() == before
 
-    def test_symlink_inside_the_root_is_still_loaded(self, tmp_path):
-        """The guard is about leaving the tree, not about symlinks as such."""
+    def test_symlink_inside_the_root_is_not_loaded_either(self, tmp_path):
+        """The rule is about symlinks as such, not about where one leads."""
         real = tmp_path / "shared"
         real.mkdir()
         target = real / "allow.toml"
         target.write_text('[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "shared"\n')
         (tmp_path / "sub").mkdir()
-        (tmp_path / "sub" / ".zeppelin-allow").symlink_to(target)
+        link = tmp_path / "sub" / ".zeppelin-allow"
+        link.symlink_to(target)
 
         entries, errors = load_allow_entries_with_errors(tmp_path)
 
-        assert [e.rule_id for e in entries] == ["bsn"]
-        assert errors == []
+        assert entries == []
+        assert [path for path, _ in errors] == [link]
+        assert "symbolic link" in errors[0][1]
 
     def test_non_subtree_exclude_pattern_does_not_take_a_file_out_of_scope(self, tmp_path):
         """`fixtures/*` excludes a directory's own files, not its subdirectories,
@@ -614,27 +617,23 @@ class TestExcludedAllowFiles:
 
 
 # ---------------------------------------------------------------------------
-# Post-write validation: the rewrite must survive being re-parsed
+# Verification: blocks are located from a parse, and the result is parsed
+# before it replaces the file
 # ---------------------------------------------------------------------------
 
 
-class TestPostWriteVerification:
-    """apply_removals re-parses the file after cutting lines and restores the
-    original if the cut did not produce what classify_entries expected. The
-    line-based ``[[allow]]`` header count and the TOML entry count can agree
-    by coincidence even when the counted POSITIONS are wrong.
+class TestRewriteVerification:
+    """apply_removals cuts header-delimited blocks, while a scan reads the file
+    through a TOML parser. A file where the two readings disagree is left
+    alone, and a cut is only written once its result parses to exactly the
+    retained entries.
     """
 
-    def test_header_miscount_from_string_content_and_trailing_comment_is_caught(self, tmp_path):
-        """The reproduction: a `[[allow]]`-shaped line inside a multi-line
-        string inflates the line-based header count by one, and a real
-        header carrying a trailing comment (`[[allow]] # note`, which
-        `_ALLOW_HEADER` does not match because of the comment) deflates it by
-        one -- they cancel out, so the pre-write position check (header count
-        == entry count) sees no problem. Cutting entry 0 at the miscounted
-        position leaves an unterminated string behind. Pre-fix this was
-        reported REWRITTEN with exit 0, silently dropping every entry in the
-        file on the next scan.
+    def test_header_shaped_line_inside_a_string_is_not_counted_as_an_entry(self, tmp_path):
+        """A `[[allow]]`-shaped line inside a multi-line string is no header.
+        Counting header lines alone puts entry 2 at the line inside the
+        string, and cutting entry 1 there leaves an unterminated string
+        behind, so that no entry in the file applies on the next scan.
         """
         allow_file = tmp_path / ".zeppelin-allow"
         allow_file.write_text(
@@ -660,13 +659,78 @@ class TestPostWriteVerification:
         result = apply_removals([target])
 
         [outcome] = result.files
-        assert outcome.outcome is ApplyOutcome.FAILED
-        assert "no longer parses" in outcome.detail
-        assert "restored" in outcome.detail
+        assert outcome.outcome is ApplyOutcome.SKIPPED
+        assert "[[allow]] block" in outcome.detail
         assert allow_file.read_bytes() == before
         assert result.was_removed(target) is False
         after_entries = load_allow_entries(tmp_path)
         assert {e.rule_id for e in after_entries} == {"hardcoded-secret", "email"}
+
+    @pytest.mark.parametrize(
+        ("cut", "expected_detail"),
+        [
+            ('[[allow]]\nrule_id = "bsn\n', "would no longer parse"),
+            (
+                '[[allow]]\nrule_id = "bsn"\nmatch = "999999990"\nreason = "r2"\n',
+                "would no longer hold the entries",
+            ),
+            ("", "would no longer hold the entries"),
+        ],
+        ids=["unparseable", "different-entry", "retained-entry-lost"],
+    )
+    def test_a_cut_that_damages_the_file_is_never_written(
+        self, tmp_path, monkeypatch, cut, expected_detail
+    ):
+        """The guard behind the locator: whatever the cut produced, a result
+        that does not parse to the retained entries does not reach the disk.
+        """
+        from zeppelin import allow_entries
+
+        allow_file = tmp_path / ".zeppelin-allow"
+        allow_file.write_text(
+            '[[allow]]\nrule_id = "email"\nmatch = "one@example.com"\nreason = "r"\n\n'
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "r2"\n'
+        )
+        before = allow_file.read_bytes()
+        target = load_allow_entries(tmp_path)[0]
+        monkeypatch.setattr(allow_entries, "_delete_ranges", lambda lines, ranges: cut)
+
+        result = apply_removals([target])
+
+        [outcome] = result.files
+        assert outcome.outcome is ApplyOutcome.FAILED
+        assert expected_detail in outcome.detail
+        assert allow_file.read_bytes() == before
+        assert result.was_removed(target) is False
+
+    def test_a_cut_that_keeps_part_of_a_removed_entry_is_never_written(
+        self, tmp_path, monkeypatch
+    ):
+        """The parser does not see comments. The last line of a removed value
+        can stay behind as a line that reads as one while the retained entries
+        still compare equal, so what is cut has to be the whole entry.
+        """
+        from zeppelin import allow_entries
+
+        allow_file = tmp_path / ".zeppelin-allow"
+        allow_file.write_text(
+            "[[allow]]\nrule_id = 'hardcoded-secret'\nreason = 'r'\n"
+            "match = '''\nplaceholder-head\n# placeholder-tail'''\n"
+            '[[allow]]\nrule_id = "email"\nmatch = "one@example.com"\nreason = "r2"\n'
+        )
+        before = allow_file.read_bytes()
+        target = load_allow_entries(tmp_path)[0]
+        monkeypatch.setattr(
+            allow_entries, "_removal_ranges", lambda lines, layout, indices: [(0, 5)]
+        )
+
+        result = apply_removals([target])
+
+        [outcome] = result.files
+        assert outcome.outcome is ApplyOutcome.FAILED
+        assert "would keep part of a removed entry" in outcome.detail
+        assert allow_file.read_bytes() == before
+        assert result.was_removed(target) is False
 
 
 # ---------------------------------------------------------------------------

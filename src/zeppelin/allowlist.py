@@ -14,19 +14,21 @@ are UNIONed — both apply, neither replaces the other. Org matches take
 precedence over repo matches so the org-level provenance survives.
 
 ``entry_covers`` is the single authority for which findings an allow entry
-applies to, and ``entry_validity_error`` for whether an entry is structurally
-usable at all. Resolution here is defined by both, and every other consumer
-(allow-file cleanup, the TUI's allow-list screen) must call them rather than
-re-deriving the rules.
+applies to, ``entry_validity_error`` for whether an entry is structurally
+usable at all, and ``parse_allow_file`` for whether a file is an allow file.
+Resolution here is defined by all three, and every other consumer (the scan's
+file set, allow-file cleanup, the TUI's allow-list screen) must call them
+rather than re-deriving the rules.
 """
 
 import datetime
+import difflib
 import logging
 import re
 import tomllib
 from pathlib import Path
 
-from zeppelin.fileutil import open_regular
+from zeppelin.fileutil import SymlinkedFileError, decode, open_regular, read_regular
 from zeppelin.models import AllowSource, Finding
 from zeppelin.pathutil import escape_undecodable
 
@@ -46,6 +48,85 @@ _INLINE_PATTERN = re.compile(
 # wrong shape, and a file whose entries never load must be named, not silently
 # treated as empty.
 ALLOW_NOT_AN_ARRAY = "'allow' is not an array of tables — write [[allow]], not [allow]"
+
+ALLOW_FILENAME = ".zeppelin-allow"
+
+# Completed with the file and the reason ``parse_allow_file`` gives. Loaders log
+# it at info level: each command reports the file once, in its own output.
+NOT_AN_ALLOW_FILE = "%s is not a Zeppelin allow file, so its entries are not used: %s"
+
+_TOML_ERROR_POSITION = re.compile(r"\(at (line \d+, column \d+)\)\Z")
+
+
+def parse_allow_file(data: bytes) -> tuple[list, None] | tuple[None, str]:
+    """Return ``(entries, None)`` when *data* is an allow file, else ``(None, reason)``.
+
+    This is the single authority for "is this a Zeppelin allow file": the scan
+    leaves a ``.zeppelin-allow`` out only when this says yes, and every loader
+    uses the entries of exactly those files. A second copy of the rule would
+    let the scan skip a file whose content no loader treats as allow entries.
+
+    An allow file is UTF-8 TOML whose top level holds nothing but ``allow``,
+    an array. An empty file or one with only comments is an allow file with
+    no entries. The entries are returned raw: whether each is valid is
+    ``entry_validity_error``'s question, so one bad entry does not turn the
+    file into ordinary content.
+
+    The reason never repeats text of the file: a file that is not an allow
+    file is arbitrary content, and a key or a parser message quoting one can
+    be a secret. Nothing in *data* makes this raise.
+    """
+    try:
+        parsed = tomllib.loads(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None, "not UTF-8 text"
+    except tomllib.TOMLDecodeError as exc:
+        position = _TOML_ERROR_POSITION.search(str(exc))
+        return None, f"invalid TOML at {position.group(1)}" if position else "invalid TOML"
+    except Exception:
+        # tomllib recurses on nested arrays and tables.
+        return None, "invalid TOML"
+    others = [key for key in parsed if key != "allow"]
+    if others:
+        return None, _other_keys_problem(others)
+    entries = parsed.get("allow", [])
+    if not isinstance(entries, list):
+        return None, ALLOW_NOT_AN_ARRAY
+    return entries, None
+
+
+def _other_keys_problem(keys: list[str]) -> str:
+    """Say how many top-level keys other than ``allow`` a file holds.
+
+    Only the number: a key of such a file can be a credential, and masked
+    output shows no character of one.
+    """
+    noun = "1 top-level key" if len(keys) == 1 else f"{len(keys)} top-level keys"
+    return f"{noun} other than 'allow'; an allow file holds only [[allow]] entries"
+
+
+def is_allow_file(data: bytes) -> bool:
+    """Whether *data* is a Zeppelin allow file (see ``parse_allow_file``)."""
+    return parse_allow_file(data)[1] is None
+
+
+def read_allow_file(
+    path: Path, *, follow_symlinks: bool = False
+) -> tuple[list, None] | tuple[None, str]:
+    """``parse_allow_file`` for the file at *path*; an unreadable one is not an allow file.
+
+    Neither is a symlink, whatever it points to: an allow file in a repository
+    is repository content, and a link would bring in entries from a file
+    nobody reviewed with it. *follow_symlinks* is for the org allow file
+    alone, whose path the operator names on the command line.
+    """
+    try:
+        data = read_regular(path, follow_symlinks=follow_symlinks)
+    except SymlinkedFileError as exc:
+        return None, str(exc)
+    except OSError as exc:
+        return None, f"cannot be read: {exc.strerror or type(exc).__name__}"
+    return parse_allow_file(data)
 
 
 def apply_allow_list(
@@ -192,27 +273,18 @@ def _load_allow_files(root: Path) -> tuple[dict[Path, list[dict]], list[tuple[Pa
     """Load all .zeppelin-allow files under root.
 
     Returns (entries, errors) where entries maps directory (relative to root)
-    to its allow entries, and errors is a list of (file_path, error_message)
-    for files that failed to parse.
+    to its allow entries, and errors is a list of (file_path, reason) for
+    files that are not allow files (see ``parse_allow_file``).
     """
     entries: dict[Path, list[dict]] = {}
     errors: list[tuple[Path, str]] = []
-    for allow_file in sorted(root.rglob(".zeppelin-allow")):
-        try:
-            with open(allow_file, "rb") as f:
-                data = tomllib.load(f)
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-            logger.warning("Failed to parse %s, skipping", allow_file)
-            errors.append((allow_file, str(exc)))
+    for allow_file in sorted(root.rglob(ALLOW_FILENAME)):
+        raw, problem = read_allow_file(allow_file)
+        if problem is not None:
+            logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
+            errors.append((allow_file, problem))
             continue
-
-        if "allow" not in data:
-            continue
-        if not isinstance(data["allow"], list):
-            logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
-            errors.append((allow_file, ALLOW_NOT_AN_ARRAY))
-            continue
-        entries[allow_file.parent.relative_to(root)] = _validate_entries(data["allow"], allow_file)
+        entries[allow_file.parent.relative_to(root)] = _validate_entries(raw, allow_file)
     return entries, errors
 
 
@@ -223,23 +295,17 @@ def load_org_allow_file(
 
     Only the top-level .zeppelin-allow in the org config directory is used —
     the org layer is a single, flat allow-list. Nested allow files inside the
-    org directory are ignored.
+    org directory are ignored. A symlink is followed here: the directory is
+    the operator's own, not content of the scanned repository.
     """
-    allow_file = org_config_dir / ".zeppelin-allow"
+    allow_file = org_config_dir / ALLOW_FILENAME
     if not allow_file.is_file():
         return [], []
 
-    try:
-        with open(allow_file, "rb") as f:
-            data = tomllib.load(f)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-        logger.warning("Failed to parse %s, skipping", allow_file)
-        return [], [(allow_file, str(exc))]
-
-    raw = data.get("allow", [])
-    if not isinstance(raw, list):
-        logger.warning("%s: %s, skipping", allow_file, ALLOW_NOT_AN_ARRAY)
-        return [], [(allow_file, ALLOW_NOT_AN_ARRAY)]
+    raw, problem = read_allow_file(allow_file, follow_symlinks=True)
+    if problem is not None:
+        logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
+        return [], [(allow_file, problem)]
     return _validate_entries(raw, allow_file), []
 
 
@@ -279,9 +345,9 @@ def _match_org_entry(finding: Finding, entries: list[dict], shown: tuple[str, st
     return None
 
 
-# The keys an allow entry is read for. Every one of them holds a string; any
-# other key is ignored, whatever its value, so a file can carry annotations of
-# its own (a ticket reference, a review date) without being rejected.
+# The whole allow-entry format; every key holds a string. Any other key makes
+# the entry invalid: a misspelt ``match`` or ``path`` read as absent would widen
+# what the entry covers.
 ENTRY_FIELDS = ("rule_id", "match", "path", "reason")
 
 # TOML's own names for the value types tomllib can return. ``bool`` is listed
@@ -306,6 +372,31 @@ def _toml_type_name(value: object) -> str:
     return type(value).__name__
 
 
+def _unknown_keys_problem(entry: dict) -> str:
+    """Name the keys of *entry* that are not allow-entry fields.
+
+    Keys are shown with ``ascii()``, so a look-alike letter or a control
+    character is visible as an escape instead of reading like the field it
+    imitates. A near miss of a field the entry lacks is answered with that
+    field. A field the entry already has is never suggested: renaming the key
+    to it would give a duplicate key, which makes the whole file unparseable.
+    When a key gets no suggestion, the fields are listed.
+    """
+    keys = [key for key in entry if key not in ENTRY_FIELDS]
+    named = []
+    list_fields = False
+    for key in keys:
+        close = difflib.get_close_matches(key.casefold(), ENTRY_FIELDS, n=1, cutoff=0.7)
+        if close and close[0] not in entry:
+            named.append(f"{key!a} (did you mean {close[0]!r}?)")
+        else:
+            named.append(ascii(key))
+            list_fields = True
+    noun = "an unknown key" if len(keys) == 1 else "unknown keys"
+    fields = f" (an entry takes {', '.join(ENTRY_FIELDS)})" if list_fields else ""
+    return f"{noun} {', '.join(named)}{fields}"
+
+
 def entry_validity_error(entry: object) -> str | None:
     """Return why an allow entry is structurally invalid, or ``None`` when it is valid.
 
@@ -319,25 +410,28 @@ def entry_validity_error(entry: object) -> str | None:
     ``object``: a hand-written allow file can hold anything, and this
     predicate runs on the scan path where raising would abort the scan.
 
-    An entry is valid when it is a table whose ``rule_id``, ``match``,
-    ``path`` and ``reason`` are strings wherever present, with a non-empty
-    ``rule_id`` and ``reason`` and a non-empty ``match`` or ``path``. A
-    wrong-typed field invalidates the entry outright rather than being read
-    as absent: an unquoted ``match = 123456782`` taken as "no match" would
-    turn an exact-value entry into a wildcard and suppress every finding of
-    its rule. Keys outside :data:`ENTRY_FIELDS` are ignored.
+    An entry is valid when it is a table with no key outside
+    :data:`ENTRY_FIELDS`, whose ``rule_id``, ``match``, ``path`` and
+    ``reason`` are strings wherever present, with a ``rule_id`` and a
+    ``reason`` that are not blank and a non-empty ``match`` or ``path``. An
+    unknown key or a wrong-typed field invalidates the entry outright rather
+    than being read as absent: ``mach = "123456782"`` or an unquoted
+    ``match = 123456782`` taken as "no match" would turn an exact-value entry
+    into a wildcard and suppress every finding of its rule.
 
     The returned text names the defect and reads as the object of "has ...".
     """
     if not isinstance(entry, dict):
         return "a value that is not a table"
+    if any(key not in ENTRY_FIELDS for key in entry):
+        return _unknown_keys_problem(entry)
     for field in ENTRY_FIELDS:
         value = entry.get(field, "")
         if not isinstance(value, str):
             return f"a non-string {field} ({_toml_type_name(value)})"
-    if not entry.get("rule_id", ""):
+    if not entry.get("rule_id", "").strip():
         return "no rule_id (mandatory)"
-    if not entry.get("reason", ""):
+    if not entry.get("reason", "").strip():
         return "no reason (mandatory)"
     if not entry.get("match", "") and not entry.get("path", ""):
         return "neither match nor path (one is required)"
@@ -348,12 +442,12 @@ def describe_entry(entry: object, position: int) -> str:
     """Name an allow entry for a message: ``allow entry 2 for 'bsn'``.
 
     *position* is the entry's 1-based index in its file's ``allow`` array,
-    the one way to point at an entry whose ``rule_id`` is missing, repeated or
-    not a string. The matched value is never included: it is the sensitive
-    data the entry exists to suppress.
+    the one way to point at an entry whose ``rule_id`` is missing, blank,
+    repeated or not a string. The matched value is never included: it is the
+    sensitive data the entry exists to suppress.
     """
     rule_id = entry.get("rule_id") if isinstance(entry, dict) else None
-    if isinstance(rule_id, str) and rule_id:
+    if isinstance(rule_id, str) and rule_id.strip():
         return f"allow entry {position} for {rule_id!r}"
     return f"allow entry {position}"
 
@@ -411,7 +505,7 @@ def _check_inline_comment(finding: Finding, root: Path) -> str | None:
 
     try:
         with fh:
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+            lines = decode(fh.read()).splitlines()
         if finding.line_number < 1 or finding.line_number > len(lines):
             return None
 

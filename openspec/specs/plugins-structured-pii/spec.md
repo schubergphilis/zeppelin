@@ -358,7 +358,7 @@ The system SHALL expose config_schema() returning ConfigOption for: pii_dataset_
 
 The system SHALL skip files larger than max_file_size (default 16 MB).
 
-The system SHALL skip binary files (null bytes in content).
+The system SHALL skip binary files (see `binary-detection` in `shared-fileutil`).
 
 All confidence values, the pii_dataset threshold, max_file_size, and sibling boost parameters are configurable via .zeppelin.toml. The plugin exposes a config_schema() for TUI rendering.
 
@@ -378,25 +378,61 @@ All confidence values, the pii_dataset threshold, max_file_size, and sibling boo
 
 #### Scenario: binary file skipped
 
-- GIVEN a file named "data.csv" containing null bytes
+- GIVEN a binary file named "data.csv"
 - WHEN the plugin scans
 - THEN no findings are produced
+
+#### Scenario: UTF-16 CSV is scanned
+
+- GIVEN a CSV saved as UTF-16 with header "first_name,last_name" and one data row
+- WHEN the plugin scans
+- THEN findings are produced for both columns, on line 2
 ### Requirement: false-positive-hints-suppression
 
 The plugin SHALL suppress a finding when any word from `false_positive_hints` appears (case-insensitive, word-level) in the value. Suppression applies in CSV, JSON, and YAML paths. Multi-word hint entries require ALL words to be present (AND semantics).
+
+#### Rule: a suppressed finding is returned, marked
+
+A suppressed finding SHALL NOT be discarded. The plugin SHALL return it as it would without the hint — same rule, location, match and confidence — with `false_positive_hints` set to the boolean `true` in its metadata, so that the pipeline reports it as suppressed (`confidence-determines-trust` in `pipeline-classification`) and it is counted and can be listed. A value that produces no finding without the hint (a placeholder, a value that fails the heuristic) still produces none. The key SHALL NOT be set on a finding no hint matched.
+
+Because the value is processed as without the hint, the findings that follow it in a JSON or YAML file get the line numbers they have without the hint.
 
 #### Scenario: single-word hint suppresses matching value
 
 - GIVEN false_positive_hints configured to ["acme"]
 - AND a JSON file with key "name" and value "Acme Corp"
 - WHEN the plugin scans
-- THEN no finding is produced for that value
+- THEN the finding for that value is returned with metadata `false_positive_hints` = `true`
+- AND a scan of the file reports it as suppressed, with no active finding for that value
 
 #### Scenario: multi-word hint requires all words present
 
 - GIVEN false_positive_hints configured to ["acme corp"]
 - AND a JSON file with key "name" and value "Acme"
 - WHEN the plugin scans
-- THEN a finding IS produced (partial match does not suppress)
+- THEN a finding IS produced without the `false_positive_hints` key (partial match does not suppress)
 - AND given the same config and value "Acme Corp"
-- THEN no finding is produced
+- THEN the finding is returned with metadata `false_positive_hints` = `true`
+
+#### Scenario: CSV value matched by a hint
+
+- GIVEN false_positive_hints configured to ["exampleco"]
+- AND a CSV file with a `full_name` column holding "Exampleco Treasury" and "Jan de Vries"
+- WHEN the plugin scans
+- THEN the finding for "Exampleco Treasury" has metadata `false_positive_hints` = `true`
+- AND the finding for "Jan de Vries" does not have the key
+
+#### Scenario: a hint does not create a finding
+
+- GIVEN false_positive_hints configured to ["system"]
+- AND a JSON file with key "name" and value "System", which the plugin's placeholder rules reject without the hint
+- WHEN the plugin scans
+- THEN no finding is produced for that value
+
+#### Scenario: a hint does not move later findings
+
+- GIVEN false_positive_hints configured to ["acme"]
+- AND a JSON file with a list of two objects on separate lines, the first with `"full_name": "Acme Treasury Desk"` on line 2 and the second with `"full_name": "Jan de Vries"` on line 3
+- WHEN the plugin scans
+- THEN the finding for "Jan de Vries" is on line 3, as it is without the hint
+- AND the finding for "Acme Treasury Desk" is on line 2 with metadata `false_positive_hints` = `true`
