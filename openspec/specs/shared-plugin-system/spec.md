@@ -385,6 +385,7 @@ The declarations of the built-in plugins, and what each value is:
 | | `fingerprint` | gitleaks' `[commit:]file:rule:line` — the finding's location, which every report prints anyway |
 | | `file_attribution` | constant (`ambiguous-file-name`); only on a finding reported under a file name that several files share (`plugins-gitleaks` / `lossy-name-ambiguous-flag`) |
 | | `file_attribution_candidates` | on the same finding: the printable names of the in-scope files it is reported against — locations, each printed as the file path of one of those findings |
+| | `suppress_placeholder_values` | boolean `true`; only on a finding the placeholder list suppressed (`plugins-gitleaks` / `placeholder-suppression`) |
 | `presidio_pii` | `entity_type`, `recognizer` | names from the Presidio configuration |
 | | `presidio_score`, `hint_fired_count`, `hint_penalty_applied` | numbers |
 | | `co_occurrence_applied` | boolean |
@@ -393,7 +394,12 @@ The declarations of the built-in plugins, and what each value is:
 | | `alg`, `typ` | a known JOSE name, else the word `other` |
 | | `has_exp`, `has_sub`, `has_iss`, `claim_count` | booleans and a count |
 | `structured_pii` | `co_occurrence_applied`, `pii_dataset` | booleans |
+| | `false_positive_hints` | boolean `true`; only on a finding a false-positive hint suppressed (`plugins-structured-pii` / `false-positive-hints-suppression`) |
 | `infrastructure`, `regex_pii`, `test_plugin` | — | none (they store nothing in `metadata`) |
+
+#### Rule: suppression-list flags
+
+A suppression list is a plugin option whose entries make the plugin set a finding aside because of its value. The suppression lists of the built-in plugins are `gitleaks` `suppress_placeholder_values` and `structured_pii` `false_positive_hints`. A plugin SHALL return a finding that such a list matches instead of discarding it, with the boolean `true` in its metadata under the option's key, and SHALL declare that key public. The key SHALL NOT be set on any other finding. The pipeline reports a finding marked this way as suppressed (`confidence-determines-trust` in `pipeline-classification`).
 
 #### Rule: a host is the match of an INFRASTRUCTURE finding, and nothing else
 
@@ -416,3 +422,9 @@ A host is reported as the match of an INFRASTRUCTURE finding and stored nowhere 
 - GIVEN no plugin registered under the name "nonexistent"
 - WHEN the registry is asked for the public metadata keys of "nonexistent"
 - THEN the result is an empty set
+
+#### Scenario: suppression-list keys are declared public
+
+- GIVEN the built-in plugins `gitleaks` and `structured_pii`
+- WHEN the registry is asked for their public metadata keys
+- THEN the result for `gitleaks` holds `suppress_placeholder_values` and the result for `structured_pii` holds `false_positive_hints`

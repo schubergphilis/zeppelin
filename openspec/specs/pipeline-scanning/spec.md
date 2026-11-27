@@ -12,13 +12,14 @@ The system SHALL execute the pipeline in this order:
 
 1. **File discovery** -- walk the scan root, apply exclude patterns (this spec: file-discovery)
 2. **Plugin execution** -- load enabled plugins, execute sequentially, collect raw findings (this spec: plugin-loading, sequential-execution; cache: `pipeline-cache/spec.md`)
-3. **Exact-ID deduplication** -- collapse identical findings, keep highest confidence (`pipeline-deduplication/spec.md`)
-4. **CSV column assignment** -- assign csv_column_index to findings in CSV files (`pipeline-deduplication/spec.md`)
-5. **Cross-plugin deduplication** -- collapse same-location same-match findings across plugins (`pipeline-deduplication/spec.md`)
-6. **Context confidence adjustment** -- structured lowering, file-type adjustment, co-occurrence boosting, test flagging (`pipeline-context-adjustment/spec.md`)
-7. **Allow-list resolution** -- apply .zeppelin-allow entries and inline comments (`pipeline-allow-list/spec.md`)
-8. **Confidence filtering** -- assign trust levels, split active vs suppressed (`pipeline-classification/spec.md`)
-9. **TLP classification** -- compute repository TLP level from participating findings (`pipeline-classification/spec.md`)
+3. **Suppression-list separation** -- set aside the findings a plugin marked as suppressed by one of its suppression lists; they take part in no later stage and are added to the suppressed findings (`pipeline-classification/spec.md`: confidence-determines-trust)
+4. **Exact-ID deduplication** -- collapse identical findings, keep highest confidence (`pipeline-deduplication/spec.md`)
+5. **CSV column assignment** -- assign csv_column_index to findings in CSV files (`pipeline-deduplication/spec.md`)
+6. **Cross-plugin deduplication** -- collapse same-location same-match findings across plugins (`pipeline-deduplication/spec.md`)
+7. **Context confidence adjustment** -- structured lowering, file-type adjustment, co-occurrence boosting, test flagging (`pipeline-context-adjustment/spec.md`)
+8. **Allow-list resolution** -- apply .zeppelin-allow entries and inline comments (`pipeline-allow-list/spec.md`)
+9. **Confidence filtering** -- assign trust levels, split active vs suppressed (`pipeline-classification/spec.md`)
+10. **TLP classification** -- compute repository TLP level from participating findings (`pipeline-classification/spec.md`)
 
 The scanning pipeline executes a fixed sequence of stages. Each stage has a dedicated spec; this requirement documents the end-to-end order and links to those specs.
 
@@ -27,6 +28,12 @@ The scanning pipeline executes a fixed sequence of stages. Each stage has a dedi
 - GIVEN a scan root with files, plugins, and configuration
 - WHEN the scan completes
 - THEN the result contains a TLP level, active findings (with trust levels assigned), and suppressed findings
+
+#### Scenario: a marked finding skips the later stages
+
+- GIVEN a plugin returns a finding marked as suppressed by one of its suppression lists
+- WHEN the scan completes
+- THEN the finding is among the suppressed findings and was not deduplicated against, adjusted, allow-listed or classified
 
 ### Requirement: file-discovery
 
@@ -438,6 +445,8 @@ Retention is opt-in rather than always-on because the retained list is a second 
 
 The retained set SHALL be the findings as the plugins produced them — after the same-plugin deduplication that precedes the cross-plugin pass, and before cross-plugin deduplication, confidence adjustment, allow-list resolution, and confidence filtering.
 
+One kind of plugin-produced finding SHALL NOT be retained: a finding that a suppression list suppressed (`confidence-determines-trust` in `pipeline-classification`). For allow-file cleanup a value such a list matches produces no finding, exactly as when the plugin discarded it, so an allow entry that covers only that value is stale as before.
+
 #### Scenario: retention requested populates the field
 
 - GIVEN two plugins report the same matched value at the same file and line with different rule identifiers
@@ -455,6 +464,13 @@ The retained set SHALL be the findings as the plugins produced them — after th
 - GIVEN any repository
 - WHEN a scan runs with and without retention requested
 - THEN `findings`, `suppressed`, and the TLP level are identical in both
+
+#### Scenario: a finding suppressed by a suppression list is not retained
+
+- GIVEN a plugin returns one finding marked as suppressed by a suppression list and one unmarked finding
+- WHEN a scan runs with pre-deduplication retention requested
+- THEN `pre_dedup_findings` contains the unmarked finding only
+- AND the marked finding is in `suppressed`
 
 ### Requirement: changed-file-set-mode
 

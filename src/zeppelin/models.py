@@ -404,6 +404,108 @@ def format_plugin_errors(errors: list[PluginError]) -> str:
     return f"{n} {noun} raised an error and contributed no findings: {details}"
 
 
+# Change codes of a narrowing option, in the words the terminal prints.
+_NARROWING_CHANGE_LABELS = {
+    "raised": "raised",
+    "lowered": "lowered",
+    "added": "entries added",
+    "removed": "entries removed",
+    "enabled": "switched on",
+    "disabled": "switched off",
+    "changed": "changed",
+}
+NARROWING_CHANGES = tuple(_NARROWING_CHANGE_LABELS)
+
+
+@dataclass(frozen=True, slots=True)
+class NarrowedOption:
+    """An option of the repository's ``.zeppelin.toml`` whose value narrows a scan.
+
+    ``option`` is the TOML path (``thresholds.medium``,
+    ``plugins.regex_pii.max_file_size``), ``change`` one of
+    ``NARROWING_CHANGES``. ``plugin`` names the plugin a plugin option belongs
+    to; it is not part of any output.
+    """
+
+    option: str
+    change: str
+    plugin: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScanNarrowing:
+    """What the repository's own configuration layer kept out of a scan's result.
+
+    Diagnostic only — recorded in ``ScanResult.narrowing``. Every narrowing
+    has an entry in ``options``, so the scan was narrowed exactly when
+    ``options`` is not empty. Names and counts only: never a configured value.
+    """
+
+    files_excluded: int = 0
+    plugins_disabled: tuple[str, ...] = ()
+    detectors_disabled: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    findings_suppressed: int = 0
+    options: tuple[NarrowedOption, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.options)
+
+
+def _count(n: int, singular: str, plural: str) -> str:
+    return f"{n} {singular if n == 1 else plural}"
+
+
+def narrowing_summary(narrowing: ScanNarrowing) -> dict:
+    """The object every machine output carries for the narrowing of a scan."""
+    return {
+        "narrowed": bool(narrowing),
+        "files_excluded": narrowing.files_excluded,
+        "plugins_disabled": list(narrowing.plugins_disabled),
+        "detectors_disabled": {
+            plugin: list(names) for plugin, names in narrowing.detectors_disabled.items()
+        },
+        "findings_suppressed": narrowing.findings_suppressed,
+        "options": [{"option": o.option, "change": o.change} for o in narrowing.options],
+    }
+
+
+def format_narrowing(narrowing: ScanNarrowing) -> str:
+    """Render the narrowing of a scan as one sentence (no prefix, no hint)."""
+    detectors = sum(len(names) for names in narrowing.detectors_disabled.values())
+    parts = [
+        _count(n, singular, plural)
+        for n, singular, plural in (
+            (narrowing.files_excluded, "file excluded", "files excluded"),
+            (len(narrowing.plugins_disabled), "plugin off", "plugins off"),
+            (detectors, "detector off", "detectors off"),
+            (narrowing.findings_suppressed, "finding suppressed", "findings suppressed"),
+        )
+        if n
+    ]
+    line = f"Scan narrowed by {_count(len(narrowing.options), 'setting', 'settings')}"
+    line += " of .zeppelin.toml"
+    return f"{line}: {', '.join(parts)}" if parts else line
+
+
+def narrowing_details(narrowing: ScanNarrowing) -> list[str]:
+    """One ``<option>: <what it did>`` line per narrowing option, in their order."""
+    lines = []
+    for entry in narrowing.options:
+        detectors = narrowing.detectors_disabled.get(entry.plugin or "")
+        if entry.option == "exclude_paths" and narrowing.files_excluded:
+            detail = _count(narrowing.files_excluded, "file excluded", "files excluded")
+        elif entry.option == "exclude_paths":
+            detail = "patterns added"
+        elif entry.option == "plugins.enabled":
+            detail = f"{', '.join(narrowing.plugins_disabled)} off"
+        elif detectors and entry.option == f"plugins.{entry.plugin}.enabled_detectors":
+            detail = f"{', '.join(detectors)} off"
+        else:
+            detail = _NARROWING_CHANGE_LABELS.get(entry.change, entry.change)
+        lines.append(f"{entry.option}: {detail}")
+    return lines
+
+
 @dataclass(slots=True)
 class ScanContext:
     """What gets passed to each plugin's ``scan()`` method.
@@ -470,6 +572,10 @@ class ScanResult:
     ``files_not_read`` lists, ordered by path, the scanned files that a plugin
     asked the shared reader for and did not get (see :class:`FileNotRead`).
     Diagnostic only, same contract as ``timings``.
+
+    ``narrowing`` says what the repository's own configuration layer kept out
+    of this result (see :class:`ScanNarrowing`). Diagnostic only, same
+    contract as ``timings``.
     """
 
     tlp_level: TLPLevel
@@ -488,6 +594,7 @@ class ScanResult:
     pre_dedup_findings: list[Finding] = field(default_factory=list)
     scanned_file_count: int | None = None
     files_not_read: list[FileNotRead] = field(default_factory=list)
+    narrowing: ScanNarrowing = field(default_factory=ScanNarrowing)
 
     @property
     def active_findings(self) -> list[Finding]:

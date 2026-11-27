@@ -48,6 +48,7 @@ from zeppelin.config import (
     org_scan_scope_risk,
     resolve_clean_root,
     resolve_scan_root,
+    suppressing_option,
     symlink_on_named_path,
 )
 from zeppelin.crash_handler import format_traceback
@@ -61,8 +62,11 @@ from zeppelin.models import (
     TrustLevel,
     files_not_read_summary,
     format_files_not_read,
+    format_narrowing,
     format_plugin_errors,
     format_skipped_plugins,
+    narrowing_details,
+    narrowing_summary,
     not_read_label,
 )
 from zeppelin.pathutil import STREAM_ERRORS, escape_undecodable, printable_path, terminal_safe
@@ -434,7 +438,10 @@ class _ScanCommand(click.Command):
 @click.option(
     "--show-suppressed",
     is_flag=True,
-    help="Include suppressed findings (confidence below thresholds.low) in output.",
+    help=(
+        "Include suppressed findings in output: those with a confidence below "
+        "thresholds.low, and those suppressed by a plugin's suppression list."
+    ),
 )
 @click.option(
     "--show-allowed",
@@ -831,6 +838,25 @@ def scan(
     sys.exit(EXIT_CODES[result.tlp_level])
 
 
+def _suppressed_by(finding: Finding) -> str:
+    """What follows a suppressed finding that a suppression list suppressed, else nothing."""
+    option = suppressing_option(finding)
+    return f" suppressed by {option}" if option else ""
+
+
+def _narrowing_lines(result: ScanResult, verbose: bool) -> list[str]:
+    """The report lines about what the repository's configuration narrowed; none if nothing.
+
+    Used by both the rich and plain renderers so the wording stays identical.
+    """
+    if not result.narrowing:
+        return []
+    line = format_narrowing(result.narrowing)
+    if not verbose:
+        return [f"{line} (--verbose lists them)"]
+    return [line, *(f"  {detail}" for detail in narrowing_details(result.narrowing))]
+
+
 def _files_not_read_lines(result: ScanResult, verbose: bool) -> list[str]:
     """The report lines about files that were not read; none when every file was read.
 
@@ -978,18 +1004,18 @@ def _output_rich(
 
     if show_suppressed and result.suppressed:
         console.print()
-        console.print("  [dim]Suppressed findings (below confidence threshold):[/]")
+        console.print("  [dim]Suppressed findings:[/]")
         for finding in result.suppressed:
             detail = (
                 f"{finding.category.value.upper()} {finding.rule_id} "
-                f"({finding.confidence:.0%}) in {finding.display_path}"
+                f"({finding.confidence:.0%}) in {finding.display_path}{_suppressed_by(finding)}"
             )
             console.print(f"    [dim]{escape(terminal_safe(detail))}[/]", emoji=False)
 
     # Summary at the bottom — last thing the user sees
     counts = result.counts
     console.print()
-    for line in _files_not_read_lines(result, verbose):
+    for line in (*_narrowing_lines(result, verbose), *_files_not_read_lines(result, verbose)):
         console.print(Text(terminal_safe(f"  {line}"), style="dim"))
     console.print(
         f"  TLP: [{color} bold]{result.tlp_level.value.upper()}[/]"
@@ -1064,11 +1090,12 @@ def _output_plain(
             _print_line(
                 f"  [suppressed] {finding.category.value.upper()} {finding.rule_id} "
                 f"{finding.display_path}:{finding.line_number or '?'} ({finding.confidence:.0%})"
+                f"{_suppressed_by(finding)}"
             )
 
     # Summary at the bottom
     counts = result.counts
-    for line in _files_not_read_lines(result, verbose):
+    for line in (*_narrowing_lines(result, verbose), *_files_not_read_lines(result, verbose)):
         _print_line(line)
     print(
         f"TLP: {result.tlp_level.value.upper()}"
@@ -1260,7 +1287,8 @@ def _output_json(
                     }
                     for f in result.files_not_read
                 ],
-            }
+            },
+            "narrowed_by_repo_config": narrowing_summary(result.narrowing),
         },
     }
     if show_suppressed and not group_by:
@@ -1293,6 +1321,18 @@ def _sarif_files_not_read(result: ScanResult) -> dict:
             {"uri": _sarif_uri(f.path), "reason": f.reason, "plugins": list(f.plugins)}
             for f in result.files_not_read
         ],
+    }
+
+
+def _sarif_narrowing(result: ScanResult) -> dict:
+    summary = narrowing_summary(result.narrowing)
+    return {
+        "narrowed": summary["narrowed"],
+        "filesExcluded": summary["files_excluded"],
+        "pluginsDisabled": summary["plugins_disabled"],
+        "detectorsDisabled": summary["detectors_disabled"],
+        "findingsSuppressed": summary["findings_suppressed"],
+        "options": summary["options"],
     }
 
 
@@ -1370,7 +1410,10 @@ def _output_sarif(result: ScanResult) -> None:
                 "results": sarif_results,
                 "properties": {
                     "tlpLevel": result.tlp_level.value,
-                    "scanCoverage": {"filesNotRead": _sarif_files_not_read(result)},
+                    "scanCoverage": {
+                        "filesNotRead": _sarif_files_not_read(result),
+                        "narrowedByRepoConfig": _sarif_narrowing(result),
+                    },
                 },
             }
         ],
@@ -1505,7 +1548,8 @@ def baseline(
         loc = f"{f.display_path}:{f.line_number or '?'}"
         _print_line(f"  [{f.category.value.upper()}] {f.rule_id}  {loc}  ({f.confidence:.0%})")
 
-    below = result.counts["suppressed"]
+    # A finding a suppression list set aside is not a low-confidence finding.
+    below = sum(1 for f in result.suppressed if suppressing_option(f) is None)
     if below:
         print(
             f"\n{below} low-confidence finding(s) were not baselined (below threshold). "
@@ -1735,11 +1779,12 @@ _CLEAN_REFUSAL_NOTICE: dict[StaleRefusal, tuple[str, tuple[str, ...]]] = {
     StaleRefusal.ORG_HINTS_NARROWED: (
         "the org config added structured_pii false-positive hints",
         (
-            "A cell matching one of these terms is skipped before any finding is built",
-            "for it, so an entry covering that value reads as stale while the value is",
-            "still in the repository. The hint list accumulates across config layers,",
-            "so this repository cannot take a term back — run 'zeppelin clean' without",
-            "--org-config to evaluate stale entries. Other removals were unaffected.",
+            "A value matching one of these terms is set aside as suppressed and is not",
+            "among the findings stale entries are judged from, so an entry covering it",
+            "reads as stale while the value is still in the repository. The hint list",
+            "accumulates across config layers, so this repository cannot take a term",
+            "back — run 'zeppelin clean' without --org-config to evaluate stale entries.",
+            "Other removals were unaffected.",
         ),
     ),
     StaleRefusal.ORG_PLUGIN_CONFIG_NARROWED: (
@@ -2149,6 +2194,9 @@ def _finding_to_dict(finding: Finding) -> dict:
         d["allow_source"] = finding.allow_source.value
     if finding.original_confidence is not None:
         d["original_confidence"] = finding.original_confidence
+    option = suppressing_option(finding)
+    if option is not None:
+        d["suppressed_by"] = option
     return d
 
 

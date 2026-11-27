@@ -4,10 +4,13 @@ Orchestrates the full scan: plugin loading, execution, deduplication,
 allow-list resolution, confidence filtering, and TLP classification.
 """
 
+import fnmatch
 import logging
 import os
+import re
 import stat
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +24,7 @@ from zeppelin.cache import (
     compute_file_hash,
     is_cache_file,
 )
-from zeppelin.config import ZeppelinConfig, symlink_on_named_path
+from zeppelin.config import ZeppelinConfig, suppressing_option, symlink_on_named_path
 from zeppelin.fileutil import UNREADABLE, is_regular_file, open_regular, record_unread
 from zeppelin.gitutil import file_at_commit
 from zeppelin.models import (
@@ -29,9 +32,11 @@ from zeppelin.models import (
     Category,
     FileNotRead,
     Finding,
+    NarrowedOption,
     PluginError,
     PluginSkip,
     ScanContext,
+    ScanNarrowing,
     ScanResult,
     TLPLevel,
     TrustLevel,
@@ -133,6 +138,47 @@ class SymlinkRefusedError(ValueError):
     for a scan that did not run. Raised before any side effect: no cache read
     or write, no plugin load.
     """
+
+
+# The plugins that read ScanContext.scan_history.
+_HISTORY_PLUGINS = frozenset({"gitleaks"})
+
+
+class _OtherExcludes:
+    """The exclude patterns in effect that are not the repository's own.
+
+    Used to tell, for a file the full pattern set excludes, whether it would
+    have been scanned without the repository's patterns. That is asked for
+    every excluded file, so ``may_match`` first rules a file out by its name:
+    a pattern can only match a path whose last segment matches the pattern's
+    last segment that is not ``**``. (A trailing ``**`` that took in the file
+    name would have matched the directory above it, and the walk does not
+    look into a directory these patterns wholly exclude.)
+    """
+
+    def __init__(self, patterns: list[str]) -> None:
+        self.patterns = patterns
+        tails: list[str] | None = []
+        for pattern in patterns:
+            segments = pattern.strip("/").split("/")
+            while segments and segments[-1] == "**":
+                segments.pop()
+            if not segments:
+                # "**" matches every path.
+                tails = None
+                break
+            tails.append(fnmatch.translate(os.path.normcase(segments[-1])))
+        self._names = None if tails is None else re.compile("|".join(tails) or r"(?!)")
+
+    def may_match(self, name: str) -> bool:
+        """Whether a pattern can match a path that ends in the file name *name*."""
+        if self._names is None or self._names.match(os.path.normcase(name)):
+            return True
+        if name.isascii():
+            return False
+        # A name that is not valid UTF-8 is also matched in its printable spelling.
+        shown = escape_undecodable(name)
+        return shown != name and self._names.match(os.path.normcase(shown)) is not None
 
 
 class Scanner:
@@ -253,6 +299,8 @@ class Scanner:
         # eviction would wipe entries a later full scan still needs — even when
         # the target list happens to name the scan root itself).
         explicit_file_set = single_file_mode or changed_files is not None or targets is not None
+        # Files that only the repository's own exclude patterns keep out of this scan.
+        own_excluded: set[str] = set()
         if single_file_mode:
             single_file = root
             root = project_root.resolve() if project_root is not None else single_file.parent
@@ -264,18 +312,21 @@ class Scanner:
             # symlinked directory, so nothing outside the tree, no FIFO, special
             # or missing path reaches the readers.
             patterns = self._build_exclude_patterns()
+            other = self._other_excludes()
+            files = []
+            for rel in changed_files:
+                if not self._is_excluded(rel.as_posix(), patterns):
+                    if _regular_file_in_tree(root, rel):
+                        files.append(rel)
+                elif (
+                    other is not None
+                    and not self._is_excluded(rel.as_posix(), other.patterns)
+                    and _regular_file_in_tree(root, rel)
+                ):
+                    own_excluded.add(rel.as_posix())
             # sorted() to match _discover_files' deterministic ordering (git
             # diff output order is otherwise carried through unchanged).
-            files = self._without_own_files(
-                root,
-                cache_file_errors,
-                sorted(
-                    rel
-                    for rel in changed_files
-                    if not self._is_excluded(rel.as_posix(), patterns)
-                    and _regular_file_in_tree(root, rel)
-                ),
-            )
+            files = self._without_own_files(root, cache_file_errors, sorted(files))
         elif targets is not None:
             # Explicit-target mode. Named regular files enter the set directly
             # (no exclude filtering, mirroring single-file mode); named
@@ -296,18 +347,27 @@ class Scanner:
                 _progress("Discovering files...")
                 with _phase("discovery"):
                     for directory in target_dirs:
-                        walked.update(self._discover_files(root, start=directory))
+                        walked.update(
+                            self._discover_files(root, start=directory, own_excluded=own_excluded)
+                        )
                     walked = set(self._without_own_files(root, cache_file_errors, sorted(walked)))
             # A set, then sorted: overlap between a named file and a named
             # ancestor directory collapses, and argument order cannot change
             # the file list or its order.
             files = sorted(named_files | walked)
+            # A file named as a target is scanned whatever the patterns say.
+            own_excluded -= {named.as_posix() for named in named_files}
         else:
             _progress("Discovering files...")
             with _phase("discovery"):
                 files = self._without_own_files(
-                    root, cache_file_errors, self._discover_files(root)
+                    root,
+                    cache_file_errors,
+                    self._discover_files(root, own_excluded=own_excluded),
                 )
+
+        # A real allow or cache file is left out whatever the patterns say.
+        files_excluded = sum(1 for rel in own_excluded if not self._is_own_file(root, rel))
 
         # History is scanned when the scan walked the root itself, or for a
         # diff scan over its own commits; a single-file or explicit-target scan
@@ -331,6 +391,7 @@ class Scanner:
                 plugins_ran=plugins_ran,
                 plugins_skipped=plugins_skipped,
                 scanned_file_count=len(files),
+                narrowing=self._narrowing(files_excluded, False, [], []),
             )
 
         # Load cache (unless disabled)
@@ -348,6 +409,7 @@ class Scanner:
         # of those names always comes from the pipeline.
         discard_reserved(findings)
         mark_secret_lines(findings)
+        findings, list_suppressed = self._split_list_suppressed(findings)
 
         # Evict entries for files that no longer exist (skip when an explicit
         # file set was supplied — single-file or diff mode — because the list is
@@ -381,6 +443,7 @@ class Scanner:
         with _phase("classification"):
             active, suppressed = self._filter_by_confidence(findings)
             tlp_level = self._classify(active)
+        suppressed.extend(list_suppressed)
 
         total_seconds = time.perf_counter() - scan_start
 
@@ -399,6 +462,12 @@ class Scanner:
             pre_dedup_findings=pre_dedup_findings,
             scanned_file_count=len(files),
             files_not_read=files_not_read,
+            narrowing=self._narrowing(
+                files_excluded,
+                context.scan_history and not _HISTORY_PLUGINS.isdisjoint(plugins_ran),
+                plugins_ran,
+                suppressed,
+            ),
         )
 
     @staticmethod
@@ -439,7 +508,9 @@ class Scanner:
             )
         return resolved
 
-    def _discover_files(self, root: Path, start: Path | None = None) -> list[Path]:
+    def _discover_files(
+        self, root: Path, start: Path | None = None, own_excluded: set[str] | None = None
+    ) -> list[Path]:
         """Walk the repo and return relative paths, respecting exclude_paths.
 
         Walks top-down and prunes wholly-excluded directory subtrees in place
@@ -455,8 +526,22 @@ class Scanner:
         because exclude patterns are written against the project frame and
         matching them against subdirectory-relative paths would silently change
         which files a pattern covers.
+
+        ``own_excluded`` collects the paths of the regular files that only the
+        repository's own exclude patterns keep out (see ``_OtherExcludes``).
+        Only then is a wholly-excluded subtree looked into, and only one that
+        no other pattern wholly excludes: it is enumerated, never read.
         """
         patterns = self._build_exclude_patterns()
+        other = self._other_excludes() if own_excluded is not None else None
+        if other is not None and start is not None and start != root:
+            # The walk does not pass the directories above its start.
+            above = start.relative_to(root).parts
+            if any(
+                self._dir_prunable("/".join(above[:depth]), other.patterns)
+                for depth in range(1, len(above) + 1)
+            ):
+                other = None
         files: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(root if start is None else start):
             rel_dir = Path(dirpath).relative_to(root)
@@ -470,6 +555,12 @@ class Scanner:
             for d in dirnames:
                 rel_d = f"{base}/{d}" if base else d
                 if self._dir_prunable(rel_d, patterns):
+                    if (
+                        other is not None
+                        and not self._dir_prunable(rel_d, other.patterns)
+                        and not os.path.islink(os.path.join(dirpath, d))
+                    ):
+                        self._count_excluded_tree(root, rel_d, other, own_excluded)
                     continue
                 if os.path.islink(os.path.join(dirpath, d)):
                     logger.debug("Skipping symbolic link: %s", escape_undecodable(rel_d))
@@ -480,6 +571,12 @@ class Scanner:
             for name in filenames:
                 relative = f"{base}/{name}" if base else name
                 if self._is_excluded(relative, patterns):
+                    if (
+                        other is not None
+                        and not self._other_excludes_file(relative, name, other)
+                        and is_regular_file(Path(dirpath, name))
+                    ):
+                        own_excluded.add(relative)
                     continue
                 # Regular files only, checked without following symlinks: a
                 # symlink may point outside the tree (or at an excluded file
@@ -495,6 +592,106 @@ class Scanner:
                     continue
                 files.append(Path(relative))
         return sorted(files)
+
+    def _other_excludes(self) -> "_OtherExcludes | None":
+        """The exclude patterns in effect without the repository's own, or None if it has none.
+
+        An own pattern is taken out once per time the repository lists it: the
+        same text as a default exclude, or given again with ``--exclude``,
+        stays in effect from that other source.
+        """
+        own = Counter(self._config.repo_narrowing.exclude_paths)
+        if not own:
+            return None
+        others: list[str] = []
+        for pattern in self._config.exclude_paths:
+            if own[pattern] > 0:
+                own[pattern] -= 1
+            else:
+                others.append(pattern)
+        if self._config.use_default_excludes:
+            others.extend(DEFAULT_EXCLUDES)
+        return _OtherExcludes(others)
+
+    def _other_excludes_file(self, relative: str, name: str, other: "_OtherExcludes") -> bool:
+        """Whether a pattern other than the repository's own excludes the file *relative*.
+
+        Only valid for a file in a directory that no pattern of *other* wholly
+        excludes, which is what lets the name test rule most files out.
+        """
+        return other.may_match(name) and self._is_excluded(relative, other.patterns)
+
+    def _count_excluded_tree(
+        self, root: Path, rel_dir: str, other: "_OtherExcludes", found: set[str]
+    ) -> None:
+        """Add to *found* the regular files under *rel_dir* that no pattern of *other* excludes.
+
+        *rel_dir* is a directory the repository's own patterns wholly exclude.
+        Directory entries only: no file is opened or stat-ed, and a
+        subdirectory that *other* wholly excludes is not entered.
+        """
+        pending = [rel_dir]
+        while pending:
+            current = pending.pop()
+            try:
+                entries = os.scandir(root / current)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    relative = f"{current}/{entry.name}"
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if not self._dir_prunable(relative, other.patterns):
+                                pending.append(relative)
+                        elif entry.is_file(
+                            follow_symlinks=False
+                        ) and not self._other_excludes_file(relative, entry.name, other):
+                            found.add(relative)
+                    except OSError:
+                        continue
+
+    def _narrowing(
+        self,
+        files_excluded: int,
+        history_scanned: bool,
+        plugins_ran: list[str],
+        suppressed: list[Finding],
+    ) -> ScanNarrowing:
+        """What the repository's configuration narrowed in this scan.
+
+        Made from the record of the configuration, minus what changed nothing
+        here: a plugin that ran after all, the options and detectors of a
+        plugin that did not run, the cache option when no cache was read.
+        """
+        repo = self._config.repo_narrowing
+        ran = set(plugins_ran)
+        options: list[NarrowedOption] = []
+        # History paths are filtered by the same patterns and cannot be counted.
+        other = self._other_excludes()
+        adds_a_pattern = other is not None and not set(repo.exclude_paths) <= set(other.patterns)
+        if files_excluded or (history_scanned and adds_a_pattern):
+            options.append(NarrowedOption("exclude_paths", "added"))
+        plugins_disabled = tuple(name for name in repo.plugins_disabled if name not in ran)
+        for entry in repo.options:
+            if entry.option == "plugins.enabled":
+                applies = bool(plugins_disabled)
+            elif entry.option == "cache":
+                applies = self._cache_mode in ("auto", "read-only")
+            else:
+                applies = entry.plugin is None or entry.plugin in ran
+            if applies:
+                options.append(entry)
+        narrowed = {entry.option for entry in options}
+        return ScanNarrowing(
+            files_excluded=files_excluded,
+            plugins_disabled=plugins_disabled,
+            detectors_disabled={
+                plugin: names for plugin, names in repo.detectors_disabled if plugin in ran
+            },
+            findings_suppressed=sum(1 for f in suppressed if suppressing_option(f) in narrowed),
+            options=tuple(options),
+        )
 
     def _without_own_files(
         self, root: Path, cache_file_errors: list[tuple[Path, str]], files: list[Path]
@@ -527,6 +724,14 @@ class Scanner:
                     continue
             kept.append(rel)
         return kept
+
+    def _is_own_file(self, root: Path, rel: str) -> bool:
+        """Whether *rel* is a Zeppelin file that a scan leaves out for what it is."""
+        is_own = OWN_FILES.get(rel.rsplit("/", 1)[-1])
+        if is_own is None or not self._config.use_default_excludes:
+            return False
+        data = _read_regular(root / rel)
+        return data is not None and is_own(data)
 
     def _cache_file_remedy(self, rel: Path) -> str:
         """What happens to, or is to be done with, a cache-named file that is not a cache."""
@@ -826,6 +1031,31 @@ class Scanner:
             for fp, reasons in sorted(not_read.items())
         ]
         return all_findings, timings, errors, files_not_read
+
+    def _split_list_suppressed(
+        self, findings: list[Finding]
+    ) -> tuple[list[Finding], list[Finding]]:
+        """Split off the findings a plugin marked as suppressed by a suppression list.
+
+        Returns the other findings and the marked ones, the latter with trust
+        level SUPPRESSED and one per id. Done before any deduplication: a
+        marked finding must never win over another plugin's unmarked finding
+        of the same value, which may even share its id (gitleaks and
+        secrets_regex have rule ids in common). A marked finding whose id an
+        unmarked finding has is dropped, so ids stay unique in the result.
+        """
+        marked = [f for f in findings if suppressing_option(f) is not None]
+        if not marked:
+            return findings, []
+        kept = [f for f in findings if suppressing_option(f) is None]
+        kept_ids = {f.id for f in kept}
+        by_id: dict[str, Finding] = {}
+        for finding in marked:
+            if finding.id not in kept_ids:
+                by_id.setdefault(finding.id, finding)
+        for finding in by_id.values():
+            finding.trust_level = TrustLevel.SUPPRESSED
+        return kept, list(by_id.values())
 
     def _deduplicate(self, findings: list[Finding]) -> list[Finding]:
         """Remove duplicate findings (same id from overlapping plugins).

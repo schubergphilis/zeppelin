@@ -21,6 +21,7 @@ from zeppelin.models import (
     ScanResult,
     TrustLevel,
     files_not_read_summary,
+    narrowing_summary,
 )
 from zeppelin.plugins.base import registry
 
@@ -88,8 +89,12 @@ def build_result_json(
         "plugin_errors": [{"name": error.name} for error in result.plugin_errors],
         "summary": _build_summary(result),
         "by_category": _build_by_category(result),
-        # Counts only: this payload never carries a file path.
-        "scan_coverage": {"files_not_read": files_not_read_summary(result.files_not_read)},
+        # Counts and names only: this payload never carries a file path or a
+        # value of the repository's configuration.
+        "scan_coverage": {
+            "files_not_read": files_not_read_summary(result.files_not_read),
+            "narrowed_by_repo_config": narrowing_summary(result.narrowing),
+        },
     }
     if scan_mode == "diff":
         payload["base_ref"] = base_ref

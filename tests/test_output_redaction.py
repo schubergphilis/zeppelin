@@ -271,8 +271,14 @@ def _write_repo(root: Path) -> None:
     # and the metadata keys written there show up in the output. (The hint
     # word itself is configuration and is logged at -v, so the needle for
     # this person is the first name.)
+    # And one for structured_pii, whose finding for the value below is
+    # returned marked (reported as suppressed) with the option's key set.
     (root / ".zeppelin.toml").write_text(
         '[plugins.presidio_pii]\nfalse_positive_hints = ["bakker"]\n'
+        '[plugins.structured_pii]\nfalse_positive_hints = ["fictitious"]\n'
+    )
+    (root / "config" / "vendor.json").write_text(
+        json.dumps({"account_owner": {"full_name": "Fictitious Holdings"}}, indent=2) + "\n"
     )
     (root / "config" / "contact.json").write_text(
         json.dumps(
@@ -813,7 +819,14 @@ class TestEveryEmittedKeyIsDeclared:
             "file_attribution": "ambiguous-file-name",
             "file_attribution_candidates": ["conf\\xe8.env", "conf\\xe9.env"],
         }
-        emitted = set(finding.metadata)
+        report = tmp_path / "report.json"
+        report.write_text(
+            json.dumps([{"RuleID": "generic-api-key", "File": "a.env", "Secret": "CHANGEME"}])
+        )
+        (placeholder,) = plugin._parse_report(report, tmp_path, returncode=1)
+        assert public_metadata(placeholder)["suppress_placeholder_values"] is True
+
+        emitted = set(finding.metadata) | set(placeholder.metadata)
         for copy in flagged:
             emitted |= set(copy.metadata)
             assert public_metadata(copy) == {

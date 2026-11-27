@@ -12165,3 +12165,82 @@ class TestResultsScreenFilesNotReadLine:
         assert shown
         assert text == "1 file not read: 1 binary"
         assert "TLP: GREEN" in status and "0 active" in status
+
+
+class TestResultsScreenNarrowingLine:
+    """SPEC tui/scan-results-narrowing-line."""
+
+    def _notes(self, result: ScanResult) -> dict[str, tuple[bool, str]]:
+        from textual.app import App
+        from textual.widgets import Static
+
+        class _DriverApp(App):
+            def on_mount(self) -> None:
+                self.push_screen(ResultsScreen(Path("/tmp"), ZeppelinConfig(), result))
+
+        async def _test():
+            app = _DriverApp()
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                shown = {}
+                for name in ("scan-narrowing-note", "files-not-read-note", "status-bar"):
+                    widget = app.screen.query_one(f"#{name}", Static)
+                    shown[name] = (bool(widget.display), str(widget.render()))
+                banner = app.screen.query_one("#skipped-plugins-warning", Static)
+                shown["skipped-plugins-warning"] = (bool(banner.display), str(banner.render()))
+                return shown
+
+        return _run(_test())
+
+    @staticmethod
+    def _narrowing(files: int, plugins: tuple[str, ...] = ()):
+        from zeppelin.models import NarrowedOption, ScanNarrowing
+
+        options = [NarrowedOption("exclude_paths", "added")]
+        if plugins:
+            options.append(NarrowedOption("plugins.enabled", "removed"))
+        return ScanNarrowing(
+            files_excluded=files, plugins_disabled=plugins, options=tuple(options)
+        )
+
+    def test_line_shown(self):
+        result = ScanResult(
+            tlp_level=TLPLevel.AMBER,
+            findings=[_finding()],
+            narrowing=self._narrowing(12, ("gitleaks",)),
+        )
+        shown, text = self._notes(result)["scan-narrowing-note"]
+        assert shown
+        assert (
+            text
+            == "Scan narrowed by 2 settings of .zeppelin.toml: 12 files excluded, 1 plugin off"
+        )
+
+    def test_no_line_when_nothing_was_narrowed(self):
+        result = ScanResult(tlp_level=TLPLevel.AMBER, findings=[_finding()])
+        shown, _text = self._notes(result)["scan-narrowing-note"]
+        assert not shown
+
+    def test_line_shown_without_findings(self):
+        result = ScanResult(tlp_level=TLPLevel.GREEN, narrowing=self._narrowing(1))
+        notes = self._notes(result)
+        assert notes["scan-narrowing-note"] == (
+            True,
+            "Scan narrowed by 1 setting of .zeppelin.toml: 1 file excluded",
+        )
+        assert "TLP: GREEN" in notes["status-bar"][1] and "0 active" in notes["status-bar"][1]
+
+    def test_line_next_to_the_other_notes(self):
+        from zeppelin.models import FileNotRead, PluginSkip
+
+        result = ScanResult(
+            tlp_level=TLPLevel.AMBER,
+            findings=[_finding()],
+            plugins_skipped=[PluginSkip("gitleaks", "config")],
+            files_not_read=[FileNotRead("logo.png", "binary", ("regex_pii",))],
+            narrowing=self._narrowing(1, ("gitleaks",)),
+        )
+        notes = self._notes(result)
+        assert notes["skipped-plugins-warning"][0]
+        assert notes["scan-narrowing-note"][0]
+        assert notes["files-not-read-note"] == (True, "1 file not read: 1 binary")

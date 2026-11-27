@@ -254,6 +254,8 @@ enabled = ["regex_pii", "secrets_regex", "gitleaks"]
 high = 0.85
 ```
 
+A file like this one reduces what a scan reports, so the report says so on one line above the TLP line, for example `Scan narrowed by 3 settings of .zeppelin.toml: 1 file excluded, 4 plugins off (--verbose lists them)`. See [USERMANUAL.md](USERMANUAL.md#what-the-repositorys-configuration-narrowed) for what counts.
+
 ## Install Gitleaks for secret detection
 
 The built-in `secrets_regex` plugin detects connection strings, passwords in URLs, private keys, JWTs, hardcoded passwords, AWS access keys, and GitHub PATs with no external dependencies.
@@ -286,7 +288,7 @@ zeppelin scan . -v
 ## Show or hide specific trust levels
 
 ```bash
-# Show SUPPRESSED findings (below the low confidence threshold)
+# Show SUPPRESSED findings (below the low confidence threshold, or set aside by a plugin's suppression list)
 zeppelin scan . --show-suppressed
 
 # Hide LOW-trust findings from the terminal table (display filter only — TLP unaffected)

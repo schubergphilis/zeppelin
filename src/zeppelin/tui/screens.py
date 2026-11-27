@@ -23,13 +23,14 @@ from textual.widgets import (
 
 from zeppelin.allow_entries import AllowEntry, NotAnAllowFileError
 from zeppelin.allowlist import apply_allow_list
-from zeppelin.config import ZeppelinConfig
+from zeppelin.config import ZeppelinConfig, suppressing_option
 from zeppelin.models import (
     Finding,
     ScanResult,
     TLPLevel,
     TrustLevel,
     format_files_not_read,
+    format_narrowing,
     format_skipped_plugins,
 )
 from zeppelin.pathutil import escape_undecodable, printable_path, terminal_safe
@@ -89,6 +90,11 @@ def _summary_line(result: ScanResult) -> str:
         f"{counts['allowed']} accepted, "
         f"{counts['suppressed']} suppressed"
     )
+
+
+def _below_threshold(suppressed: list[Finding]) -> list[Finding]:
+    """The suppressed findings an allow entry can cover: not those a suppression list set aside."""
+    return [f for f in suppressed if suppressing_option(f) is None]
 
 
 def _finding_in_scope(finding: Finding, scope_path: str | None) -> bool:
@@ -496,6 +502,14 @@ class ResultsScreen(ZeppelinScreen):
         display: none;
     }
 
+    #scan-narrowing-note {
+        dock: top;
+        height: auto;
+        padding: 0 1;
+        color: $text-muted;
+        display: none;
+    }
+
     #files-not-read-note {
         dock: top;
         height: auto;
@@ -661,6 +675,7 @@ class ResultsScreen(ZeppelinScreen):
         yield Static(literal(*status_text.split("\n")), id="status-bar", classes=tlp_class)
         yield Static("", id="allow-error-warning")
         yield Static("", id="skipped-plugins-warning")
+        yield Static("", id="scan-narrowing-note")
         yield Static("", id="files-not-read-note")
 
         if self._sorted_findings:
@@ -681,6 +696,11 @@ class ResultsScreen(ZeppelinScreen):
             banner = self.query_one("#skipped-plugins-warning", Static)
             banner.update(literal(f"⚠ {format_skipped_plugins(self.result.plugins_skipped)}"))
             banner.display = True
+
+        if self.result.narrowing:
+            note = self.query_one("#scan-narrowing-note", Static)
+            note.update(literal(format_narrowing(self.result.narrowing)))
+            note.display = True
 
         if self.result.files_not_read:
             note = self.query_one("#files-not-read-note", Static)
@@ -1811,7 +1831,7 @@ class AllowListManagementScreen(ZeppelinScreen):
         mark_stale_entries(
             self._entries,
             self.result.findings,
-            self.result.suppressed,
+            _below_threshold(self.result.suppressed),
             self.scan_path,
         )
 
@@ -2281,7 +2301,10 @@ class AllowListManagementScreen(ZeppelinScreen):
             # adding a missing reason can make an INVALID entry live, and its
             # coverage, stale mark and the warning line must say so.
             mark_stale_entries(
-                [entry], self.result.findings, self.result.suppressed, self.scan_path
+                [entry],
+                self.result.findings,
+                _below_threshold(self.result.suppressed),
+                self.scan_path,
             )
             self._refresh_allow_warning()
             self._rebuild_table()

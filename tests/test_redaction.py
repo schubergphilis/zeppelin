@@ -432,9 +432,10 @@ class TestDeclaredPublicKeys:
                     "file_attribution_candidates",
                     "fingerprint",
                     "gitleaks_rule",
+                    "suppress_placeholder_values",
                 },
             ),
-            ("structured_pii", {"co_occurrence_applied", "pii_dataset"}),
+            ("structured_pii", {"co_occurrence_applied", "false_positive_hints", "pii_dataset"}),
             (
                 "presidio_pii",
                 {
