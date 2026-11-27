@@ -7,10 +7,10 @@ repos:
         entry: ruff check ./src ./tests ./scripts
         language: system
         pass_filenames: false
-        files: ^(src|tests|scripts)/|^pyproject\.toml$
+        files: ^(src|tests|scripts)/|^(pyproject|\.?ruff)\.toml$
       - id: ruff-format
         name: ruff format --check
         entry: ruff format --check ./src ./tests ./scripts
         language: system
         pass_filenames: false
-        files: ^(src|tests|scripts)/|^pyproject\.toml$
+        files: ^(src|tests|scripts)/|^(pyproject|\.?ruff)\.toml$
