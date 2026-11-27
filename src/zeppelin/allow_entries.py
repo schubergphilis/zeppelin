@@ -705,6 +705,11 @@ def _with_reason(entry: AllowEntry, new_reason: str) -> tuple[str, dict[str, obj
     for candidate in _reason_rewrites(text, entry.index_in_file, raw.get("reason"), new_reason):
         if _rewrite_damage(candidate, expected) is None:
             return candidate, edited
+    if "reason" not in raw and any(isinstance(value, dict) for value in raw.values()):
+        raise ValueError(
+            "it ends in a sub-table, so a reason added after its last line "
+            f"would not be the entry's own; add a reason to {where} by hand"
+        )
     raise ValueError(f"its reason could not be set in place; correct {where} by hand")
 
 
