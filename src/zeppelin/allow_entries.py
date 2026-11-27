@@ -33,7 +33,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from zeppelin.allowlist import ALLOW_NOT_AN_ARRAY, entry_covers, entry_validity_error
+from zeppelin.allowlist import (
+    ALLOW_FILENAME,
+    NOT_AN_ALLOW_FILE,
+    entry_covers,
+    entry_validity_error,
+    read_allow_file,
+)
 from zeppelin.models import Finding
 from zeppelin.pathutil import excludes_whole_tree
 from zeppelin.redaction import mask
@@ -89,8 +95,9 @@ def load_allow_entries_with_errors(
 ) -> tuple[list[AllowEntry], list[tuple[Path, str]]]:
     """Load allow entries and the parse errors of the files that were skipped.
 
-    Returns ``(entries, errors)`` where *errors* holds ``(file, message)`` for
-    every ``.zeppelin-allow`` that could not be parsed. A caller that edits
+    Returns ``(entries, errors)`` where *errors* holds ``(file, reason)`` for
+    every ``.zeppelin-allow`` that is not an allow file (see
+    ``allowlist.parse_allow_file``). A caller that edits
     allow files needs those files named rather than silently absent: rewriting
     a file whose contents were never read would destroy entries it never saw.
 
@@ -102,18 +109,10 @@ def load_allow_entries_with_errors(
     entries: list[AllowEntry] = []
     errors: list[tuple[Path, str]] = []
     for allow_file in iter_allow_files(root, exclude_patterns):
-        try:
-            with open(allow_file, "rb") as f:
-                data = tomllib.load(f)
-        except Exception as exc:
-            logger.warning("Failed to parse %s, skipping", allow_file)
-            errors.append((allow_file, str(exc)))
-            continue
-
-        allow_list = data.get("allow", [])
-        if not isinstance(allow_list, list):
-            logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
-            errors.append((allow_file, ALLOW_NOT_AN_ARRAY))
+        allow_list, problem = read_allow_file(allow_file)
+        if problem is not None:
+            logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
+            errors.append((allow_file, problem))
             continue
 
         try:
@@ -169,9 +168,8 @@ def iter_allow_files(root: Path, exclude_patterns: Sequence[str] = ()) -> Iterat
     in it would read as stale, and a vendored tree is not ours to rewrite in
     any case.
 
-    The allow file's directory is the unit of that test, not the file itself —
-    the default excludes name ``.zeppelin-allow`` (its match values are
-    sensitive), so the file's own path always matches.
+    The allow file's directory is the unit of that test, not the file itself:
+    a scan leaves an allow file out whatever the globs say.
 
     A file whose real path lies outside *root* is skipped. Writes follow a
     symlink to its target, so a link pointing out of the tree would have
@@ -179,7 +177,7 @@ def iter_allow_files(root: Path, exclude_patterns: Sequence[str] = ()) -> Iterat
     named only the path inside the root.
     """
     resolved_root = root.resolve()
-    for allow_file in sorted(root.rglob(".zeppelin-allow")):
+    for allow_file in sorted(root.rglob(ALLOW_FILENAME)):
         relative_dir = allow_file.parent.relative_to(root).as_posix()
         if relative_dir != "." and excludes_whole_tree(relative_dir, exclude_patterns):
             continue
@@ -348,6 +346,22 @@ def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
     return newline.join(lines) + newline
 
 
+class NotAnAllowFileError(ValueError):
+    """Raised instead of appending to an existing file that is not an allow file."""
+
+
+def append_refusal(allow_file: Path) -> str | None:
+    """Why no entry may be appended to *allow_file*, or ``None`` when one may.
+
+    An existing file that is not an allow file takes no entry: none of its
+    entries is used, and the file is scanned, so an appended entry would
+    suppress nothing and its ``match`` would be reported as a new finding.
+    """
+    if not allow_file.is_file():
+        return None
+    return read_allow_file(allow_file)[1]
+
+
 def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> None:
     """Append ``[[allow]]`` entries to *allow_file*, creating it if absent.
 
@@ -360,10 +374,16 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     line, using the file's line ending (CRLF if it already uses CRLF). The
     whole addition is encoded before the file is opened, so a value that
     cannot be encoded raises without leaving a partial entry behind.
+
+    Raises :class:`NotAnAllowFileError`, writing nothing, when *allow_file*
+    exists and is not an allow file (see :func:`append_refusal`).
     """
     entries = list(entries)
     if not entries:
         return
+    problem = append_refusal(allow_file)
+    if problem is not None:
+        raise NotAnAllowFileError(f"{allow_file} is not a Zeppelin allow file: {problem}")
 
     existing = allow_file.read_bytes() if allow_file.is_file() else b""
     newline = "\r\n" if b"\r\n" in existing else "\n"
@@ -388,22 +408,14 @@ def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
     Used to avoid appending an entry that is already there. Only entries the
     scanner would apply are returned (see :func:`entry_validity_error`); a
     malformed entry does not make a finding "already covered". A missing file
-    yields an empty set; an unreadable or unparseable one is logged and also
-    yields an empty set, so the caller appends rather than fails.
+    yields an empty set, and so does one that is not an allow file, so the
+    caller appends rather than fails.
     """
     if not allow_file.is_file():
         return set()
-    try:
-        with open(allow_file, "rb") as f:
-            data = tomllib.load(f)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError):
-        logger.warning(
-            "Could not parse %s — existing entries will not be de-duplicated", allow_file
-        )
-        return set()
-    allow_list = data.get("allow", [])
-    if not isinstance(allow_list, list):
-        logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
+    allow_list, problem = read_allow_file(allow_file)
+    if problem is not None:
+        logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
         return set()
     keys: set[tuple[str, str]] = set()
     for e in allow_list:

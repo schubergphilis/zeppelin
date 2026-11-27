@@ -14,10 +14,11 @@ are UNIONed — both apply, neither replaces the other. Org matches take
 precedence over repo matches so the org-level provenance survives.
 
 ``entry_covers`` is the single authority for which findings an allow entry
-applies to, and ``entry_validity_error`` for whether an entry is structurally
-usable at all. Resolution here is defined by both, and every other consumer
-(allow-file cleanup, the TUI's allow-list screen) must call them rather than
-re-deriving the rules.
+applies to, ``entry_validity_error`` for whether an entry is structurally
+usable at all, and ``parse_allow_file`` for whether a file is an allow file.
+Resolution here is defined by all three, and every other consumer (the scan's
+file set, allow-file cleanup, the TUI's allow-list screen) must call them
+rather than re-deriving the rules.
 """
 
 import datetime
@@ -47,6 +48,75 @@ _INLINE_PATTERN = re.compile(
 # wrong shape, and a file whose entries never load must be named, not silently
 # treated as empty.
 ALLOW_NOT_AN_ARRAY = "'allow' is not an array of tables — write [[allow]], not [allow]"
+
+ALLOW_FILENAME = ".zeppelin-allow"
+
+# Completed with the file and the reason ``parse_allow_file`` gives. Loaders log
+# it at info level: each command reports the file once, in its own output.
+NOT_AN_ALLOW_FILE = "%s is not a Zeppelin allow file, so its entries are not used: %s"
+
+_TOML_ERROR_POSITION = re.compile(r"\(at (line \d+, column \d+)\)\Z")
+
+
+def parse_allow_file(data: bytes) -> tuple[list, None] | tuple[None, str]:
+    """Return ``(entries, None)`` when *data* is an allow file, else ``(None, reason)``.
+
+    This is the single authority for "is this a Zeppelin allow file": the scan
+    leaves a ``.zeppelin-allow`` out only when this says yes, and every loader
+    uses the entries of exactly those files. A second copy of the rule would
+    let the scan skip a file whose content no loader treats as allow entries.
+
+    An allow file is UTF-8 TOML whose top level holds nothing but ``allow``,
+    an array. An empty file or one with only comments is an allow file with
+    no entries. The entries are returned raw: whether each is valid is
+    ``entry_validity_error``'s question, so one bad entry does not turn the
+    file into ordinary content.
+
+    The reason never repeats text of the file: a file that is not an allow
+    file is arbitrary content, and a key or a parser message quoting one can
+    be a secret. Nothing in *data* makes this raise.
+    """
+    try:
+        parsed = tomllib.loads(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None, "not UTF-8 text"
+    except tomllib.TOMLDecodeError as exc:
+        position = _TOML_ERROR_POSITION.search(str(exc))
+        return None, f"invalid TOML at {position.group(1)}" if position else "invalid TOML"
+    except Exception:
+        # tomllib recurses on nested arrays and tables.
+        return None, "invalid TOML"
+    others = [key for key in parsed if key != "allow"]
+    if others:
+        return None, _other_keys_problem(others)
+    entries = parsed.get("allow", [])
+    if not isinstance(entries, list):
+        return None, ALLOW_NOT_AN_ARRAY
+    return entries, None
+
+
+def _other_keys_problem(keys: list[str]) -> str:
+    """Say how many top-level keys other than ``allow`` a file holds.
+
+    Only the number: a key of such a file can be a credential, and masked
+    output shows no character of one.
+    """
+    noun = "1 top-level key" if len(keys) == 1 else f"{len(keys)} top-level keys"
+    return f"{noun} other than 'allow'; an allow file holds only [[allow]] entries"
+
+
+def is_allow_file(data: bytes) -> bool:
+    """Whether *data* is a Zeppelin allow file (see ``parse_allow_file``)."""
+    return parse_allow_file(data)[1] is None
+
+
+def read_allow_file(path: Path) -> tuple[list, None] | tuple[None, str]:
+    """``parse_allow_file`` for the file at *path*; an unreadable one is not an allow file."""
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return None, f"cannot be read: {exc.strerror or type(exc).__name__}"
+    return parse_allow_file(data)
 
 
 def apply_allow_list(
@@ -193,27 +263,18 @@ def _load_allow_files(root: Path) -> tuple[dict[Path, list[dict]], list[tuple[Pa
     """Load all .zeppelin-allow files under root.
 
     Returns (entries, errors) where entries maps directory (relative to root)
-    to its allow entries, and errors is a list of (file_path, error_message)
-    for files that failed to parse.
+    to its allow entries, and errors is a list of (file_path, reason) for
+    files that are not allow files (see ``parse_allow_file``).
     """
     entries: dict[Path, list[dict]] = {}
     errors: list[tuple[Path, str]] = []
-    for allow_file in sorted(root.rglob(".zeppelin-allow")):
-        try:
-            with open(allow_file, "rb") as f:
-                data = tomllib.load(f)
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-            logger.warning("Failed to parse %s, skipping", allow_file)
-            errors.append((allow_file, str(exc)))
+    for allow_file in sorted(root.rglob(ALLOW_FILENAME)):
+        raw, problem = read_allow_file(allow_file)
+        if problem is not None:
+            logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
+            errors.append((allow_file, problem))
             continue
-
-        if "allow" not in data:
-            continue
-        if not isinstance(data["allow"], list):
-            logger.warning("Skipping %s: %s", allow_file, ALLOW_NOT_AN_ARRAY)
-            errors.append((allow_file, ALLOW_NOT_AN_ARRAY))
-            continue
-        entries[allow_file.parent.relative_to(root)] = _validate_entries(data["allow"], allow_file)
+        entries[allow_file.parent.relative_to(root)] = _validate_entries(raw, allow_file)
     return entries, errors
 
 
@@ -226,21 +287,14 @@ def load_org_allow_file(
     the org layer is a single, flat allow-list. Nested allow files inside the
     org directory are ignored.
     """
-    allow_file = org_config_dir / ".zeppelin-allow"
+    allow_file = org_config_dir / ALLOW_FILENAME
     if not allow_file.is_file():
         return [], []
 
-    try:
-        with open(allow_file, "rb") as f:
-            data = tomllib.load(f)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-        logger.warning("Failed to parse %s, skipping", allow_file)
-        return [], [(allow_file, str(exc))]
-
-    raw = data.get("allow", [])
-    if not isinstance(raw, list):
-        logger.warning("%s: %s, skipping", allow_file, ALLOW_NOT_AN_ARRAY)
-        return [], [(allow_file, ALLOW_NOT_AN_ARRAY)]
+    raw, problem = read_allow_file(allow_file)
+    if problem is not None:
+        logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
+        return [], [(allow_file, problem)]
     return _validate_entries(raw, allow_file), []
 
 

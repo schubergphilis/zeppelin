@@ -13,10 +13,10 @@ from textual.containers import Container, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
-from zeppelin.allow_entries import NewAllowEntry, append_allow_entries
+from zeppelin.allow_entries import NewAllowEntry, append_allow_entries, append_refusal
 from zeppelin.fileutil import decode, open_regular
 from zeppelin.models import AllowSource, Category, Finding
-from zeppelin.pathutil import escape_undecodable, terminal_safe
+from zeppelin.pathutil import escape_undecodable, printable_path, terminal_safe
 from zeppelin.redaction import public_description, public_metadata
 from zeppelin.tui.base import edited, literal, truncate_path
 
@@ -189,6 +189,22 @@ def _compute_scope_options(file_paths: list[str]) -> list[tuple[str | None, str]
 
     options.append((None, "Custom..."))
     return options
+
+
+def append_refusal_notice(allow_file: Path) -> str | None:
+    """The message for refusing to add an entry to *allow_file*, or ``None`` when one may be added.
+
+    Callers check before writing: an entry added to a file that is not an
+    allow file would not be used, and the finding would stay active. The text
+    is terminal-safe; show it with ``markup=False``.
+    """
+    problem = append_refusal(allow_file)
+    if problem is None:
+        return None
+    return terminal_safe(
+        f"{printable_path(allow_file)} is not a Zeppelin allow file, so no entry can be added "
+        f"to it: {problem}. Fix or remove the file first."
+    )
 
 
 def append_allow_entry(
@@ -370,6 +386,10 @@ class FindingInspectorScreen(Screen):
                 return
             reason, target_dir, scope_path = result
             allow_file = target_dir / ".zeppelin-allow"
+            refusal = append_refusal_notice(allow_file)
+            if refusal is not None:
+                self.notify(refusal, title="Not added", severity="error", timeout=10, markup=False)
+                return
             append_allow_entry(
                 allow_file,
                 self.finding.rule_id,

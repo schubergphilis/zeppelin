@@ -24,6 +24,7 @@ from zeppelin.gitutil import (
     GitDiffError,
     GitMetadata,
     changed_files,
+    file_at_commit,
     git_head_sha,
     git_repo_slug,
     git_symbolic_ref,
@@ -473,3 +474,85 @@ class TestChangedFiles:
         result = changed_files(tmp_path, "main")
         for item in result:
             assert isinstance(item, Path)
+
+
+# ---------------------------------------------------------------------------
+# file_at_commit
+# ---------------------------------------------------------------------------
+
+
+@requires_git
+class TestFileAtCommit:
+    """SPEC: shared-gitutil/file-content-at-commit"""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        _init_repo(tmp_path)
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "notes.txt").write_bytes(b"old\r\n\xff")
+        subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "old"], cwd=tmp_path, check=True)
+        old = gitutil.git_head_sha(tmp_path)
+        (tmp_path / "sub" / "notes.txt").write_text("new\n")
+        subprocess.run(["git", "commit", "-q", "-am", "new"], cwd=tmp_path, check=True)
+        return tmp_path, old
+
+    def test_content_of_a_file_in_an_earlier_commit(self, repo):
+        """Scenario: content of a file in an earlier commit — bytes as stored."""
+        root, old = repo
+
+        assert file_at_commit(root / "sub", old, "notes.txt") == b"old\r\n\xff"
+        assert file_at_commit(root, old, "sub/notes.txt") == b"old\r\n\xff"
+        assert file_at_commit(root, gitutil.git_head_sha(root), "sub/notes.txt") == b"new\n"
+
+    def test_no_text_conversion_filter_is_applied(self, repo):
+        root, old = repo
+        (root / ".gitattributes").write_text("*.txt text eol=lf filter=upper\n")
+        subprocess.run(
+            ["git", "config", "filter.upper.smudge", "tr a-z A-Z"], cwd=root, check=True
+        )
+
+        assert file_at_commit(root, old, "sub/notes.txt") == b"old\r\n\xff"
+
+    @pytest.mark.parametrize(
+        ("commit", "path"),
+        [
+            ("0" * 40, "sub/notes.txt"),
+            ("HEAD", "sub/notes.txt"),
+            ("--help", "sub/notes.txt"),
+            ("", "sub/notes.txt"),
+            (None, "missing.txt"),
+            (None, "sub/notes.txt\x00"),
+        ],
+        ids=["unknown-commit", "ref-name", "option", "empty", "missing-path", "nul-in-path"],
+    )
+    def test_unreadable_content_yields_none(self, repo, commit, path):
+        """Scenario: unreadable content yields None."""
+        root, old = repo
+
+        assert file_at_commit(root, old if commit is None else commit, path) is None
+
+    def test_outside_a_git_repository_yields_none(self, tmp_path):
+        assert file_at_commit(tmp_path, "a" * 40, "notes.txt") is None
+
+    def test_a_commit_that_is_not_an_object_name_does_not_run_git(self, tmp_path, monkeypatch):
+        def _no_git(*args, **kwargs):
+            raise AssertionError("git must not be started")
+
+        monkeypatch.setattr(gitutil.subprocess, "run", _no_git)
+
+        assert file_at_commit(tmp_path, "main; rm -rf x", "notes.txt") is None
+
+    def test_a_missing_object_is_not_fetched(self, repo, monkeypatch):
+        root, old = repo
+        seen = {}
+        real_run = subprocess.run
+
+        def _spy(command, **kwargs):
+            seen.update(kwargs.get("env", {}))
+            return real_run(command, **kwargs)
+
+        monkeypatch.setattr(gitutil.subprocess, "run", _spy)
+        file_at_commit(root, old, "sub/notes.txt")
+
+        assert seen["GIT_NO_LAZY_FETCH"] == "1"

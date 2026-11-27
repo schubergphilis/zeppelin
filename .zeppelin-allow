@@ -5407,3 +5407,63 @@ rule_id = 'connection-string'
 match = 'postgres://svc_app:Pw0rdSynth@{HOST}:5432/app'
 path = 'tests/test_cache_hardening.py'
 reason = 'Synthetic test fixture: connection string for the cached-versus-fresh scan comparison'
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "S3cr3t-Pa55w0rd-Synthetic"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "_PASSWORD = \"S3cr3t-Pa55w0rd-Synthetic\""
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "generic-api-key"
+match = "tok-9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "_TOKEN = \"tok-9f8e7d6c5b4a39281706f5e4d3c2b1a0\""
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "_CREDENTIALS = f'db_password"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "db_password\": _PASSWORD,"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "api_token\": _TOKEN})"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "db_password=S3cr3t-Pa55w0rd-Synthetic\":"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "db_password\": _PASSWORD}}}"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"
+
+[[allow]]
+rule_id = "hardcoded-secret"
+match = "GITHUB_TOKEN={token}\\n\")"
+reason = "Synthetic secret value in documentation example or test fixture"
+path = "tests/"

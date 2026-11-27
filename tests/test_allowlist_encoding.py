@@ -253,44 +253,30 @@ class TestAsciiReasonValidation:
 
 
 class TestAppendAllowEntryResilience:
-    """append_allow_entry must not crash when the existing file has bad encoding."""
+    """append_allow_entry adds nothing to a file with bad encoding: it is not an allow file."""
 
-    def test_append_to_file_with_invalid_utf8(self, tmp_path):
-        """Appending to a .zeppelin-allow with cp1252 bytes must not raise."""
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            b'[[allow]]\nrule_id = "old-rule"\nmatch = "old-match"\n'
+            b'reason = "Old reason \x97 not real"\n',
+            b'[[allow]]\nrule_id = "old"\nmatch = "old"\n'
+            b'reason = "\x93reviewed\x94 for \x80100"\n',
+        ],
+        ids=["cp1252-em-dash", "several-bad-bytes"],
+    )
+    def test_append_to_file_with_invalid_utf8_is_refused(self, tmp_path, existing):
+        """SPEC file-writing: append to file with invalid UTF-8 bytes."""
+        from zeppelin.allow_entries import NotAnAllowFileError
         from zeppelin.tui.dialogs import append_allow_entry
 
         allow_file = tmp_path / ".zeppelin-allow"
-        # Write content with cp1252 em dash (byte 0x97) - invalid UTF-8
-        allow_file.write_bytes(
-            b"[[allow]]\n"
-            b'rule_id = "old-rule"\n'
-            b'match = "old-match"\n'
-            b'reason = "Old reason \x97 not real"\n'
-        )
+        allow_file.write_bytes(existing)
 
-        # Must not crash
-        append_allow_entry(allow_file, "email", "dev@example.test", "Test reason")
+        with pytest.raises(NotAnAllowFileError, match="not UTF-8 text"):
+            append_allow_entry(allow_file, "email", "dev@example.test", "Test reason")
 
-        # The new entry must be present and original bytes preserved
-        raw = allow_file.read_bytes()
-        assert b'rule_id = "email"' in raw
-        assert b'reason = "Test reason"' in raw
-        assert b"\x97" in raw  # original bad byte preserved
-
-    def test_append_to_file_with_multiple_bad_bytes(self, tmp_path):
-        """Multiple non-UTF-8 bytes in existing file do not prevent appending."""
-        from zeppelin.tui.dialogs import append_allow_entry
-
-        allow_file = tmp_path / ".zeppelin-allow"
-        # cp1252 curly quotes (0x93, 0x94) and euro sign (0x80)
-        allow_file.write_bytes(
-            b'[[allow]]\nrule_id = "old"\nmatch = "old"\nreason = "\x93reviewed\x94 for \x80100"\n'
-        )
-
-        append_allow_entry(allow_file, "bsn", "123456782", "Test BSN")
-
-        raw = allow_file.read_bytes()
-        assert b'rule_id = "bsn"' in raw
+        assert allow_file.read_bytes() == existing
 
     def test_append_rejects_non_ascii_reason(self, tmp_path):
         """append_allow_entry raises ValueError for non-ASCII reasons."""
@@ -542,7 +528,7 @@ class TestTuiParseErrorWarningBanners:
                 assert warning.display is True
                 text = str(warning.render())
                 assert "1" in text
-                assert "could not be parsed" in text
+                assert "file is not a valid allow file" in text
 
         asyncio.run(_test())
 
@@ -587,6 +573,36 @@ class TestTuiParseErrorWarningBanners:
                 assert warning.display is True
                 text = str(warning.render())
                 assert "2" in text
+
+        asyncio.run(_test())
+
+    def test_banner_for_valid_toml_that_is_not_an_allow_file(self, tmp_path):
+        """SPEC allow-file-recognition: banner for valid TOML that is not an allow file."""
+        import asyncio
+
+        from textual.widgets import Static
+
+        from zeppelin.config import ZeppelinConfig
+        from zeppelin.scanner import Scanner
+
+        (tmp_path / ".zeppelin-allow").write_text(
+            'title = "accepted"\n\n'
+            '[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "Test fixture"\n'
+        )
+        config = ZeppelinConfig(plugins_enabled=["regex_pii"])
+        result = Scanner(config, cache_mode="off").scan(tmp_path)
+        expected = "Warning: 1 .zeppelin-allow file is not a valid allow file"
+
+        async def _test():
+            for app, widget in (
+                (self._make_results_app(tmp_path, result), "#allow-error-warning"),
+                (self._make_allowmgmt_app(tmp_path, result), "#allowmgmt-allow-error-warning"),
+            ):
+                async with app.run_test(headless=True) as pilot:
+                    await pilot.pause()
+                    warning = app.screen.query_one(widget, Static)
+                    assert warning.display is True
+                    assert expected in str(warning.render())
 
         asyncio.run(_test())
 
