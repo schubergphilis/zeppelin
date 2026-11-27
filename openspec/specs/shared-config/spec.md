@@ -32,6 +32,14 @@ The system SHALL raise a configuration error with the file path and parse failur
 
 The system SHALL raise a configuration error with the file path when anything at the `.zeppelin.toml` path of either layer cannot be read as a TOML file (directory, dangling symlink, no permission, not UTF-8).
 
+#### Rule: the repository file is not read through a symbolic link
+
+A `.zeppelin.toml` in the scanned repository that is a symbolic link SHALL NOT be read, whatever it points to (`own-file-no-follow` in `shared-fileutil`). It SHALL be a configuration error, in one line that names the path, says it is a symbolic link and tells the user to replace the link with a regular file; the commands exit 255 as for any configuration error (`scan-exit-codes` in `cli-interface`) rather than run with defaults. The link's target SHALL NOT be opened, so the error never quotes it or names a position in it. Every read of the repository file SHALL follow this rule, including the read before a save (`repo-config-save`) and the re-read for `zeppelin clean`.
+
+The link is repository content: whoever can commit chooses its target, which may lie outside the repository and hold settings nobody reviewed with it. A configuration shared between repositories belongs in the org layer.
+
+The org layer's `.zeppelin.toml` is exempt: the `--org-config` directory is the operator's own path, and a symlink there (to a file that exists) is followed.
+
 #### Scenario: valid TOML is loaded
 
 - GIVEN a project directory containing a syntactically valid `.zeppelin.toml`
@@ -49,6 +57,37 @@ The system SHALL raise a configuration error with the file path when anything at
 - GIVEN a project directory whose `.zeppelin.toml` is not readable, is a directory, or is not valid UTF-8
 - WHEN configuration is loaded
 - THEN a configuration error is raised with a message containing the file path, and the layer is not skipped
+
+#### Scenario: symlinked repository file is a configuration error
+
+- GIVEN a repository with a credential in `real/creds.txt` whose `.zeppelin.toml` is a symlink to a file outside the repository holding `exclude_paths = ["real/**"]`
+- WHEN the user runs `zeppelin scan`
+- THEN the process exits with code 255 and stderr holds one line: `Configuration error: Failed to read <path>/.zeppelin.toml: it is a symbolic link, which is not followed; replace the link with a regular file`
+- AND no TLP level is reported
+
+#### Scenario: any kind of link is refused the same way
+
+- GIVEN a repository whose `.zeppelin.toml` is a symlink to a file inside the repository, a dangling symlink, a symlink to a directory, or a symlink to another symlink
+- WHEN configuration is loaded
+- THEN the same configuration error is raised
+
+#### Scenario: the link's target is not quoted
+
+- GIVEN a repository whose `.zeppelin.toml` is a symlink to a file outside the repository that is not TOML
+- WHEN configuration is loaded
+- THEN the configuration error names no line or column
+
+#### Scenario: a FIFO or socket at the path does not block
+
+- GIVEN a `.zeppelin.toml` path, of the repository or of the org layer, that is a FIFO without a writer or a socket
+- WHEN the user runs `zeppelin scan`
+- THEN the process exits at once with code 255 and a configuration error naming the path
+
+#### Scenario: symlinked org file is followed
+
+- GIVEN an `--org-config` directory whose `.zeppelin.toml` is a symlink to a file holding `exclude_paths = ["vendor/**"]`
+- WHEN configuration is loaded with that org layer
+- THEN `vendor/**` is excluded
 
 ### Requirement: layered-merge
 
@@ -933,6 +972,10 @@ The scanned repository's `.zeppelin.toml` is untrusted: whoever can commit write
 
 `zeppelin.config.save_repo_config` SHALL write the repository-layer values of an edited configuration to `<project root>/.zeppelin.toml` without importing the TUI framework. It SHALL serialise the whole document before touching the file and replace the file atomically. If reading, loading the org layer, serialising or writing fails, it SHALL raise and leave the file and its directory unchanged (a hard-linked file: see its scenario). The scenarios define which values it writes.
 
+#### Rule: never through a symbolic link
+
+`save_repo_config` SHALL NOT read or write the repository `.zeppelin.toml` through a symbolic link. When the path is a symlink it SHALL raise an error that names the path and tells the user to replace the link with a regular file, and SHALL leave the link, its target and the directory unchanged. The write itself SHALL be the writer of `own-file-no-follow` in `shared-fileutil`, so a link that appears between the save's read and its write is not written through either.
+
 #### Scenario: save without Textual
 
 - **GIVEN** a configuration loaded with `load_config`
@@ -944,6 +987,12 @@ The scanned repository's `.zeppelin.toml` is untrusted: whoever can commit write
 - **GIVEN** an existing repository `.zeppelin.toml` with hand-written content
 - **WHEN** a save fails while writing the temporary file, at `fsync`, at copying the mode, or at the final replace
 - **THEN** the error is raised, the file holds its old bytes, and no temporary file is left in the directory
+
+#### Scenario: a file that became a symbolic link
+
+- **GIVEN** a configuration loaded from a regular repository `.zeppelin.toml` that has since been replaced by a symlink to a file outside the repository, or by a dangling symlink
+- **WHEN** it is saved
+- **THEN** a configuration error naming the path is raised, the link is kept, its target is unchanged or still missing, and no temporary file is left
 
 #### Scenario: a hard-linked file whose in-place write fails
 

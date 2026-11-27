@@ -26,6 +26,7 @@ rather than what it intended.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import tomllib
 from collections.abc import Iterable, Iterator, Sequence
@@ -40,6 +41,7 @@ from zeppelin.allowlist import (
     entry_validity_error,
     read_allow_file,
 )
+from zeppelin.fileutil import read_regular, write_regular
 from zeppelin.models import Finding
 from zeppelin.pathutil import excludes_whole_tree
 from zeppelin.redaction import mask
@@ -171,18 +173,13 @@ def iter_allow_files(root: Path, exclude_patterns: Sequence[str] = ()) -> Iterat
     The allow file's directory is the unit of that test, not the file itself:
     a scan leaves an allow file out whatever the globs say.
 
-    A file whose real path lies outside *root* is skipped. Writes follow a
-    symlink to its target, so a link pointing out of the tree would have
-    cleanup rewrite an allow file it was never asked to touch, while the report
-    named only the path inside the root.
+    A symlink with the name is yielded like any other path: no reader or
+    writer follows it (see ``allowlist.read_allow_file``), so the loader
+    reports it as not an allow file instead of leaving it out unnamed.
     """
-    resolved_root = root.resolve()
     for allow_file in sorted(root.rglob(ALLOW_FILENAME)):
         relative_dir = allow_file.parent.relative_to(root).as_posix()
         if relative_dir != "." and excludes_whole_tree(relative_dir, exclude_patterns):
-            continue
-        if not allow_file.resolve().is_relative_to(resolved_root):
-            logger.warning("Skipping %s: it resolves outside the root being cleaned", allow_file)
             continue
         yield allow_file
 
@@ -347,7 +344,14 @@ def _format_new_entry(entry: NewAllowEntry, newline: str) -> str:
 
 
 class NotAnAllowFileError(ValueError):
-    """Raised instead of appending to an existing file that is not an allow file."""
+    """Raised instead of appending to an existing file that is not an allow file.
+
+    ``problem`` is the reason alone, for a caller that words the refusal itself.
+    """
+
+    def __init__(self, allow_file: Path, problem: str) -> None:
+        super().__init__(f"{allow_file} is not a Zeppelin allow file: {problem}")
+        self.problem = problem
 
 
 def append_refusal(allow_file: Path) -> str | None:
@@ -356,8 +360,12 @@ def append_refusal(allow_file: Path) -> str | None:
     An existing file that is not an allow file takes no entry: none of its
     entries is used, and the file is scanned, so an appended entry would
     suppress nothing and its ``match`` would be reported as a new finding.
+
+    Existing is judged without following a link, so a symlink is refused
+    whatever it points to, a dangling one included: appending through it
+    would put match values in a file of the link's choosing.
     """
-    if not allow_file.is_file():
+    if not os.path.lexists(allow_file):
         return None
     return read_allow_file(allow_file)[1]
 
@@ -370,22 +378,28 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     :func:`escape_toml_string`, so any value — multi-line PEM blocks, file
     names with control characters, quotes — reads back unchanged.
 
-    Existing content is never rewritten: entries are appended after a blank
-    line, using the file's line ending (CRLF if it already uses CRLF). The
-    whole addition is encoded before the file is opened, so a value that
-    cannot be encoded raises without leaving a partial entry behind.
+    Existing content is kept byte for byte: entries are appended after a
+    blank line, using the file's line ending (CRLF if it already uses CRLF).
+    The whole addition is encoded before anything is written, and the file is
+    replaced atomically (see ``fileutil.write_regular``), so a value that
+    cannot be encoded or a failed write leaves no partial entry behind.
 
     Raises :class:`NotAnAllowFileError`, writing nothing, when *allow_file*
-    exists and is not an allow file (see :func:`append_refusal`).
+    exists and is not an allow file (see :func:`append_refusal`), and
+    ``OSError`` when the file or its directory cannot be written; the file
+    is then as it was and no temporary file is left.
     """
     entries = list(entries)
     if not entries:
         return
     problem = append_refusal(allow_file)
     if problem is not None:
-        raise NotAnAllowFileError(f"{allow_file} is not a Zeppelin allow file: {problem}")
+        raise NotAnAllowFileError(allow_file, problem)
 
-    existing = allow_file.read_bytes() if allow_file.is_file() else b""
+    try:
+        existing = read_regular(allow_file)
+    except FileNotFoundError:
+        existing = b""
     newline = "\r\n" if b"\r\n" in existing else "\n"
     if not existing or existing.endswith((b"\n\n", b"\r\n\r\n")):
         prefix = ""
@@ -398,8 +412,7 @@ def append_allow_entries(allow_file: Path, entries: Iterable[NewAllowEntry]) -> 
     data = text.encode("utf-8")
 
     allow_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(allow_file, "ab") as f:
-        f.write(data)
+    write_regular(allow_file, existing + data)
 
 
 def read_existing_keys(allow_file: Path) -> set[tuple[str, str]]:
@@ -645,13 +658,17 @@ def _delete_ranges(lines: list[str], ranges: list[tuple[int, int]]) -> str:
 
 
 def _read_allow_text(path: Path) -> str:
-    """The file as the TOML parser reads it: UTF-8, line endings untouched."""
-    return path.read_bytes().decode("utf-8")
+    """The file as the TOML parser reads it: UTF-8, line endings untouched.
+
+    Never through a symlink: surgery must not rewrite or delete on the
+    strength of a file the link points to.
+    """
+    return read_regular(path).decode("utf-8")
 
 
 def _write_allow_text(path: Path, text: str) -> None:
-    """Replace the file with *text*, byte for byte."""
-    path.write_bytes(text.encode("utf-8"))
+    """Replace the file with *text*, byte for byte, atomically and never through a symlink."""
+    write_regular(path, text.encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------

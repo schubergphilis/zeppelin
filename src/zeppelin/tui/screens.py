@@ -21,7 +21,7 @@ from textual.widgets import (
     Static,
 )
 
-from zeppelin.allow_entries import AllowEntry
+from zeppelin.allow_entries import AllowEntry, NotAnAllowFileError
 from zeppelin.allowlist import apply_allow_list
 from zeppelin.config import ZeppelinConfig
 from zeppelin.models import (
@@ -1283,6 +1283,7 @@ class ResultsScreen(ZeppelinScreen):
             AllowListDialog,
             _compute_scope_options,
             append_allow_entry,
+            append_failure_notice,
             append_refusal_notice,
         )
 
@@ -1309,14 +1310,26 @@ class ResultsScreen(ZeppelinScreen):
             if refusal is not None:
                 self.notify(refusal, title="Not added", severity="error", timeout=10, markup=False)
                 return
-            for finding in findings_to_allow:
-                append_allow_entry(
-                    allow_file,
-                    finding.rule_id,
-                    finding.match,
-                    reason,
-                    scope_path,
+            try:
+                for finding in findings_to_allow:
+                    append_allow_entry(
+                        allow_file,
+                        finding.rule_id,
+                        finding.match,
+                        reason,
+                        scope_path,
+                    )
+            except (NotAnAllowFileError, OSError) as exc:
+                self.notify(
+                    append_failure_notice(allow_file, exc),
+                    title="Not added",
+                    severity="error",
+                    timeout=10,
+                    markup=False,
                 )
+                # Entries written before the failure already apply.
+                self.refresh_after_allowlist_write()
+                return
             # Re-resolve the allow-list against the in-memory finding set —
             # picks up exact matches, rule-scoped wildcards, org entries,
             # and inline comments without re-executing plugins or touching

@@ -193,6 +193,35 @@ A refused PATH gets a warning on stderr. If no PATH is left, the command exits *
 
 A link's target path is not scanned in its place either: the file it points to is scanned only when discovery reaches it under its own path. One limit: a file swapped for a link while a scan runs is not read, but a directory swapped for a link while a scan runs is not detected.
 
+#### `.zeppelin.toml` and `.zeppelin-allow` as links
+
+Zeppelin does not read or write its own files in a repository through a link either, whatever the link points to (a file outside or inside the repository, a missing file, a directory, another link). The link is part of the repository, but its target is not: it can hold settings or allow entries nobody reviewed with the repository, and a write through it would put finding values in a place the repository chose.
+
+- **`.zeppelin.toml` is a link**: every command stops with a configuration error and exit code **255**, instead of scanning with the defaults:
+
+  ```
+  Configuration error: Failed to read /repo/.zeppelin.toml: it is a symbolic link, which is not followed; replace the link with a regular file
+  ```
+
+- **`.zeppelin-allow` is a link** (at the root or in a subdirectory): its entries are not used, so the findings they would cover are reported, and a warning names the file. `zeppelin clean` lists it under the files it left unchanged, and the TUI shows its allow-file warning.
+
+  ```
+  Warning: /repo/sub/.zeppelin-allow is not a Zeppelin allow file, so its entries are not used: it is a symbolic link, which is not followed; replace the link with a regular file
+  ```
+
+- **Writing**: `zeppelin baseline` stops before it scans when the root `.zeppelin-allow` is a link, as for any file that is [not an allow file](#mechanism-2-zeppelin-allow-files) (exit 1, no entry added). Adding an entry in the TUI and saving the settings screen show an error instead of writing. Nothing is written to, or created at, the link's target.
+
+To fix it, replace the link with a regular file, for example a copy of the file it points to. To share one configuration or allow list between repositories, keep it in a directory of its own and pass that with `--org-config` (see [§12.2](#122-organization-wide)): that directory is yours, not the scanned repository's, so its two files may be links.
+
+Every write of these two files goes to a new file next to the old one, which then takes its place, so a failed write leaves the old file as it was. A process killed in that moment can leave `.zeppelin.toml.<random>.tmp` or `.zeppelin-allow.<random>.tmp` behind: delete it, and add both patterns to `.gitignore`:
+
+```gitignore
+.zeppelin.toml.*.tmp
+.zeppelin-allow.*.tmp
+```
+
+A hard link is not a symbolic link and is treated as the regular file it is; a hard-linked file is updated in place, so every name sees the change. Git does not store hard links, so a clone never contains one that leads out of the repository.
+
 ### Useful flags
 
 | Flag | Description |
@@ -1450,6 +1479,12 @@ Error: .zeppelin-allow is not a Zeppelin allow file, so no entry can be added to
 
 Entries added to such a file would not be used, and since the file is scanned they would themselves be reported.
 
+`.zeppelin-allow` is replaced through a new file next to it, so the repository directory has to be writable, not only the file. When the write fails the command adds nothing and exits 1:
+
+```
+Error: no entry can be added to .zeppelin-allow: Permission denied. The file and its directory must be writable; fix that, then run baseline again.
+```
+
 ### Example output
 
 ```
@@ -1916,7 +1951,7 @@ The `[tui]` section participates in the standard layered merge: an org-level `.z
 
 ### Validation
 
-Every `.zeppelin.toml` — the repository's and the one in an `--org-config` directory — is checked when it is loaded. A value of the wrong type is an error, never converted: `scan_history = "false"` is a string, not a boolean, and `exclude_paths = "vendor/**"` is a string, not a list (read as a list it would become one exclude pattern per character). The error names the file and the key, and every command exits **255** without scanning. The same applies to a `.zeppelin.toml` that exists but cannot be read — no permission, a directory or dangling symlink at that path, or bytes that are not UTF-8 — instead of the layer being skipped:
+Every `.zeppelin.toml` — the repository's and the one in an `--org-config` directory — is checked when it is loaded. A value of the wrong type is an error, never converted: `scan_history = "false"` is a string, not a boolean, and `exclude_paths = "vendor/**"` is a string, not a list (read as a list it would become one exclude pattern per character). The error names the file and the key, and every command exits **255** without scanning. The same applies to a `.zeppelin.toml` that exists but cannot be read — no permission, a directory, FIFO, socket or dangling symlink at that path (Zeppelin never waits on a FIFO), bytes that are not UTF-8, or a repository `.zeppelin.toml` that is a symbolic link of any kind (see [Symbolic links](#zeppelintoml-and-zeppelin-allow-as-links)) — instead of the layer being skipped:
 
 ```
 Configuration error: Invalid value for exclude_paths in /repo/.zeppelin.toml: expected a list of strings, got str
@@ -2614,7 +2649,7 @@ Two files are left out of a scan because of what they are, not because of a patt
 
 A file with one of these names that is anything else is scanned as ordinary content, and a warning names it. A name alone would hide whatever is stored under it: a `sub/.zeppelin-allow` holding two credential lines is reported exactly as `sub/creds.toml` would be. `.zeppelin.toml` is never left out; it is scanned in every directory.
 
-The rule applies wherever a directory is walked and to `--changed-since`. A file you name on the command line is always scanned, `--no-default-excludes` scans real allow files and caches as well, and an `exclude_paths` pattern that names such a file still excludes it. A symlink with one of these names is never scanned, like any symlink.
+The rule applies wherever a directory is walked and to `--changed-since`. A file you name on the command line is always scanned, `--no-default-excludes` scans real allow files and caches as well, and an `exclude_paths` pattern that names such a file still excludes it. A symlink with one of these names is never scanned, like any symlink, and a `.zeppelin-allow` that is a symlink is never used as an allow file (see [Symbolic links](#zeppelintoml-and-zeppelin-allow-as-links)).
 
 **When `.zeppelin-cache.json` shows up in your findings**, the file is not a valid cache for this version of Zeppelin or it is not at the scan root, and the raw matches it holds are being reported. The scan says so once, with the reason and what happens next:
 
@@ -2835,7 +2870,7 @@ A save keeps the order of the keys and tables already in `.zeppelin.toml`; new o
 
 When the TUI was started with `--enable-plugin` or `--disable-plugin`, those flags apply to the scans of this session only and are never saved. The plugin toggles show what the saved `.zeppelin.toml` does; a plugin a flag switches for this session is marked, for example `gitleaks: enabled (disabled this session by --disable-plugin; not saved)`, and the plugins list names the session's flags. Saving without touching the plugins leaves the plugin selection in `.zeppelin.toml` as it was, so the next session without flags runs the configured plugins again. If you do change the plugin selection, your selection is saved as shown by the toggles (without the flags), and for the rest of the session the flags still apply on top of it: a plugin disabled by `--disable-plugin` stays off even if you switch it on in the screen. Switching a flagged plugin off in the screen as well saves it as off, so it stays off in later sessions.
 
-If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was. A read-only `.zeppelin.toml` is not overwritten (the save reports "Permission denied"). If `.zeppelin.toml` is a symlink, the file it points to is updated and the link is kept; a hard-linked file is updated in place, so every name sees the change. If that in-place update fails part-way, Zeppelin writes the old content back; this is best effort and can itself fail, for example on a full disk.
+If `.zeppelin.toml` cannot be read or parsed when you save (for example after a hand edit while the TUI is open), the TUI shows an error and leaves the file untouched. A save that fails for any other reason also leaves the file as it was. A read-only `.zeppelin.toml` is not overwritten (the save reports "Permission denied"). If `.zeppelin.toml` has become a symlink, the save is refused and neither the link nor the file it points to is changed (see [Symbolic links](#zeppelintoml-and-zeppelin-allow-as-links)); a hard-linked file is updated in place, so every name sees the change. If that in-place update fails part-way, Zeppelin writes the old content back; this is best effort and can itself fail, for example on a full disk.
 
 #### Keybindings
 
@@ -3096,7 +3131,7 @@ The scope controls which findings the allow entry covers by setting the `path` f
 
 #### Storage location
 
-The allow entry is written to `.zeppelin-allow` in the project root by default. Press `l` in the dialog to specify a different location (for example, `src/tests/.zeppelin-allow` to keep entries close to the code they cover).
+The allow entry is written to `.zeppelin-allow` in the project root by default. Press `l` in the dialog to specify a different location (for example, `src/tests/.zeppelin-allow` to keep entries close to the code they cover). The location has to stay inside the scanned directory and must not pass through a symbolic link: otherwise the dialog stays open and an error says why. If the entry cannot be written (the file is [not an allow file](#mechanism-2-zeppelin-allow-files), or the file or its directory is not writable), an error says so and the finding stays active.
 
 #### After accepting
 

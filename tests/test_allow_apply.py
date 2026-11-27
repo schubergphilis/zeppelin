@@ -539,10 +539,9 @@ class TestExcludedAllowFiles:
         assert entries == []
         assert errors == []
 
-    def test_symlink_out_of_the_root_is_skipped(self, tmp_path):
-        """Writes follow a symlink to its target, so a link pointing out of the
-        tree would have cleanup rewrite a file it was never asked to touch
-        while the report named only the in-root path.
+    def test_symlink_out_of_the_root_is_named_and_not_loaded(self, tmp_path):
+        """No entry is loaded through a link, so cleanup has nothing to rewrite
+        at its target, and the file is named instead of silently left out.
         """
         outside = tmp_path / "outside"
         outside.mkdir()
@@ -552,27 +551,31 @@ class TestExcludedAllowFiles:
 
         root = tmp_path / "repo"
         (root / "sub").mkdir(parents=True)
-        (root / "sub" / ".zeppelin-allow").symlink_to(target)
+        link = root / "sub" / ".zeppelin-allow"
+        link.symlink_to(target)
 
         entries, errors = load_allow_entries_with_errors(root)
 
         assert entries == []
-        assert errors == []
+        assert [path for path, _ in errors] == [link]
+        assert "symbolic link" in errors[0][1]
         assert target.read_bytes() == before
 
-    def test_symlink_inside_the_root_is_still_loaded(self, tmp_path):
-        """The guard is about leaving the tree, not about symlinks as such."""
+    def test_symlink_inside_the_root_is_not_loaded_either(self, tmp_path):
+        """The rule is about symlinks as such, not about where one leads."""
         real = tmp_path / "shared"
         real.mkdir()
         target = real / "allow.toml"
         target.write_text('[[allow]]\nrule_id = "bsn"\nmatch = "123456782"\nreason = "shared"\n')
         (tmp_path / "sub").mkdir()
-        (tmp_path / "sub" / ".zeppelin-allow").symlink_to(target)
+        link = tmp_path / "sub" / ".zeppelin-allow"
+        link.symlink_to(target)
 
         entries, errors = load_allow_entries_with_errors(tmp_path)
 
-        assert [e.rule_id for e in entries] == ["bsn"]
-        assert errors == []
+        assert entries == []
+        assert [path for path, _ in errors] == [link]
+        assert "symbolic link" in errors[0][1]
 
     def test_non_subtree_exclude_pattern_does_not_take_a_file_out_of_scope(self, tmp_path):
         """`fixtures/*` excludes a directory's own files, not its subdirectories,

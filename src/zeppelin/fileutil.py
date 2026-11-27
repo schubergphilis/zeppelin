@@ -1,17 +1,20 @@
-"""Shared file-reading utilities for Zeppelin plugins.
+"""Shared file utilities for Zeppelin.
 
 Provides consistent binary detection, size limits, and encoding handling
-so that all file-reading plugins use the same logic.
+so that all file-reading plugins use the same logic, and the no-follow
+reader and writer for the files Zeppelin keeps in a repository.
 """
 
 import bisect
 import codecs
+import errno
 import logging
 import os
 import re
+import secrets
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import BinaryIO
@@ -56,6 +59,26 @@ _OPEN_FLAGS = (
 )
 
 
+# One wording for every command; completes "<path>: ..." and says what to do.
+SYMLINK_REFUSED = (
+    "it is a symbolic link, which is not followed; replace the link with a regular file"
+)
+
+
+class SymlinkedFileError(OSError):
+    """One of Zeppelin's own files is a symlink: it is neither read nor written.
+
+    ``.zeppelin.toml`` and ``.zeppelin-allow`` in a scanned repository are
+    repository content, so a link there is chosen by whoever can commit. Its
+    target may lie outside the repository, where reading it applies settings
+    or allow entries nobody reviewed and writing it puts finding values in a
+    place the repository picked.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(SYMLINK_REFUSED)
+
+
 def is_regular_file(path: Path) -> bool:
     """Whether *path* itself is a regular file: a symlink is not, whatever it points to."""
     try:
@@ -94,6 +117,136 @@ def open_regular(path: Path) -> BinaryIO | None:
     if not is_regular_file(path):
         return None
     return _open_no_follow(path)
+
+
+def _require_regular(mode: int, path: Path) -> None:
+    """Raise an ``OSError`` that says what *path* is when *mode* is not a regular file's."""
+    if stat.S_ISREG(mode):
+        return
+    if stat.S_ISDIR(mode):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    if stat.S_ISFIFO(mode):
+        what = "Is a FIFO"
+    elif stat.S_ISSOCK(mode):
+        what = "Is a socket"
+    elif stat.S_ISCHR(mode) or stat.S_ISBLK(mode):
+        what = "Is a device"
+    else:
+        what = "Not a regular file"
+    raise OSError(errno.EINVAL, what, str(path))
+
+
+def read_regular(path: Path, *, follow_symlinks: bool = False) -> bytes:
+    """The bytes of the regular file at *path*, read without following a symlink.
+
+    The raising counterpart of ``open_regular``, for ``.zeppelin.toml`` and
+    ``.zeppelin-allow``: the caller has to say why a file was not used. Raises
+    ``SymlinkedFileError`` when *path* is a symlink, whatever it points to,
+    and another ``OSError`` when it is missing, unreadable or not a regular
+    file; its ``strerror`` then says what the path is (a directory, a FIFO, a
+    socket, a device). The type is decided on the opened descriptor and the
+    open never blocks, so a FIFO with one of those names cannot hang a command.
+
+    *follow_symlinks* is for the two files of the org directory, a path the
+    operator names: a link there is followed, and its target has to be a
+    regular file all the same.
+    """
+    flags = _OPEN_FLAGS
+    if follow_symlinks:
+        flags &= ~getattr(os, "O_NOFOLLOW", 0)
+    elif path.is_symlink():
+        raise SymlinkedFileError
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        # Replaced by a link after the check above: the open itself refused it.
+        if not follow_symlinks and path.is_symlink():
+            raise SymlinkedFileError from None
+        try:
+            mode = os.stat(path, follow_symlinks=follow_symlinks).st_mode
+        except OSError:
+            raise exc from None
+        # A socket cannot be opened at all: say that, not the errno text.
+        _require_regular(mode, path)
+        raise
+    try:
+        _require_regular(os.fstat(fd).st_mode, path)
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with fh:
+        return fh.read()
+
+
+def _overwrite(path: Path, data: bytes) -> None:
+    """Write *data* over the file at *path* in place, then cut it to that length."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "r+b", buffering=0) as f:
+        view = memoryview(data)
+        while view:
+            view = view[f.write(view) :]
+        f.truncate()
+        os.fsync(f.fileno())
+
+
+def write_regular(path: Path, data: bytes) -> None:
+    """Write *data* to the file at *path*, creating it if absent, never through a symlink.
+
+    The one writer for ``.zeppelin.toml`` and ``.zeppelin-allow``.
+
+    - A symlink at *path*, whatever it points to, is refused with
+      ``SymlinkedFileError`` and nothing is written. Anything else there that
+      is not a regular file (a directory, a FIFO, a socket) is refused with
+      ``OSError`` and left in place.
+    - An existing file that is not writable is refused with
+      ``PermissionError``, as an in-place write would be.
+    - A file with more than one hard link is written in place, so every
+      name sees the new content (replacing it would silently detach this
+      name from the others). Git does not record hard links, so one in a
+      checkout was made on this machine and is not repository content. The
+      old bytes are kept in memory and written back if the write fails
+      part-way. That restore is best effort: it can itself fail (for example
+      on a full disk), and a reader can see the partial content while it runs.
+    - Otherwise the content goes to a temporary file next to *path*, which
+      then replaces it atomically: readers see the old file or the complete
+      new one, and a failure leaves the old file untouched and no temporary
+      file behind. A rename replaces the directory entry itself, so a link
+      put at *path* after the check above is replaced, not written through.
+      The temporary file is created with ``open(..., "xb")`` (umask-derived
+      mode); an existing file's mode is copied over.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if stat.S_ISLNK(info.st_mode):
+            raise SymlinkedFileError
+        _require_regular(info.st_mode, path)
+        if not os.access(path, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        if info.st_nlink > 1:
+            old = read_regular(path)
+            try:
+                _overwrite(path, data)
+            except BaseException:
+                with suppress(OSError):
+                    _overwrite(path, old)
+                raise
+            return
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if info is not None:
+            os.chmod(tmp, stat.S_IMODE(info.st_mode))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 @contextmanager

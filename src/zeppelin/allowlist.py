@@ -28,7 +28,7 @@ import re
 import tomllib
 from pathlib import Path
 
-from zeppelin.fileutil import decode, open_regular
+from zeppelin.fileutil import SymlinkedFileError, decode, open_regular, read_regular
 from zeppelin.models import AllowSource, Finding
 from zeppelin.pathutil import escape_undecodable
 
@@ -110,10 +110,20 @@ def is_allow_file(data: bytes) -> bool:
     return parse_allow_file(data)[1] is None
 
 
-def read_allow_file(path: Path) -> tuple[list, None] | tuple[None, str]:
-    """``parse_allow_file`` for the file at *path*; an unreadable one is not an allow file."""
+def read_allow_file(
+    path: Path, *, follow_symlinks: bool = False
+) -> tuple[list, None] | tuple[None, str]:
+    """``parse_allow_file`` for the file at *path*; an unreadable one is not an allow file.
+
+    Neither is a symlink, whatever it points to: an allow file in a repository
+    is repository content, and a link would bring in entries from a file
+    nobody reviewed with it. *follow_symlinks* is for the org allow file
+    alone, whose path the operator names on the command line.
+    """
     try:
-        data = path.read_bytes()
+        data = read_regular(path, follow_symlinks=follow_symlinks)
+    except SymlinkedFileError as exc:
+        return None, str(exc)
     except OSError as exc:
         return None, f"cannot be read: {exc.strerror or type(exc).__name__}"
     return parse_allow_file(data)
@@ -285,13 +295,14 @@ def load_org_allow_file(
 
     Only the top-level .zeppelin-allow in the org config directory is used —
     the org layer is a single, flat allow-list. Nested allow files inside the
-    org directory are ignored.
+    org directory are ignored. A symlink is followed here: the directory is
+    the operator's own, not content of the scanned repository.
     """
     allow_file = org_config_dir / ALLOW_FILENAME
     if not allow_file.is_file():
         return [], []
 
-    raw, problem = read_allow_file(allow_file)
+    raw, problem = read_allow_file(allow_file, follow_symlinks=True)
     if problem is not None:
         logger.info(NOT_AN_ALLOW_FILE, allow_file, problem)
         return [], [(allow_file, problem)]
