@@ -353,7 +353,7 @@ Text that a plugin logs before it is a finding is not a gap of this requirement:
 
 #### Scenario: host-shaped piece of a password
 
-- GIVEN a line holding "amqp://svc:Zq8rT@corp.midsynth.internal>Kx7Lm2@mq-01.corp.exampleco.internal:5672/vhost", reported as a `connection-string` SECRET, with "corp.midsynth.internal" reported on the same line as an `internal-hostname` INFRASTRUCTURE finding
+- GIVEN a line holding "amqp://svc:Zq8rT@corp.acmecorp.internal>Kx7Lm2@mq-01.corp.exampleco.internal:5672/vhost", reported as a `connection-string` SECRET, with "corp.acmecorp.internal" reported on the same line as an `internal-hostname` INFRASTRUCTURE finding
 - WHEN the scan result is printed in any format
 - THEN the `internal-hostname` finding is reported as INFRASTRUCTURE with `match_redacted` of twenty-two asterisks and `match_length` 22
 - AND so is the real host of that URL, with twenty-nine asterisks

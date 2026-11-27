@@ -208,7 +208,7 @@ The `@` chosen above decides the host. Whether the URI holds a real password is 
 
 #### Scenario: password with a character a URI token ends at
 
-- GIVEN a line 'BROKER_URL = "amqp://svc_app:Zq8Synth@corp.midsynth.internal>Pw3xLong@mq-01.corp.exampleco.internal:5672/vhost"', or the same with an apostrophe, a backtick, "<" or a blank in place of the ">"
+- GIVEN a line 'BROKER_URL = "amqp://svc_app:Zq8Synth@corp.acmecorp.internal>Pw3xLong@mq-01.corp.exampleco.internal:5672/vhost"', or the same with an apostrophe, a backtick, "<" or a blank in place of the ">"
 - WHEN the connection-string detector runs
 - THEN the SECRET finding's match runs from "amqp://" to "/vhost"
 - AND the only INFRASTRUCTURE finding has the match "mq-01.corp.exampleco.internal"

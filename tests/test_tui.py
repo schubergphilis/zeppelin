@@ -836,7 +836,7 @@ class TestResultsScreenWithFindings:
 
             from zeppelin.scanner import mark_secret_lines
 
-            piece = "corp.midsynth.internal"
+            piece = "corp.acmecorp.internal"
             findings = [
                 _finding(rule_id="connection-string", match=f"amqp://svc:Zq8rT@{piece}>x@mq"),
                 _finding(

@@ -185,8 +185,8 @@ class TestPasswordFragmentIsNotTheHost:
         assert _hosts(findings) == [HOST]
 
     def test_reported_line(self):
-        """Was reported with ``corp.midsynth.internal`` as its host."""
-        url = f"amqp://svc_app:Zq8Synth@corp.midsynth.internal>Pw3xLong@{HOST}:5672/vhost"
+        """Was reported with ``corp.acmecorp.internal`` as its host."""
+        url = f"amqp://svc_app:Zq8Synth@corp.acmecorp.internal>Pw3xLong@{HOST}:5672/vhost"
         findings = _scan(f'BROKER_URL = "{url}"\n', filename="settings.py")
         assert [f.match for f in _secrets(findings)] == [url]
         assert _hosts(findings) == [HOST]
@@ -1071,7 +1071,7 @@ class TestEmailDetectorAndUrlPasswords:
             _GIT_CLONE,
             _NPM_REGISTRY,
             "url=jdbc:oracle:thin:svc_app/Zr7OraHeadSynthOraTailSynth7x@ora-01.exampleco.nl:1521/ORCL",
-            f'BROKER_URL = "amqp://svc_app:Zq8Synth@corp.midsynth.internal>Pw3xLong@{HOST}:5672/v"',
+            f'BROKER_URL = "amqp://svc_app:Zq8Synth@corp.acmecorp.internal>Pw3xLong@{HOST}:5672/v"',
             "DATABASE_URL=postgres://svc:pw5ab@db-01.exampleco.nl:5432/app",
         ],
         ids=["slash", "git-clone", "npmrc", "oracle", "fragment", "short-password"],

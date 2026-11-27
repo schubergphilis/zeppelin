@@ -347,7 +347,7 @@ reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'amqp://svc_app:Zq8Synth@corp.midsynth.internal>Pw3xLong@mq-01.corp.exampleco.internal:5672/vhost'
+match = 'amqp://svc_app:Zq8Synth@corp.acmecorp.internal>Pw3xLong@mq-01.corp.exampleco.internal:5672/vhost'
 path = 'openspec/'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
@@ -563,7 +563,7 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'internal-hostname'
-match = 'corp.midsynth.internal'
+match = 'corp.acmecorp.internal'
 path = 'openspec/'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
 
@@ -659,7 +659,7 @@ reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'amqp://svc_app:Zq8Synth@corp.midsynth.internal'
+match = 'amqp://svc_app:Zq8Synth@corp.acmecorp.internal'
 path = 'tests/'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
@@ -1151,7 +1151,7 @@ reason = 'Host from synthetic connection string in documentation example or test
 
 [[allow]]
 rule_id = 'connection-string-host'
-match = 'corp.midsynth.internal'
+match = 'corp.acmecorp.internal'
 path = 'tests/'
 reason = 'Host from synthetic connection string in documentation example or test fixture'
 
@@ -1355,7 +1355,7 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'internal-hostname'
-match = 'corp.midsynth.internal'
+match = 'corp.acmecorp.internal'
 path = 'tests/'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
 
@@ -1763,7 +1763,7 @@ reason = 'Synthetic connection string in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'connection-string'
-match = 'amqp://svc:Zq8rT@corp.midsynth.internal>Kx7Lm2@mq-01.corp.exampleco.internal:5672/vhost'
+match = 'amqp://svc:Zq8rT@corp.acmecorp.internal>Kx7Lm2@mq-01.corp.exampleco.internal:5672/vhost'
 path = 'openspec/'
 reason = 'Synthetic connection string in documentation example or test fixture'
 
@@ -1793,7 +1793,7 @@ reason = 'Test code: a dict literal keyed by finding kind, no literal value'
 
 [[allow]]
 rule_id = 'internal-hostname'
-match = 'Vfragment.midsynth.internal'
+match = 'Vfragment.acmecorp.internal'
 path = 'tests/'
 reason = 'Synthetic internal hostname in documentation example or test fixture'
 
@@ -1805,7 +1805,7 @@ reason = 'Synthetic internal hostname in documentation example or test fixture'
 
 [[allow]]
 rule_id = 'email'
-match = 'Xaddress@midsynth.internal'
+match = 'Xaddress@acmecorp.internal'
 path = 'tests/'
 reason = 'Synthetic example email address in documentation or test fixture'
 
@@ -1895,7 +1895,7 @@ reason = 'Password and host of a synthetic connection string misdetected as an e
 
 [[allow]]
 rule_id = 'email'
-match = 'Wm3rT@corp.midsynth.internal'
+match = 'Wm3rT@corp.acmecorp.internal'
 path = 'tests/'
 reason = 'Password and host of a synthetic connection string misdetected as an email address'
 
