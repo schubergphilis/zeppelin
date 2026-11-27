@@ -2234,6 +2234,8 @@ zeppelin:
 
 The job installs Zeppelin from a release tag, the spaCy model and gitleaks at the versions the [GitHub Action](#action-inputs) pins, and checks both downloads against their SHA-256: pip rejects a model wheel that does not match the `#sha256=` fragment, and `sha256sum -c` fails the job before the gitleaks tarball is extracted. When you change a version, change its digest too (see [Action inputs](#action-inputs) for how to obtain it). The gitleaks tarball is for x86-64 runners; on arm64 use `linux_arm64` and its digest.
 
+The job fails on AMBER (exit 1) as well as on RED (exit 2) and on a scan without a result (exit 255). To let AMBER pass, wrap the scan line as in [Failing only on RED](#failing-only-on-red-allowing-amber).
+
 To scan without one of the two detectors, drop its install lines and add `--disable-plugin presidio_pii` (no person-name detection) or `--disable-plugin gitleaks` (no provider-specific secret detection; `secrets_regex` still runs) to the scan line.
 
 `python:3.13` is a moving tag that receives security updates. If your policy requires pinned images, pin it by digest (`python:3.13@sha256:…`) and keep the digest updated with Renovate or a similar tool.
