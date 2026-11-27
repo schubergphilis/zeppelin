@@ -57,7 +57,7 @@ jobs:
         # Pin the Zeppelin version deployed org-wide. Zeppelin is not on
         # PyPI; install it from a release tag of the public repository (no
         # token needed) and bump the tag deliberately.
-        run: pip install "zeppelin-scanner[central-scan] @ git+https://github.com/schubergphilis/zeppelin@v4.0.0"
+        run: pip install "zeppelin-scanner[central-scan] @ git+https://github.com/schubergphilis/zeppelin@v4.1.0"
 
       - name: Fetch artifacts from onboarded repos
         env:
