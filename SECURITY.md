@@ -2,7 +2,11 @@
 
 ## Reporting a vulnerability
 
-**Do not open a public issue for a security problem.** Report it privately:
+**Report privately, not as a public issue.** Use GitHub private vulnerability reporting:
+
+> **[Report a vulnerability](https://github.com/schubergphilis/zeppelin/security/advisories/new)**
+
+That opens a draft advisory visible only to you and the maintainers. If you cannot use it:
 
 - Email **abuse@schubergphilis.com** with `[zeppelin]` in the subject line.
 - If you want to encrypt the report, use the PGP key at <https://keybase.io/schubergphilis/pgp_keys.asc>.
@@ -13,7 +17,7 @@ The full Schuberg Philis vulnerability disclosure policy is at <https://schuberg
 
 Zeppelin decides whether a repository is safe to hand to AI tooling. A missed secret, a missed piece of personal data, or a wrong GREEN verdict (a false negative) is therefore treated as a security issue, not as an ordinary bug.
 
-Report missed detections through the private channel above, not through a public issue. Include:
+Report missed detections through a private channel above, not through a public issue. Include:
 
 - what Zeppelin should have found and which rule you expected to fire (secret type, PII type, or infrastructure detail)
 - the file type and context where it appears (source file, `.env`, CSV export, Terraform, log, and so on)
@@ -23,7 +27,7 @@ False positives (Zeppelin flagged something it should not have) are not security
 
 ## Never send real data
 
-**Do not paste real secrets or real personal data into an issue, a pull request, or an email.** Build the reproduction from fake values that have the same structure, for example a made-up token with the right prefix and length, or a test ID that passes the checksum but belongs to nobody. If a real credential was ever exposed while you investigated, revoke it first.
+**Do not paste real secrets or real personal data into an issue, a pull request, a vulnerability report, or an email.** Build the reproduction from fake values that have the same structure, for example a made-up token with the right prefix and length, or a test ID that passes the checksum but belongs to nobody. If a real credential was ever exposed while you investigated, revoke it first.
 
 ## Supported versions
 
