@@ -24,7 +24,7 @@ False positives (Zeppelin flagged something it should not have) are not security
 
 ## Never send real data
 
-**Do not paste real secrets or real personal data into an issue, a pull request, or an email.** Build the reproduction from fake values that have the same structure, for example a made-up token with the right prefix and length, or a test ID that passes the checksum but belongs to nobody. If a real credential was ever exposed while you investigated, revoke it first.
+**Do not paste real secrets or real personal data into an issue, a pull request, a vulnerability report, or an email.** Build the reproduction from fake values that have the same structure, for example a made-up token with the right prefix and length, or a test ID that passes the checksum but belongs to nobody. If a real credential was ever exposed while you investigated, revoke it first.
 
 ## Supported versions
 
