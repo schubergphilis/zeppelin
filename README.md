@@ -30,10 +30,10 @@ Before the first scan you need three things:
 **1. Install Zeppelin.** The distribution is named `zeppelin-scanner` (the bare `zeppelin` name on PyPI belongs to an unrelated package); the import package and the command are still `zeppelin`. It is not on PyPI yet, so install it from a release tag on GitHub:
 
 ```bash
-pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.1.0"
+pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.1.1"
 ```
 
-Replace `v4.1.0` with the [release tag](https://github.com/schubergphilis/zeppelin/tags) you want. Drop `[all]` to skip the optional TUI and central-scan extras.
+Replace `v4.1.1` with the [release tag](https://github.com/schubergphilis/zeppelin/tags) you want. Drop `[all]` to skip the optional TUI and central-scan extras.
 
 **2. Install the spaCy model** into the same Python environment:
 
