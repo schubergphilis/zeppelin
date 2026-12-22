@@ -214,7 +214,7 @@ Masked findings reaching the job log is deliberate, and does not weaken the arti
 
 ### Requirement: install-source-resolution
 
-The action SHALL determine which Zeppelin source to install without relying on the `GITHUB_ACTION_REPOSITORY` and `GITHUB_ACTION_REF` environment variables alone, because they are empty in a composite action's `run` step. When the action runs from the runner's unpacked copy of a remote action (`_actions/<owner>/<repo>/<ref>`), it SHALL read the repository and the ref from that path. When neither a tag ref, a local checkout with a reachable tag, nor a repository and ref can be determined, the action SHALL fail with an error before installing anything.
+When the action runs from the runner's unpacked copy of a remote action (`_actions/<owner>/<repo>/<ref>`), it SHALL read its repository and ref from that path, because `GITHUB_ACTION_REPOSITORY` and `GITHUB_ACTION_REF` are empty in a composite action's `run` step. When it can determine neither a tag ref, a local checkout with a reachable tag, nor a repository and ref, it SHALL fail before installing anything.
 
 #### Scenario: direct use at a release tag
 
