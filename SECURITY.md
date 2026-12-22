@@ -2,9 +2,12 @@
 
 ## Reporting a vulnerability
 
-**Do not open a public issue for a security problem.** Report it privately, through either channel:
+**Report privately, not as a public issue.** Use GitHub private vulnerability reporting:
 
-- Use [Report a vulnerability](https://github.com/schubergphilis/zeppelin/security/advisories/new) on the repository's Security tab. The report is visible only to you and the maintainers.
+> **[Report a vulnerability](https://github.com/schubergphilis/zeppelin/security/advisories/new)**
+
+That opens a draft advisory visible only to you and the maintainers. If you cannot use it:
+
 - Email **abuse@schubergphilis.com** with `[zeppelin]` in the subject line.
 - If you want to encrypt the report, use the PGP key at <https://keybase.io/schubergphilis/pgp_keys.asc>.
 
@@ -14,7 +17,7 @@ The full Schuberg Philis vulnerability disclosure policy is at <https://schuberg
 
 Zeppelin decides whether a repository is safe to hand to AI tooling. A missed secret, a missed piece of personal data, or a wrong GREEN verdict (a false negative) is therefore treated as a security issue, not as an ordinary bug.
 
-Report missed detections through one of the private channels above, not through a public issue. Include:
+Report missed detections through a private channel above, not through a public issue. Include:
 
 - what Zeppelin should have found and which rule you expected to fire (secret type, PII type, or infrastructure detail)
 - the file type and context where it appears (source file, `.env`, CSV export, Terraform, log, and so on)
