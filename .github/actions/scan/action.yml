@@ -132,10 +132,10 @@ runs:
         ZEPPELIN_ROOT="$(cd "${{ github.action_path }}/../../.." && pwd)"
         echo "hash=$(sha256sum "$ZEPPELIN_ROOT/pyproject.toml" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-        # GITHUB_ACTION_REPOSITORY and GITHUB_ACTION_REF are empty in a
+        # GITHUB_ACTION_REPOSITORY and GITHUB_ACTION_REF can be empty in a
         # composite action's run step. The runner unpacks a remote action at
         # _actions/<owner>/<repo>/<ref>, so read both from that path.
-        if [[ "$ZEPPELIN_ROOT" =~ /_actions/([^/]+)/([^/]+)/(.+)$ ]]; then
+        if [[ "$ZEPPELIN_ROOT" =~ ^.*/_actions/([^/]+)/([^/]+)/(.+)$ ]]; then
           ACTION_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
           ACTION_REF="${BASH_REMATCH[3]}"
         else
@@ -206,7 +206,7 @@ runs:
       run: echo "${{ runner.temp }}/zeppelin-venv/bin" >> $GITHUB_PATH
 
     # SETUPTOOLS_SCM_PRETEND_VERSION is empty except in mode 1 (tag ref), where
-    # it carries the version parsed from github.action_ref. In that mode the
+    # it carries the version parsed from the action's ref. In that mode the
     # tarball has no .git, so hatch-vcs would fail without the pretend value.
     # The variable is universal (no _FOR_zeppelin suffix) because hatch-vcs 0.5
     # does not respect the per-package variant reliably; step-scoping keeps it

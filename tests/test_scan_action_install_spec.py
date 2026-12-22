@@ -3,7 +3,7 @@
 A workflow in another repository can run
 `uses: <owner>/zeppelin/.github/actions/scan@<ref>`. The runner unpacks the
 action without `.git` at `_actions/<owner>/<repo>/<ref>`, and in a composite
-action's `run` step `GITHUB_ACTION_REPOSITORY` and `GITHUB_ACTION_REF` are
+action's `run` step `GITHUB_ACTION_REPOSITORY` and `GITHUB_ACTION_REF` can be
 empty. The "Resolve Zeppelin install spec" step therefore reads the repository
 and ref from that path. These tests run the step's own script against such a
 layout.
@@ -120,3 +120,25 @@ def test_unresolvable_source_fails_with_an_error(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "::error::Cannot resolve Zeppelin install" in result.stdout
     assert "spec" not in outputs
+
+
+def test_last_actions_directory_in_the_path_is_the_unpacked_layout(tmp_path: Path) -> None:
+    """A runner installed under a directory named `_actions` must not shift the fields."""
+    root = (
+        tmp_path / "_actions" / "runner" / "_work" / "_actions" / "example-org" / "zeppelin" / SHA
+    )
+    result, outputs = _resolve(root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        outputs["spec"] == f"zeppelin-scanner @ git+https://github.com/example-org/zeppelin@{SHA}"
+    )
+
+
+def test_tag_ref_from_the_environment_outside_the_unpacked_layout(tmp_path: Path) -> None:
+    env = {"GITHUB_ACTION_REPOSITORY": "example-org/zeppelin", "GITHUB_ACTION_REF": "v4.1.0"}
+    root = tmp_path / "elsewhere"
+    result, outputs = _resolve(root, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs["mode"] == "pretend-version"
+    assert outputs["pretend-version"] == "4.1.0"
+    assert outputs["spec"] == str(root)
