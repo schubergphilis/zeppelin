@@ -218,9 +218,9 @@ When the action runs from the runner's unpacked copy of a remote action (`_actio
 
 #### Scenario: direct use at a release tag
 
-- GIVEN a workflow in another repository uses `<owner>/zeppelin/.github/actions/scan@v4.1.0`
+- GIVEN a workflow in another repository uses `<owner>/zeppelin/.github/actions/scan@vX.Y.Z`
 - WHEN the action resolves its install source
-- THEN it installs the unpacked source and sets the version to `4.1.0`
+- THEN it installs the unpacked source and sets the version to `X.Y.Z`
 
 #### Scenario: direct use at a branch or commit
 
