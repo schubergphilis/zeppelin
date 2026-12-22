@@ -132,8 +132,16 @@ runs:
         ZEPPELIN_ROOT="$(cd "${{ github.action_path }}/../../.." && pwd)"
         echo "hash=$(sha256sum "$ZEPPELIN_ROOT/pyproject.toml" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-        ACTION_REPO="${GITHUB_ACTION_REPOSITORY:-}"
-        ACTION_REF="${GITHUB_ACTION_REF:-}"
+        # GITHUB_ACTION_REPOSITORY and GITHUB_ACTION_REF can be empty in a
+        # composite action's run step. The runner unpacks a remote action at
+        # _actions/<owner>/<repo>/<ref>, so read both from that path.
+        if [[ "$ZEPPELIN_ROOT" =~ ^.*/_actions/([^/]+)/([^/]+)/(.+)$ ]]; then
+          ACTION_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+          ACTION_REF="${BASH_REMATCH[3]}"
+        else
+          ACTION_REPO="${GITHUB_ACTION_REPOSITORY:-}"
+          ACTION_REF="${GITHUB_ACTION_REF:-}"
+        fi
 
         # Mode 1: tag ref — emit pretend-version, install from the tarball.
         # Matches vX.Y.Z, vX.Y.Z-pre, vX.Y.Z+build, and combinations.
@@ -148,13 +156,16 @@ runs:
           echo "mode=local-path" >> "$GITHUB_OUTPUT"
           echo "spec=$ZEPPELIN_ROOT" >> "$GITHUB_OUTPUT"
           echo "Resolved install: local path ($ZEPPELIN_ROOT)"
-        # Mode 3: git+https fallback. Needs a public repo (no auth wired).
+        # Mode 3: git+https fallback, from the server the job runs on, so a
+        # mirror on another GitHub server never installs from github.com.
+        # Needs a public repo (no auth wired).
         elif [ -n "$ACTION_REPO" ] && [ -n "$ACTION_REF" ]; then
           echo "mode=git-https" >> "$GITHUB_OUTPUT"
-          echo "spec=zeppelin-scanner @ git+https://github.com/${ACTION_REPO}@${ACTION_REF}" >> "$GITHUB_OUTPUT"
-          echo "Resolved install: git+https at ${ACTION_REPO}@${ACTION_REF}"
+          SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
+          echo "spec=zeppelin-scanner @ git+${SERVER_URL}/${ACTION_REPO}@${ACTION_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved install: git+${SERVER_URL}/${ACTION_REPO}@${ACTION_REF}"
         else
-          echo "::error::Cannot resolve Zeppelin install: no usable local git history at $ZEPPELIN_ROOT and github.action_repository/github.action_ref are unset. If you're invoking this composite via a local path, check out Zeppelin with fetch-depth: 0 first. If you're invoking it directly, pin to a release tag (e.g. @v1.3.0)."
+          echo "::error::Cannot resolve Zeppelin install: no usable local git history at $ZEPPELIN_ROOT, and the action's repository and ref ('$ACTION_REPO', '$ACTION_REF') could not be determined. If you're invoking this composite via a local path, check out Zeppelin with fetch-depth: 0 first. If you're invoking it directly, pin to a release tag (@vX.Y.Z)."
           exit 1
         fi
 
@@ -198,7 +209,7 @@ runs:
       run: echo "${{ runner.temp }}/zeppelin-venv/bin" >> $GITHUB_PATH
 
     # SETUPTOOLS_SCM_PRETEND_VERSION is empty except in mode 1 (tag ref), where
-    # it carries the version parsed from github.action_ref. In that mode the
+    # it carries the version parsed from the action's ref. In that mode the
     # tarball has no .git, so hatch-vcs would fail without the pretend value.
     # The variable is universal (no _FOR_zeppelin suffix) because hatch-vcs 0.5
     # does not respect the per-package variant reliably; step-scoping keeps it

@@ -2162,7 +2162,7 @@ sha256sum gitleaks_8.29.0_linux_x64.tar.gz
 #### How the action works
 
 1. Checks that `presidio` and `gitleaks` are exactly `"true"` or `"false"`, and that a changed tool version comes with its digest, and fails otherwise
-2. Resolves the Zeppelin source from its own checkout (GitHub downloads the full Zeppelin repo when the action runs)
+2. Works out which Zeppelin to install: a release tag installs the action's own source at that version, a branch or commit installs from GitHub at that ref, and a local checkout with tags installs from the checkout
 3. Sets up Python and restores a cached virtual environment, keyed on the runner OS, the exact Python patch version, Zeppelin's `pyproject.toml`, and the `presidio`, `spacy-model-version` and `spacy-model-sha256` inputs
 4. On cache miss: installs presidio, spaCy model, and Zeppelin into a fresh venv; pip rejects a model wheel that does not match `spacy-model-sha256`
 5. On cache hit: reinstalls only Zeppelin (fast — heavy deps are cached)
