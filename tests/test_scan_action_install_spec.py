@@ -4,8 +4,8 @@ A workflow in another repository can run
 `uses: <owner>/zeppelin/.github/actions/scan@<ref>`. The runner unpacks the
 action without `.git` at `_actions/<owner>/<repo>/<ref>`, and in a composite
 action's `run` step `GITHUB_ACTION_REPOSITORY` and `GITHUB_ACTION_REF` can be
-empty. The "Resolve Zeppelin install spec" step therefore reads the repository
-and ref from that path. These tests run the step's own script against such a
+empty. The step that resolves the install source therefore reads the
+repository and ref from that path. These tests run the step's own script against such a
 layout.
 """
 
