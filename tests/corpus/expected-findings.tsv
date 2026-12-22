@@ -9,7 +9,7 @@
 # .github/actions/scan/action.yml, and on the "libraries" line, pinned in uv.lock.
 
 detectors: gitleaks 8.30.0, en_core_web_lg 3.8.0
-libraries: email-validator 2.4.0, phonenumbers 9.0.43, presidio-analyzer 2.2.366, pyyaml 6.0.3, spacy 3.8.18
+libraries: email-validator 2.4.0, phonenumbers 9.0.45, presidio-analyzer 2.2.366, pyyaml 6.0.5, spacy 3.8.18
 plugins: credential_files, gitleaks, infrastructure, presidio_pii, regex_pii, secrets_regex, structured_pii
 tlp: red
 files scanned: 38
