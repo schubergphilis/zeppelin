@@ -226,7 +226,7 @@ When the action runs from the runner's unpacked copy of a remote action (`_actio
 
 - GIVEN a workflow in another repository uses the action at a branch name or a commit SHA
 - WHEN the action resolves its install source
-- THEN it installs from `git+https://github.com/<owner>/<repo>@<ref>`, with the repository and ref of the action itself
+- THEN it installs from `git+<server>/<owner>/<repo>@<ref>`, with the repository and ref of the action itself and the GitHub server the job runs on (`GITHUB_SERVER_URL`, `https://github.com` when unset)
 
 #### Scenario: local checkout with a reachable tag
 

@@ -99,9 +99,11 @@ def test_checkout_with_a_reachable_tag_installs_from_the_local_path(tmp_path: Pa
     root = tmp_path / "zeppelin-source"
     root.mkdir()
     git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
-    subprocess.run([*git, "tag", "v1.2.3"], check=True)
+    # A developer's own git config (commit signing, for one) must not decide the result.
+    git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run([*git, "init", "-q"], check=True, env=git_env)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True, env=git_env)
+    subprocess.run([*git, "tag", "v1.2.3"], check=True, env=git_env)
     result, outputs = _resolve(root)
     assert result.returncode == 0, result.stdout + result.stderr
     assert outputs["mode"] == "local-path"
@@ -142,3 +144,24 @@ def test_tag_ref_from_the_environment_outside_the_unpacked_layout(tmp_path: Path
     assert outputs["mode"] == "pretend-version"
     assert outputs["pretend-version"] == "4.1.0"
     assert outputs["spec"] == str(root)
+
+
+def test_other_ref_installs_from_the_server_the_job_runs_on(tmp_path: Path) -> None:
+    """A mirror on another GitHub server must not install from github.com."""
+    env = {"GITHUB_SERVER_URL": "https://github.example.com"}
+    result, outputs = _resolve(_unpacked(tmp_path, "main"), env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs["spec"] == (
+        "zeppelin-scanner @ git+https://github.example.com/example-org/zeppelin@main"
+    )
+
+
+def test_every_zeppelin_install_step_receives_the_tag_version() -> None:
+    """Without it a tag install has no version: the unpacked source has no git history."""
+    steps: list[dict[str, Any]] = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
+    installs = [s for s in steps if "steps.zeppelin.outputs.spec" in str(s.get("run", ""))]
+    assert len(installs) == 2, "expected the cache-miss and the cache-hit install step"
+    for step in installs:
+        assert step.get("env", {}).get("SETUPTOOLS_SCM_PRETEND_VERSION") == (
+            "${{ steps.zeppelin.outputs.pretend-version }}"
+        ), step.get("name")

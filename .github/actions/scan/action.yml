@@ -156,13 +156,16 @@ runs:
           echo "mode=local-path" >> "$GITHUB_OUTPUT"
           echo "spec=$ZEPPELIN_ROOT" >> "$GITHUB_OUTPUT"
           echo "Resolved install: local path ($ZEPPELIN_ROOT)"
-        # Mode 3: git+https fallback. Needs a public repo (no auth wired).
+        # Mode 3: git+https fallback, from the server the job runs on, so a
+        # mirror on another GitHub server never installs from github.com.
+        # Needs a public repo (no auth wired).
         elif [ -n "$ACTION_REPO" ] && [ -n "$ACTION_REF" ]; then
           echo "mode=git-https" >> "$GITHUB_OUTPUT"
-          echo "spec=zeppelin-scanner @ git+https://github.com/${ACTION_REPO}@${ACTION_REF}" >> "$GITHUB_OUTPUT"
-          echo "Resolved install: git+https at ${ACTION_REPO}@${ACTION_REF}"
+          SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
+          echo "spec=zeppelin-scanner @ git+${SERVER_URL}/${ACTION_REPO}@${ACTION_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved install: git+${SERVER_URL}/${ACTION_REPO}@${ACTION_REF}"
         else
-          echo "::error::Cannot resolve Zeppelin install: no usable local git history at $ZEPPELIN_ROOT, and the action's repository and ref ('$ACTION_REPO', '$ACTION_REF') could not be determined. If you're invoking this composite via a local path, check out Zeppelin with fetch-depth: 0 first. If you're invoking it directly, pin to a release tag (e.g. @v1.3.0)."
+          echo "::error::Cannot resolve Zeppelin install: no usable local git history at $ZEPPELIN_ROOT, and the action's repository and ref ('$ACTION_REPO', '$ACTION_REF') could not be determined. If you're invoking this composite via a local path, check out Zeppelin with fetch-depth: 0 first. If you're invoking it directly, pin to a release tag (@vX.Y.Z)."
           exit 1
         fi
 
