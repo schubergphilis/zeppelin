@@ -132,8 +132,16 @@ runs:
         ZEPPELIN_ROOT="$(cd "${{ github.action_path }}/../../.." && pwd)"
         echo "hash=$(sha256sum "$ZEPPELIN_ROOT/pyproject.toml" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-        ACTION_REPO="${GITHUB_ACTION_REPOSITORY:-}"
-        ACTION_REF="${GITHUB_ACTION_REF:-}"
+        # GITHUB_ACTION_REPOSITORY and GITHUB_ACTION_REF are empty in a
+        # composite action's run step. The runner unpacks a remote action at
+        # _actions/<owner>/<repo>/<ref>, so read both from that path.
+        if [[ "$ZEPPELIN_ROOT" =~ /_actions/([^/]+)/([^/]+)/(.+)$ ]]; then
+          ACTION_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+          ACTION_REF="${BASH_REMATCH[3]}"
+        else
+          ACTION_REPO="${GITHUB_ACTION_REPOSITORY:-}"
+          ACTION_REF="${GITHUB_ACTION_REF:-}"
+        fi
 
         # Mode 1: tag ref — emit pretend-version, install from the tarball.
         # Matches vX.Y.Z, vX.Y.Z-pre, vX.Y.Z+build, and combinations.
@@ -154,7 +162,7 @@ runs:
           echo "spec=zeppelin-scanner @ git+https://github.com/${ACTION_REPO}@${ACTION_REF}" >> "$GITHUB_OUTPUT"
           echo "Resolved install: git+https at ${ACTION_REPO}@${ACTION_REF}"
         else
-          echo "::error::Cannot resolve Zeppelin install: no usable local git history at $ZEPPELIN_ROOT and github.action_repository/github.action_ref are unset. If you're invoking this composite via a local path, check out Zeppelin with fetch-depth: 0 first. If you're invoking it directly, pin to a release tag (e.g. @v1.3.0)."
+          echo "::error::Cannot resolve Zeppelin install: no usable local git history at $ZEPPELIN_ROOT, and the action's repository and ref ('$ACTION_REPO', '$ACTION_REF') could not be determined. If you're invoking this composite via a local path, check out Zeppelin with fetch-depth: 0 first. If you're invoking it directly, pin to a release tag (e.g. @v1.3.0)."
           exit 1
         fi
 

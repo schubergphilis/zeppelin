@@ -211,3 +211,25 @@ Masked findings reaching the job log is deliberate, and does not weaken the arti
 - GIVEN the scan action is invoked with no `result-json-path` input
 - WHEN the scan runs
 - THEN no result-json file is created and scan output goes to logs as before
+
+### Requirement: install-source-resolution
+
+The action SHALL determine which Zeppelin source to install without relying on the `GITHUB_ACTION_REPOSITORY` and `GITHUB_ACTION_REF` environment variables alone, because they are empty in a composite action's `run` step. When the action runs from the runner's unpacked copy of a remote action (`_actions/<owner>/<repo>/<ref>`), it SHALL read the repository and the ref from that path. When neither a tag ref, a local checkout with a reachable tag, nor a repository and ref can be determined, the action SHALL fail with an error before installing anything.
+
+#### Scenario: direct use at a release tag
+
+- GIVEN a workflow in another repository uses `<owner>/zeppelin/.github/actions/scan@v4.1.0`
+- WHEN the action resolves its install source
+- THEN it installs the unpacked source and sets the version to `4.1.0`
+
+#### Scenario: direct use at a branch or commit
+
+- GIVEN a workflow in another repository uses the action at a branch name or a commit SHA
+- WHEN the action resolves its install source
+- THEN it installs from `git+https://github.com/<owner>/<repo>@<ref>`, with the repository and ref of the action itself
+
+#### Scenario: local checkout with a reachable tag
+
+- GIVEN the action is invoked by local path from a full checkout with a reachable release tag, as the reusable workflow does
+- WHEN the action resolves its install source
+- THEN it installs from that checkout
