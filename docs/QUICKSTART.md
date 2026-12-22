@@ -2,10 +2,10 @@
 
 ## Install
 
-Zeppelin requires Python 3.13 or later. The distribution is named `zeppelin-scanner` (the bare `zeppelin` name on PyPI belongs to an unrelated package) while the command stays `zeppelin`. It is not on PyPI yet, so install it from a release tag, replacing `v4.1.0` with the tag you want:
+Zeppelin requires Python 3.13 or later. The distribution is named `zeppelin-scanner` (the bare `zeppelin` name on PyPI belongs to an unrelated package) while the command stays `zeppelin`. It is not on PyPI yet, so install it from a release tag, replacing `v4.1.1` with the tag you want:
 
 ```bash
-pip install "zeppelin-scanner @ git+https://github.com/schubergphilis/zeppelin@v4.1.0"
+pip install "zeppelin-scanner @ git+https://github.com/schubergphilis/zeppelin@v4.1.1"
 ```
 
 Or, from the root of a Zeppelin clone:
@@ -49,7 +49,7 @@ zeppelin scan .
 To install the remaining optional features (TUI, central-scan reporting) in one go:
 
 ```bash
-pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.1.0"
+pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppelin@v4.1.1"
 ```
 
 ## Interactive mode (recommended for first use)
@@ -57,7 +57,7 @@ pip install "zeppelin-scanner[all] @ git+https://github.com/schubergphilis/zeppe
 The easiest way to get started is the interactive terminal UI. Install the TUI extra (skip if you already installed `[all]` above):
 
 ```bash
-pip install "zeppelin-scanner[tui] @ git+https://github.com/schubergphilis/zeppelin@v4.1.0"
+pip install "zeppelin-scanner[tui] @ git+https://github.com/schubergphilis/zeppelin@v4.1.1"
 ```
 
 Then launch it:
