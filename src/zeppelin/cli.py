@@ -175,8 +175,9 @@ def _preflight_summary_json_out(path: Path) -> None:
     read-only mount, free space, or a directory removed mid-scan. The write
     itself keeps its own error path for those.
 
-    Exits 255 rather than raising a UsageError: click exits 2 on usage errors and
-    2 means RED, so a CI gate would read "bad output path" as "credentials found".
+    Exits 255 directly rather than raising a UsageError: the message is an
+    actionable path error, not a usage hint, and 255 says no classification was
+    produced — a CI gate must not read "bad output path" as "credentials found" (2).
     """
     parent = path.parent
     try:
@@ -287,8 +288,9 @@ def _exit_no_entry_added(allow_file: Path, error: NotAnAllowFileError | OSError)
 def _exit_nothing_to_scan() -> NoReturn:
     """Exit 255 when every PATH was refused as a symbolic link.
 
-    Not a UsageError: click exits 2 on usage errors and 2 means RED, while a
-    GREEN scan of nothing would be a false negative.
+    Not a UsageError: the message carries no usage hint. Exit 255 says no
+    classification was produced; a GREEN scan of nothing would be a false
+    negative, and 2 would read as RED.
     """
     click.echo(
         "Error: nothing to scan: every PATH is a symbolic link or is reached through one, "
@@ -355,8 +357,18 @@ class _ScanCommand(click.Command):
 
     Ctrl-C exits 130. Output that could not be written (closed pipe, full disk)
     and the other aborts exit 255: the scan output is incomplete. Usage errors
-    keep click's exit 2.
+    exit 255 too, so 0, 1 and 2 only ever come from a finished scan.
     """
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        # Parse-time usage errors (unknown option, bad PATH) rise here, before
+        # invoke runs; the group's main() would otherwise show them with click's
+        # default code, which reads as RED. Show the same message, exit 255.
+        try:
+            return super().parse_args(ctx, args)
+        except click.UsageError as e:
+            e.show()
+            raise SystemExit(255) from None
 
     def invoke(self, ctx: click.Context) -> object:
         # A closed fd 1 or 2 leaves the stream None; the null device keeps every
@@ -393,8 +405,6 @@ class _ScanCommand(click.Command):
             click.echo("\nAborted!", err=True)
             raise SystemExit(255) from None
         except click.ClickException as e:
-            if isinstance(e, click.UsageError):
-                raise
             e.show()
             raise SystemExit(255) from None
 
@@ -638,7 +648,7 @@ def scan(
         try:
             scan_root = resolve_scan_root(scan_paths)
         except MultiRootError as e:
-            # Exit 2 before load_config and before any scanning, so no cache
+            # Exit 255 before load_config and before any scanning, so no cache
             # file is written into a directory the user never named and no
             # two-repository TLP verdict is ever produced.
             raise click.UsageError(terminal_safe(str(e))) from None
@@ -716,7 +726,7 @@ def scan(
         # this only fires when a path is replaced by a symlink out of the tree
         # between the CLI resolving it and the scanner re-resolving it. The
         # check runs before any side effect (no cache read or write, no plugin
-        # load), so exit 2 naming the path beats a traceback and leaves
+        # load), so exit 255 naming the path beats a traceback and leaves
         # nothing on disk. Deliberately narrower than `except ValueError`:
         # the scanner's unknown-category guard is a bug report, not a usage
         # error, and must not be dressed up as one.
