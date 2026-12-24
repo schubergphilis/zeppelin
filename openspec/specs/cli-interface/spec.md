@@ -43,8 +43,15 @@ output to stdout fails (for example a pipe closed by `head`, or a full disk),
 while rendering or when stdout is flushed at exit, and when stdout is closed
 (`>&-`). A closed stderr (`2>&-`) does not change the exit code. The scan output on stdout is
 then incomplete, so no TLP exit code is given. Click's
-`Abort`, `EOFError` and non-usage `ClickException` paths SHALL also exit 255
-from scan; usage errors keep Click's exit 2.
+`Abort`, `EOFError` and `ClickException` paths SHALL also exit 255
+from scan. A usage error of `scan` SHALL exit 255 with the usage message on
+stderr — a parameter-parse error (an unknown option, a `PATH` that does not
+exist, an invalid option value) as much as one the command raises itself
+(conflicting cache flags, `--changed-since` misuse, a target outside the
+repository root, paths in two different projects) — so that exit codes 0, 1
+and 2 only ever come from a finished scan. `baseline`, `clean`, `interactive`
+and `ui` keep Click's default exit 2 for usage errors: those commands emit no
+TLP classification, so exit 2 has no second meaning for them.
 
 The exit code SHALL reflect the TLP level regardless of the output format selected.
 
@@ -111,6 +118,13 @@ The exit code SHALL reflect the TLP level regardless of the output format select
 - GIVEN a RED scan result
 - WHEN the user runs `zeppelin scan --format json` or `zeppelin scan --format sarif`
 - THEN the process still exits with code 2
+
+#### Scenario: usage error exits 255
+
+- GIVEN an invalid invocation: a mistyped option, a `PATH` that does not exist, or conflicting flags
+- WHEN the user runs `zeppelin scan` with it
+- THEN the process exits with code 255 and the usage message on stderr
+- AND no TLP exit code (0/1/2) is emitted
 
 ### Requirement: output-formats
 
@@ -847,9 +861,12 @@ The `--cache-readonly` flag SHALL allow reading from cache but prevent writing t
 
 The `--refresh-cache` flag SHALL force a full rescan that overwrites the cache: the scanner runs with cache mode "refresh" (no lookups served, fresh results written back). This is the recovery path for poisoned or stale cache entries, which `--no-cache` cannot repair because mode "off" never writes.
 
-The flags `--no-cache`, `--cache-readonly`, and `--refresh-cache` SHALL be mutually exclusive: specifying more than one SHALL fail with a usage error (exit code 2) before any scanning starts. (Previously `--no-cache --cache-readonly` was accepted with silent `--no-cache` precedence; that contradictory combination now fails loudly.)
+The flags `--no-cache`, `--cache-readonly`, and `--refresh-cache` SHALL be mutually exclusive: specifying more than one SHALL fail with a usage error before any scanning
+starts — exit code 255 for `scan`, whose exit codes 0/1/2 are TLP
+classifications, and Click's default exit code 2 for `clean`, which emits no
+TLP classification. (Previously `--no-cache --cache-readonly` was accepted with silent `--no-cache` precedence; that contradictory combination now fails loudly.)
 
-These flags are defined for the `scan` command. The `clean` command accepts `--no-cache` and `--refresh-cache` with the same meaning and the same exit-code-2 usage error, and does not accept `--cache-readonly`.
+These flags are defined for the `scan` command. The `clean` command accepts `--no-cache` and `--refresh-cache` with the same meaning and keeps Click's default exit-code-2 usage error, and does not accept `--cache-readonly`.
 
 The default cache behavior SHALL follow the project configuration.
 
@@ -875,7 +892,7 @@ The default cache behavior SHALL follow the project configuration.
 
 - GIVEN the user runs `zeppelin scan --no-cache --refresh-cache`
 - WHEN the command is invoked
-- THEN it exits with code 2 and a usage error naming the conflicting flags
+- THEN it exits with code 255 and a usage error naming the conflicting flags
 - AND no scan is performed
 
 #### Scenario: default cache follows config
@@ -1470,7 +1487,7 @@ When `--changed-since` is specified, the scanner SHALL run with cache mode "off"
 
 The `--changed-since` flag SHALL be mutually exclusive with `--no-cache`,
 `--cache-readonly`, and `--refresh-cache`: specifying `--changed-since` together
-with any cache-control flag SHALL fail with a usage error (exit code 2) before
+with any cache-control flag SHALL fail with a usage error (exit code 255) before
 any scanning starts.
 
 When the change set cannot be computed (not a git repository, unresolvable base
@@ -1487,10 +1504,10 @@ changed-file set is computed relative to the repository root, so a subdirectory
 scan root would mismatch every path and silently scan nothing. Specifying
 `--changed-since` with a single-file scan path, or with a path that is a
 subdirectory below the git working-tree root, SHALL fail with a usage error
-(exit code 2) before any scanning starts.
+(exit code 255) before any scanning starts.
 
 The `--changed-since` flag SHALL accept at most one PATH argument. Specifying it
-with two or more PATH arguments SHALL fail with a usage error (exit code 2)
+with two or more PATH arguments SHALL fail with a usage error (exit code 255)
 before any scanning starts. The changed-file set already defines the scan scope;
 combining it with an explicit target list would mean two independent scope
 mechanisms in one invocation, with no defined intersection, and the repository-root
@@ -1513,7 +1530,7 @@ named by the user, so the user's configured scope still governs it.
 
 - GIVEN the user runs `zeppelin scan --changed-since main --no-cache`
 - WHEN the command is invoked
-- THEN it exits with code 2 and a usage error naming the conflicting flags
+- THEN it exits with code 255 and a usage error naming the conflicting flags
 - AND no scan is performed
 
 #### Scenario: unresolvable base ref fails loud
@@ -1534,21 +1551,21 @@ named by the user, so the user's configured scope still governs it.
 
 - GIVEN a scan path that points at a single file
 - WHEN the user runs `zeppelin scan path/to/file.py --changed-since main`
-- THEN it exits with code 2 and a usage error
+- THEN it exits with code 255 and a usage error
 - AND no scan is performed
 
 #### Scenario: changed-since on a repository subdirectory is rejected
 
 - GIVEN a scan path that is a subdirectory below the git working-tree root
 - WHEN the user runs `zeppelin scan path/to/subdir --changed-since main`
-- THEN it exits with code 2 and a usage error
+- THEN it exits with code 255 and a usage error
 - AND no scan is performed
 
 #### Scenario: changed-since with multiple paths is rejected
 
 - GIVEN a git repository
 - WHEN the user runs `zeppelin scan src/ tests/ --changed-since main`
-- THEN it exits with code 2 and a usage error stating that `--changed-since`
+- THEN it exits with code 255 and a usage error stating that `--changed-since`
   takes at most one path argument
 - AND no scan is performed
 
@@ -1797,7 +1814,7 @@ a regular file or a directory. When no PATH argument is given, the command
 SHALL scan the current directory, exactly as it does today.
 
 A PATH argument that does not exist SHALL be rejected with a usage error
-(exit code 2) before any scanning starts.
+(exit code 255) before any scanning starts.
 
 **Argument normalisation.** Before any scoping decision, the system SHALL
 resolve every PATH argument to an absolute path and drop exact duplicates,
@@ -1834,7 +1851,7 @@ root SHALL NOT widen the scan.
 **Cross-project arguments are refused.** When the arguments do not share a
 single Zeppelin project frame — two different project roots, a project root
 mixed with a path outside any project, or two different git working trees —
-the command SHALL fail with a usage error (exit code 2) naming the conflicting
+the command SHALL fail with a usage error (exit code 255) naming the conflicting
 roots, before any scanning starts. It SHALL NOT widen the root to an ancestor
 of both. A single invocation produces a single TLP verdict, a single exit code,
 one allow-list frame, and one cache file; none of those is meaningful across two
@@ -1918,7 +1935,7 @@ silently un-suppress reviewed findings.
 
 - GIVEN two separate repositories, each with its own `.zeppelin.toml`
 - WHEN the user runs `zeppelin scan repo-a/x.py repo-b/y.py`
-- THEN the command exits with code 2 and a usage error naming both project roots
+- THEN the command exits with code 255 and a usage error naming both project roots
 - AND no scan is performed
 - AND no cache file is written anywhere
 
@@ -2239,7 +2256,7 @@ The scan command SHALL NOT scan a PATH argument that is a symlink to a file, or 
 
 #### Rule: why named files are not followed
 
-Path lists are often derived from the repository itself (for example `git diff --name-only` piped into the command), so a link named that way is as untrusted as one found by discovery. Exiting when nothing remains avoids a GREEN result for zero files. The exit code is 255, not a click usage error, because exit 2 means RED.
+Path lists are often derived from the repository itself (for example `git diff --name-only` piped into the command), so a link named that way is as untrusted as one found by discovery. Exiting when nothing remains avoids a GREEN result for zero files. The exit code is 255 — no classification was produced — never 2, which means RED; a usage error of `scan` exits 255 as well (see `scan-exit-codes`).
 
 #### Rule: symlinks inside a project
 

@@ -144,7 +144,7 @@ Only files *you* author mark a project. A `.zeppelin-cache.json` that a previous
 
 > **`--exclude` is a no-op when every PATH is a file.** Exclude patterns — `exclude_paths` from `.zeppelin.toml`, `--exclude`, and the default excludes — are only ever evaluated while *walking a named directory*. A pure file list has no directory to walk, so `zeppelin scan a.log b.log --exclude "*.log"` scans both files anyway; this follows directly from named files bypassing excludes, but it is worth calling out because a pattern that looks like it should apply silently does nothing. Name a directory (or drop the file from the argument list) if you actually want it excluded.
 
-**Two or more Zeppelin projects is a usage error.** If the named paths do not share a single Zeppelin project — two different project roots (each with its own `.zeppelin.toml` or `.zeppelin-allow`), or one path inside such a project and one outside any project — the command exits 2 before any scanning starts, naming the conflicting roots:
+**Two or more Zeppelin projects is a usage error.** If the named paths do not share a single Zeppelin project — two different project roots (each with its own `.zeppelin.toml` or `.zeppelin-allow`), or one path inside such a project and one outside any project — the command exits 255 before any scanning starts, naming the conflicting roots:
 
 ```
 Error: paths belong to different Zeppelin projects (/work/repo-a, /work/repo-b); scan them separately.
@@ -246,9 +246,9 @@ A hard link is not a symbolic link and is treated as the regular file it is; a h
 | `--org-config PATH` | Directory containing org-level `.zeppelin.toml` and `.zeppelin-allow` (see [§12.2](#122-organization-wide)) |
 | `-v` / `--verbose` | Enable debug logging. Log lines name a detected or rejected value by asterisks only (its length), never by any of its characters. Also lists the [files that were not read](#files-that-were-not-read) and the [settings that narrowed the scan](#what-the-repositorys-configuration-narrowed) |
 
-> **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 2 before any scanning starts.
+> **Cache flags are mutually exclusive.** `--no-cache`, `--cache-readonly`, and `--refresh-cache` cannot be combined. Specifying more than one is a usage error and exits with code 255 before any scanning starts.
 
-> **`--changed-since` forces the cache off and is mutually exclusive with all cache flags.** Combining `--changed-since` with `--no-cache`, `--cache-readonly`, or `--refresh-cache` is a usage error (exit 2). The cache is already disabled in diff mode — passing a cache flag alongside it is contradictory.
+> **`--changed-since` forces the cache off and is mutually exclusive with all cache flags.** Combining `--changed-since` with `--no-cache`, `--cache-readonly`, or `--refresh-cache` is a usage error (exit 255). The cache is already disabled in diff mode — passing a cache flag alongside it is contradictory.
 
 ### 3.1 Diff scan mode
 
@@ -280,8 +280,8 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 
 **Constraints and error behavior:**
 
-- `--changed-since` requires the scan target to be a repository root, not a single file. Passing a single-file path alongside `--changed-since` is a usage error (exit 2).
-- `--changed-since` forces the cache off. It cannot be combined with `--no-cache`, `--cache-readonly`, or `--refresh-cache` — doing so is a usage error (exit 2).
+- `--changed-since` requires the scan target to be a repository root, not a single file. Passing a single-file path alongside `--changed-since` is a usage error (exit 255).
+- `--changed-since` forces the cache off. It cannot be combined with `--no-cache`, `--cache-readonly`, or `--refresh-cache` — doing so is a usage error (exit 255).
 - If the base ref cannot be resolved — because the path is not a git repository, the ref is unknown, git is unavailable, or the checkout is too shallow to contain the merge-base — the scan exits **255** with an actionable error message. It does **not** scan zero files and report a false GREEN. See [§4 Understanding the output — exit codes](#4-understanding-the-output) for why 255 is used.
 - Configured and default exclude patterns apply to the changed-file set: a changed file under an excluded path is not scanned.
 - A changed path that is a symbolic link, or lies behind a symlinked directory, is not scanned (see [Symbolic links](#symbolic-links)).
@@ -306,7 +306,7 @@ Full scans show no banner. A scan that names several paths, a single file, or a 
 | **AMBER** | 1 | Findings detected, but no secrets / credentials or payment-card data. Human review required. |
 | **RED**   | 2 | Secrets / credentials, or payment & cardholder (PCI) data detected. Do not expose to AI tooling until resolved. |
 
-The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned. So does a crash (an unexpected error; Zeppelin names the crash report it saved), and an interrupted scan (Ctrl-C) exits **130**.
+The worst finding drives the classification. One confirmed secret or PCI finding makes the whole repository RED. Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. A scan aborted by a fatal plugin error (a configured detector could not start or complete) exits **255** — deliberately outside the TLP range so CI gates that tolerate AMBER cannot mistake an aborted scan for a reviewed result. An invalid `.zeppelin.toml` (see [Validation](#validation)) also exits **255**: nothing was scanned. A usage error — a mistyped option, a path that does not exist, or conflicting flags — exits **255** for the same reason, so exit codes 0, 1 and 2 only ever come from a finished scan. So does a crash (an unexpected error; Zeppelin names the crash report it saved), and an interrupted scan (Ctrl-C) exits **130**.
 
 ### Confidence and trust levels
 
@@ -2066,10 +2066,10 @@ Zeppelin uses exit codes to communicate the scan result:
 | 0    | GREEN     | No findings |
 | 1    | AMBER     | Findings detected, but no secrets / credentials or payment-card data |
 | 2    | RED       | Secrets / credentials, or payment & cardholder (PCI) data detected |
-| 255  | —         | No TLP classification was produced: the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, `--summary-json-out` cannot be written, the scan output on stdout could not be written in full (for example piped into `head`, closed, or on a full disk), or Zeppelin crashed (the message names the crash report it saved) |
+| 255  | —         | No TLP classification was produced: a usage error (invalid option, conflicting flags, a path that does not exist), the configuration is invalid, a configured plugin could not start or complete (fatal plugin error), every PATH was refused as a symbolic link (see [Symbolic links](#symbolic-links)), the `--changed-since` base could not be resolved, `--summary-json-out` cannot be written, the scan output on stdout could not be written in full (for example piped into `head`, closed, or on a full disk), or Zeppelin crashed (the message names the crash report it saved) |
 | 130  | —         | The scan was interrupted (Ctrl-C); no TLP classification was produced |
 
-Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" for "findings present but reviewed".
+Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit 255 is deliberately outside the TLP range: a CI gate that tolerates AMBER (`exit 1`) must not mistake "the scan aborted and a detector never ran" or "the invocation was invalid" for "findings present but reviewed".
 
 > **Migration note:** a configuration error (invalid TOML, or a value rejected by [validation](#validation)) exits 255 in every command — `scan`, `baseline`, `clean`, `interactive` and `ui`. It used to exit 1, which `scan` also uses for AMBER. Scripts that treated exit 1 as "findings to review" no longer pass a run that scanned nothing. The same release starts validating configuration values, so a file that used to load can now fail. Plugin options that this version does not know only fail in the repository `.zeppelin.toml`; in a shared `--org-config` file they produce a warning, so an org file can carry options for newer versions.
 
@@ -2636,7 +2636,7 @@ zeppelin scan . --cache-readonly
 zeppelin scan . --refresh-cache
 ```
 
-The three cache flags (`--no-cache`, `--cache-readonly`, `--refresh-cache`) are **mutually exclusive**. Combining any two is a usage error (exit code 2).
+The three cache flags (`--no-cache`, `--cache-readonly`, `--refresh-cache`) are **mutually exclusive**. Combining any two is a usage error (exit code 255).
 
 CLI flags override `cache` in `.zeppelin.toml`.
 
@@ -3450,7 +3450,7 @@ When Claude attempts to read a file:
 2. **GREEN (exit 0)**: read proceeds normally
 3. **RED (exit 2)**: read is blocked. Claude sees an error message and cannot access the file content. The user is told to run `zeppelin scan` or `zeppelin interactive` to review the findings
 4. **AMBER (exit 1)**: Claude Code prompts the user to allow or deny the read. The hook returns `permissionDecision: "ask"` inside `hookSpecificOutput`, the shape Claude Code reads for `PreToolUse`. In non-interactive mode (`claude -p`) nobody can answer the prompt, so the read is denied
-5. **Any other exit code** (the scan failed): read is blocked
+5. **Any other exit code** (no classification was produced — the scan failed, the configuration is invalid, or the invocation was invalid, all exit 255): read is blocked with a scan-failed message, not a RED one
 
 The two gates treat AMBER differently: an AMBER `@file` in a prompt is blocked, while an AMBER `Read` asks you, because a `UserPromptSubmit` hook has no "ask" decision, only allow or block. Both hooks scan the file a symlink points to, not the link.
 
