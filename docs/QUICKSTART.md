@@ -145,7 +145,7 @@ jobs:
       - uses: schubergphilis/zeppelin/.github/actions/scan@main
 ```
 
-The action installs Zeppelin, gitleaks, and presidio automatically. It fails on any non-GREEN result (exit 1 for AMBER, exit 2 for RED) and on a run that produced no classification (exit 255: an invalid configuration, a fatal plugin error or a crash).
+The action installs Zeppelin, gitleaks, and presidio automatically. It fails on any non-GREEN result (exit 1 for AMBER, exit 2 for RED) and on a run that produced no classification (exit 255: an invalid configuration, a usage error of `scan`, a fatal plugin error or a crash).
 
 **Prerequisite:** In the Zeppelin repo, enable **Settings > Actions > General > Access > "Accessible from repositories in the organization"**.
 

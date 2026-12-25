@@ -6,6 +6,7 @@ Bound to: openspec/specs/cli-interface/spec.md
 import json
 import os
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -104,6 +105,45 @@ class TestExitCodes:
         """SPEC cli-interface/scan-exit-codes: --help is not a usage error."""
         result = runner.invoke(main, ["scan", "--help"])
         assert result.exit_code == 0
+
+    @pytest.mark.skipif(os.name != "posix", reason="relies on POSIX pipe EPIPE semantics")
+    def test_usage_error_with_closed_stderr_pipe_exits_255(self, tmp_path):
+        """SPEC cli-interface/scan-exit-codes: a dead stderr pipe must not change the code.
+
+        Click's main() exits 1 on EPIPE, which reads as AMBER, and swallowing
+        the OSError alone exits 120 at interpreter shutdown; either would let a
+        gate that tolerates AMBER pass a run that scanned nothing. Run the real
+        CLI with stderr as a pipe that has no reader, so every write raises EPIPE.
+        """
+        cli = Path(sys.executable).with_name("zeppelin")
+        if not cli.exists():
+            pytest.skip("zeppelin console script not next to the test interpreter")
+
+        def run(args: list[str]) -> int:
+            read_fd, write_fd = os.pipe()
+            os.close(read_fd)  # no reader left: every write to the pipe raises EPIPE
+            proc = subprocess.Popen([str(cli), *args], stdout=subprocess.DEVNULL, stderr=write_fd)
+            os.close(write_fd)
+            return proc.wait()
+
+        # Parse-time usage error (unknown option), shown from parse_args.
+        assert run(["scan", str(tmp_path), "--formt", "json"]) == 255
+
+        # Usage error the command raises itself (conflicting cache flags),
+        # shown from invoke's ClickException handler.
+        (tmp_path / "f.py").write_text("code")
+        assert run(["scan", str(tmp_path), "--no-cache", "--cache-readonly"]) == 255
+
+    @pytest.mark.parametrize("command", ["baseline", "interactive", "ui"])
+    def test_other_commands_keep_exit_2_on_usage_errors(self, runner, tmp_path, command):
+        """SPEC cli-interface/scan-exit-codes: only scan moves usage errors to 255.
+
+        baseline, interactive and ui emit no TLP classification, so exit 2 has
+        no second meaning for them and stays Click's default.
+        """
+        result = runner.invoke(main, [command, str(tmp_path), "--formt", "json"])
+        assert result.exit_code == 2
+        assert "Usage:" in result.stderr
 
     def test_exit_code_constants(self):
         """SPEC cli-interface/scan-exit-codes: exit code mapping is complete"""
@@ -1918,9 +1958,10 @@ class TestBaselineCommand:
     """SPEC cli-interface/baseline-command"""
 
     def test_reason_is_required(self, runner, tmp_path):
-        """SPEC cli-interface/baseline-command: reason is required"""
+        """SPEC cli-interface/baseline-command: reason is required, and a usage
+        error of baseline keeps Click's exit 2 (spec: scan-exit-codes)."""
         result = runner.invoke(main, ["baseline", str(tmp_path)])
-        assert result.exit_code != 0
+        assert result.exit_code == 2
         assert "reason" in result.output.lower() or "missing" in result.output.lower()
 
     def test_dry_run_does_not_write_file(self, runner, tmp_path):

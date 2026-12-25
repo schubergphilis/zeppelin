@@ -342,6 +342,27 @@ def _discard_stdout() -> None:
         os.close(devnull)
 
 
+def _discard_stderr() -> None:
+    """Point stderr at the null device, so the flush at shutdown cannot fail again."""
+    with contextlib.suppress(OSError, ValueError):
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stderr.fileno())
+        os.close(devnull)
+
+
+def _show_error(e: click.ClickException) -> None:
+    """Show a Click error without letting a closed stderr pipe change the exit code.
+
+    Click's main() exits 1 on EPIPE, which reads as AMBER, and swallowing the
+    OSError alone still exits 120 when the flush at interpreter shutdown fails.
+    Redirecting fd 2 at the null device preserves the exit code raised next.
+    """
+    try:
+        e.show()
+    except OSError:
+        _discard_stderr()
+
+
 # ctx.meta key: set once scan writes its report, so an OSError after it is lost output.
 _WRITING_OUTPUT = "zeppelin.writing_output"
 
@@ -367,7 +388,7 @@ class _ScanCommand(click.Command):
         try:
             return super().parse_args(ctx, args)
         except click.UsageError as e:
-            e.show()
+            _show_error(e)
             raise SystemExit(255) from None
 
     def invoke(self, ctx: click.Context) -> object:
@@ -405,7 +426,7 @@ class _ScanCommand(click.Command):
             click.echo("\nAborted!", err=True)
             raise SystemExit(255) from None
         except click.ClickException as e:
-            e.show()
+            _show_error(e)
             raise SystemExit(255) from None
 
 

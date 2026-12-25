@@ -2075,6 +2075,8 @@ Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention. Exit
 
 > **Migration note:** the `baseline` command shares the 255 behaviour — a fatal plugin error during baseline generation also exits 255 (previously 1). `baseline` does not emit TLP codes, so 255 is its only non-zero scan-failure exit. Scripts that matched `baseline` exiting 1 on a plugin failure should now match 255.
 
+> **Migration note:** a usage error of `scan` — a mistyped option, a path that does not exist, conflicting flags — exits 255 instead of Click's default 2. Exit 2 means RED, so a wrapper that matched exit 2 to detect a bad invocation must now match 255, and a gate that read exit 2 as "secrets found" no longer reports a classification no scan produced. `baseline`, `clean`, `interactive` and `ui` keep exit 2 for usage errors.
+
 Any non-zero exit code fails the pipeline by default. Use `--non-interactive` for plain text output in CI/CD.
 
 ### GitHub Actions — reusable action (recommended)
