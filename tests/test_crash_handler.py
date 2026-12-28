@@ -360,7 +360,7 @@ class TestNoClassificationIsNotATlpExitCode:
             (click.Abort(), 255),
             (EOFError(), 255),
             (click.ClickException("cannot continue"), 255),
-            (click.UsageError("bad flags"), 2),
+            (click.UsageError("bad flags"), 255),
         ],
     )
     def test_click_exit_1_paths_do_not_exit_1(self, raised, expected, repo, monkeypatch):

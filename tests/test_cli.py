@@ -6,6 +6,7 @@ Bound to: openspec/specs/cli-interface/spec.md
 import json
 import os
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -82,6 +83,67 @@ class TestExitCodes:
         with patch("zeppelin.cli.Scanner", _mock_scanner(_result(TLPLevel.RED))):
             result = runner.invoke(main, ["scan", str(tmp_path)])
         assert result.exit_code == 2
+
+    def test_parse_time_usage_errors_exit_255(self, runner, tmp_path):
+        """SPEC cli-interface/scan-exit-codes: usage error exits 255.
+
+        An unknown option and a nonexistent PATH are rejected while Click
+        parses the arguments, before the callback runs; both exit 255 with
+        the usage message on stderr, not Click's default 2 (RED).
+        """
+        bad_option = runner.invoke(main, ["scan", str(tmp_path), "--formt", "json"])
+        assert bad_option.exit_code == 255
+        assert "Usage:" in bad_option.stderr
+        assert "Error:" in bad_option.stderr
+
+        missing = runner.invoke(main, ["scan", str(tmp_path / "does-not-exist")])
+        assert missing.exit_code == 255
+        assert "Usage:" in missing.stderr
+        assert "Error:" in missing.stderr
+
+    def test_help_exits_0(self, runner):
+        """SPEC cli-interface/scan-exit-codes: --help is not a usage error."""
+        result = runner.invoke(main, ["scan", "--help"])
+        assert result.exit_code == 0
+
+    @pytest.mark.skipif(os.name != "posix", reason="relies on POSIX pipe EPIPE semantics")
+    def test_usage_error_with_closed_stderr_pipe_exits_255(self, tmp_path):
+        """SPEC cli-interface/scan-exit-codes: a dead stderr pipe must not change the code.
+
+        Click's main() exits 1 on EPIPE, which reads as AMBER, and swallowing
+        the OSError alone exits 120 at interpreter shutdown; either would let a
+        gate that tolerates AMBER pass a run that scanned nothing. Run the real
+        CLI with stderr as a pipe that has no reader, so every write raises EPIPE.
+        """
+        cli = Path(sys.executable).with_name("zeppelin")
+        if not cli.exists():
+            pytest.skip("zeppelin console script not next to the test interpreter")
+
+        def run(args: list[str]) -> int:
+            read_fd, write_fd = os.pipe()
+            os.close(read_fd)  # no reader left: every write to the pipe raises EPIPE
+            proc = subprocess.Popen([str(cli), *args], stdout=subprocess.DEVNULL, stderr=write_fd)
+            os.close(write_fd)
+            return proc.wait()
+
+        # Parse-time usage error (unknown option), shown from parse_args.
+        assert run(["scan", str(tmp_path), "--formt", "json"]) == 255
+
+        # Usage error the command raises itself (conflicting cache flags),
+        # shown from invoke's ClickException handler.
+        (tmp_path / "f.py").write_text("code")
+        assert run(["scan", str(tmp_path), "--no-cache", "--cache-readonly"]) == 255
+
+    @pytest.mark.parametrize("command", ["baseline", "interactive", "ui"])
+    def test_other_commands_keep_exit_2_on_usage_errors(self, runner, tmp_path, command):
+        """SPEC cli-interface/scan-exit-codes: only scan moves usage errors to 255.
+
+        baseline, interactive and ui emit no TLP classification, so exit 2 has
+        no second meaning for them and stays Click's default.
+        """
+        result = runner.invoke(main, [command, str(tmp_path), "--formt", "json"])
+        assert result.exit_code == 2
+        assert "Usage:" in result.stderr
 
     def test_exit_code_constants(self):
         """SPEC cli-interface/scan-exit-codes: exit code mapping is complete"""
@@ -1896,9 +1958,10 @@ class TestBaselineCommand:
     """SPEC cli-interface/baseline-command"""
 
     def test_reason_is_required(self, runner, tmp_path):
-        """SPEC cli-interface/baseline-command: reason is required"""
+        """SPEC cli-interface/baseline-command: reason is required, and a usage
+        error of baseline keeps Click's exit 2 (spec: scan-exit-codes)."""
         result = runner.invoke(main, ["baseline", str(tmp_path)])
-        assert result.exit_code != 0
+        assert result.exit_code == 2
         assert "reason" in result.output.lower() or "missing" in result.output.lower()
 
     def test_dry_run_does_not_write_file(self, runner, tmp_path):
@@ -2296,14 +2359,14 @@ class TestCacheControl:
 
     def test_no_cache_and_readonly_is_usage_error(self, runner, tmp_path):
         """SPEC cli-interface/conflicting-cache-flags-fail-with-usage-error:
-        --no-cache and --cache-readonly together now fail with exit 2.
+        --no-cache and --cache-readonly together now fail with exit 255.
 
         Previously --no-cache silently won; that contradictory combination now
         fails loudly per design decision D4 (surface-disabled-plugins-and-cache-refresh).
         """
         (tmp_path / "f.py").write_text("code")
         result = runner.invoke(main, ["scan", str(tmp_path), "--no-cache", "--cache-readonly"])
-        assert result.exit_code == 2
+        assert result.exit_code == 255
 
 
 class TestInteractiveCommands:
@@ -2908,8 +2971,9 @@ class TestIntegration:
         assert result.exit_code == 0
 
     def test_nonexistent_path_fails(self, runner, tmp_path):
+        # Parse-time rejection (click.Path(exists=True)) exits 255, not Click's default 2.
         result = runner.invoke(main, ["scan", str(tmp_path / "does-not-exist")])
-        assert result.exit_code != 0
+        assert result.exit_code == 255
 
     def test_json_output_is_valid_json(self, runner, tmp_path):
         (tmp_path / "app.py").write_text("print('hello')")
@@ -2955,23 +3019,23 @@ class TestCacheFlags:
 
     def test_no_cache_and_refresh_cache_conflict(self, runner, tmp_path):
         """SPEC cli-interface/conflicting-cache-flags-fail-with-usage-error:
-        --no-cache and --refresh-cache together exit 2 with no scan."""
+        --no-cache and --refresh-cache together exit 255 with no scan."""
         scanner_mock = MagicMock()
         with patch("zeppelin.cli.Scanner", scanner_mock):
             result = runner.invoke(main, ["scan", str(tmp_path), "--no-cache", "--refresh-cache"])
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         # Scanner.scan() must NOT have been called — no scan should have started
         scanner_mock.return_value.scan.assert_not_called()
 
     def test_cache_readonly_and_refresh_cache_conflict(self, runner, tmp_path):
         """SPEC cli-interface/conflicting-cache-flags-fail-with-usage-error:
-        --cache-readonly and --refresh-cache together exit 2."""
+        --cache-readonly and --refresh-cache together exit 255."""
         scanner_mock = MagicMock()
         with patch("zeppelin.cli.Scanner", scanner_mock):
             result = runner.invoke(
                 main, ["scan", str(tmp_path), "--cache-readonly", "--refresh-cache"]
             )
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         scanner_mock.return_value.scan.assert_not_called()
 
     def test_no_cache_and_cache_readonly_conflict(self, runner, tmp_path):
@@ -2979,7 +3043,7 @@ class TestCacheFlags:
         scanner_mock = MagicMock()
         with patch("zeppelin.cli.Scanner", scanner_mock):
             result = runner.invoke(main, ["scan", str(tmp_path), "--no-cache", "--cache-readonly"])
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         scanner_mock.return_value.scan.assert_not_called()
 
     def test_refresh_cache_sets_refresh_mode(self, runner, tmp_path):
@@ -3387,7 +3451,7 @@ class TestChangedSinceFlag:
     """SPEC cli-interface/changed-since-flag (Task 3.6)."""
 
     def test_changed_since_with_no_cache_is_usage_error(self, runner, tmp_path):
-        """--changed-since combined with --no-cache is exit 2 (UsageError).
+        """--changed-since combined with --no-cache is exit 255 (UsageError).
 
         SPEC: cli-interface/changed-since-flag — changed-since conflicts with cache flags
         """
@@ -3395,12 +3459,12 @@ class TestChangedSinceFlag:
             main,
             ["scan", str(tmp_path), "--changed-since", "main", "--no-cache"],
         )
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         combined = (result.output or "") + (result.stderr or "")
         assert "--changed-since" in combined or "--no-cache" in combined
 
     def test_changed_since_with_cache_readonly_is_usage_error(self, runner, tmp_path):
-        """--changed-since combined with --cache-readonly is exit 2.
+        """--changed-since combined with --cache-readonly is exit 255.
 
         SPEC: cli-interface/changed-since-flag — changed-since conflicts with cache flags
         """
@@ -3408,10 +3472,10 @@ class TestChangedSinceFlag:
             main,
             ["scan", str(tmp_path), "--changed-since", "main", "--cache-readonly"],
         )
-        assert result.exit_code == 2
+        assert result.exit_code == 255
 
     def test_changed_since_with_refresh_cache_is_usage_error(self, runner, tmp_path):
-        """--changed-since combined with --refresh-cache is exit 2.
+        """--changed-since combined with --refresh-cache is exit 255.
 
         SPEC: cli-interface/changed-since-flag — changed-since conflicts with cache flags
         """
@@ -3419,10 +3483,10 @@ class TestChangedSinceFlag:
             main,
             ["scan", str(tmp_path), "--changed-since", "main", "--refresh-cache"],
         )
-        assert result.exit_code == 2
+        assert result.exit_code == 255
 
     def test_changed_since_on_single_file_is_usage_error(self, runner, tmp_path):
-        """--changed-since with a single-file path is exit 2 (UsageError).
+        """--changed-since with a single-file path is exit 255 (UsageError).
 
         SPEC: cli-interface/changed-since-flag — changed-since on a single-file path is rejected
         """
@@ -3432,10 +3496,10 @@ class TestChangedSinceFlag:
             main,
             ["scan", str(target), "--changed-since", "main"],
         )
-        assert result.exit_code == 2
+        assert result.exit_code == 255
 
     def test_changed_since_on_subdirectory_is_usage_error(self, runner, tmp_path):
-        """--changed-since on a subdirectory of the repo is exit 2 (UsageError).
+        """--changed-since on a subdirectory of the repo is exit 255 (UsageError).
 
         changed_files returns repo-root-relative paths; a subdirectory scan
         root would double-prefix every path and silently scan nothing (a false
@@ -3455,7 +3519,7 @@ class TestChangedSinceFlag:
             main,
             ["scan", str(sub), "--changed-since", "main"],
         )
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         combined = (result.output or "") + (result.stderr or "")
         assert "repository root" in combined
 
@@ -3860,7 +3924,7 @@ class TestCacheFileIsNotAProjectBoundary:
     """A file Zeppelin itself writes must never re-frame the next scan.
 
     Both sequences below are the ones reported on PR #165 and both used to
-    exit 2. What makes them a correctness bug rather than an inconvenience is
+    be refused as cross-project. What makes them a correctness bug rather than an inconvenience is
     that the *same* command succeeds or fails depending only on whether a
     previous scan left a `.zeppelin-cache.json` behind — deleting the cache
     file made the identical invocation work.
@@ -3987,13 +4051,14 @@ class TestCrossProjectRefusal:
             assert not (directory / ".zeppelin-cache.json").exists()
 
     def _assert_is_multi_root_refusal(self, result):
-        """The exit-2 usage error must be the multi-root refusal, not Click's
-        own "unexpected extra argument" arity error -- a naive `nargs=1` CLI
-        also exits 2 for two paths, which would make an exit-code-only
-        assertion pass whether or not cross-project detection exists.
+        """The usage error must be the multi-root refusal, not Click's own
+        "unexpected extra argument" arity error -- both exit 255 now, so only
+        the message tells them apart; a naive `nargs=1` CLI would raise the
+        arity error for two paths, making a message-blind assertion pass
+        whether or not cross-project detection exists.
         """
         combined = (result.output or "") + (result.stderr or "")
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         assert "unexpected extra argument" not in combined.lower()
         return combined
 
@@ -4398,7 +4463,7 @@ class TestMultiPathFlagInteractions:
     scan_mode partial
     """
 
-    def test_changed_since_with_two_paths_exits_2(self, runner, tmp_path):
+    def test_changed_since_with_two_paths_exits_255(self, runner, tmp_path):
         a = tmp_path / "a.py"
         a.write_text("code\n")
         b = tmp_path / "b.py"
@@ -4416,7 +4481,7 @@ class TestMultiPathFlagInteractions:
             ],
         )
 
-        assert result.exit_code == 2
+        assert result.exit_code == 255
         combined = (result.output or "") + (result.stderr or "")
         assert "--changed-since" in combined
 
