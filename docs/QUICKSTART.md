@@ -123,6 +123,8 @@ A secret is shown as asterisks only; any other match shows at most its first fou
 
 Exit codes follow the standard `0 = ok, 1 = warning, 2 = error` convention.
 
+> **Card numbers are not detected yet.** The rule that makes payment-card findings RED is in place, but no built-in detector reports card numbers, so a repository that contains them can still be GREEN. See the [user manual](USERMANUAL.md#trust-levels-and-tlp).
+
 ## CI/CD integration
 
 Zeppelin ships a reusable GitHub Action. Add this workflow to your repository:
