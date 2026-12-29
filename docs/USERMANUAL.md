@@ -34,6 +34,8 @@ Zeppelin scans a code repository for sensitive data and classifies it using a Tr
 - **AMBER** — findings detected, but no secrets / credentials or payment-card data; human review required
 - **RED** — secrets / credentials, or payment & cardholder (PCI) data detected; do not expose this repository to AI tooling
 
+> **Card numbers are not detected yet.** The rule that makes payment-card findings RED is in place, but no built-in detector reports card numbers, so a repository that contains them can still be GREEN. See the [note on the PCI → RED escalation](#trust-levels-and-tlp).
+
 The primary use case is AI-readiness: before sharing a repository with an LLM, an AI coding agent, or any AI-assisted tool, run Zeppelin to confirm there is nothing in it that should not leave your environment. Zeppelin integrates into CI/CD pipelines, AI coding agents like [Claude Code](#17-claude-code-integration), and pre-commit workflows.
 
 Scanning runs entirely locally. No data is sent to external services.
@@ -616,10 +618,11 @@ A REVIEW-level secret is still a possible RED finding — it is not downgraded t
 > escalates PII findings with a payment-card `rule_id` to RED, but **no
 > production detector currently emits those `rule_id`s**. `regex_pii`
 > ships with BSN / IBAN / SSN / email / phone detectors and no card
-> detector; `structured_pii` skips the `financial` subtype. So in
-> practice today a repository containing literal card numbers will
-> still classify as AMBER (because `regex_pii` does not catch the
-> values) rather than RED. The classification rule is the contract; the
+> detector; `structured_pii` skips the `financial` subtype, so a column
+> or key named `credit_card` is not reported either. So in practice
+> today card numbers produce no finding at all: a repository containing
+> them classifies as GREEN, or as AMBER or RED only because of its other
+> findings. The classification rule is the contract; the
 > detector that fills it — a payment-card-number (PAN) detector with
 > checksum validation — has not been built yet. The day
 > that detector lands, the same scan will produce RED with no further

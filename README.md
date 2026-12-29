@@ -8,7 +8,7 @@ Scan a repository for secrets, PII, and sensitive infrastructure details before 
   Findings: 3 active, 0 allowed, 1 suppressed
 
   Category    Rule        File                  Confidence  Match
-  PII         credit_card data/seed.csv:12      95%         ****************
+  PII         iban        data/seed.csv:12      95%         NL91**************
   PII         email       tests/fixtures.py:5   95%         test************
   SECRET      github-pat  .env:1                95%         ****************************************
 ```
@@ -18,6 +18,8 @@ Scan a repository for secrets, PII, and sensitive infrastructure details before 
 | **GREEN** | No findings — safe for AI tooling |
 | **AMBER** | Findings detected, but no secrets or payment-card data — human review required |
 | **RED** | Secrets / credentials, or payment & cardholder (PCI) data detected — resolve before AI use |
+
+> **Card numbers are not detected yet.** The rule that makes payment-card findings RED is in place, but no built-in detector reports card numbers, so a repository that contains them can still be GREEN. See the [user manual](docs/USERMANUAL.md#trust-levels-and-tlp).
 
 ## Quickstart
 
