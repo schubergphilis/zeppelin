@@ -109,10 +109,11 @@ Three things recur and are not repeated in every section:
 ### csv/idp_users_export.csv
 Identity-provider user export with camelCase column headers: 13 people and a "Test User" placeholder row.
 
-**Expected findings (97):** 39 `column-inferred-address`, 27 `column-inferred-name`, 17 `email`, 2 `person-name`, 12 `phone`.
+**Expected findings (98):** 39 `column-inferred-address`, 26 `column-inferred-name`, 17 `email`, 4 `person-name`, 12 `phone`.
 - Dutch, English, Indian, Chinese, Japanese, Korean, Russian, Romanian, Ukrainian and Serbian names; postal addresses in European and Asian formats.
 - Cells under `firstName`, `lastName` and `middleName` are reported as `column-inferred-name`, cells under `streetAddress`, `city` and `zipCode` as `column-inferred-address`, all between 0.92 and 0.95. The camelCase headers are recognised (`firstName` is read as `first_name`).
-- The two multi-word name cells (`van der Berg` on line 3, `Rajesh Kumar` on line 7) are reported as `person-name` by `presidio_pii` instead of as `column-inferred-name`.
+- Three multi-word name cells (`van der Berg` on line 3, `Bakker-de Groot` on line 4, `Rajesh Kumar` on line 7) are reported as `person-name` by `presidio_pii` instead of as `column-inferred-name`. The model tags `Bakker-de Groot` together with the cells that follow it on the row; the name is recovered from that entity.
+- `Nehru Nagar` on line 7 is reported as `person-name` as well. It is part of the street address `Flat 4B Nehru Nagar` and not a person's name: the model tags it together with the cells that follow it, and the two words are recovered from that entity. The cell is also reported as `column-inferred-address`. See [Open questions](#open-questions).
 - Rows 8 to 14 use `example.org` addresses; the `email` finding on those rows is the manager's address in the last column.
 - Two phone numbers are not reported: `+31698765432` on line 3 (an unissued range that `phonenumbers` rejects) and the placeholder `+31600000000` on line 15.
 - The "Test User" row (line 15) yields one `column-inferred-name` and nothing else.
@@ -413,10 +414,11 @@ GitHub Actions workflow (it does not execute: it is not under `.github/workflows
 ### email/message.eml
 Multipart RFC 2822 email (Dutch HR onboarding, `multipart/alternative`).
 
-**Expected findings (24):** 2 `bsn`, 12 `email`, 6 `person-name` (5 review), 4 `phone`.
+**Expected findings (25):** 2 `bsn`, 12 `email`, 7 `person-name` (6 review), 4 `phone`.
 - Both MIME parts are scanned as one stream, so the body values appear twice: BSN `999994396` (lines 22 and 68), the employee's work and private addresses, her phone number.
 - Header addresses in `From:`, `To:` and `CC:`; the display names of `From:` and `CC:` as `person-name` (review). The `To:` display name is not reported. The `Message-ID` (line 6) is reported as an `email`.
 - `Naam: Priya Patel` (line 21) as `person-name`; the Dutch labels (`BSN:`, `E-mail werk:`, `Telefoon mobiel:`) precede the values.
+- The manager's name in the HTML part (line 81) as `person-name` (review). The model tags it together with the HTML-escaped address and the closing tags that follow; the name is recovered from that entity. The same name in the plain-text part (line 39) is tagged cleanly.
 - IBAN `NL95RABO0056789012` (lines 30, 75) fails the mod-97 check by design and is not reported.
 
 ### email/maildir/new/1736925300.M524287P10234.mail.sampledatasettest-exampleco.nl
@@ -442,6 +444,7 @@ Behaviour that a corpus file was written to show, or that a reader would expect,
 | `code/django_settings.py` line 55 | The `DATABASES` password. | The literal fallback in `os.environ.get('DB_PASSWORD', 'fallback_pass_xyz')` is not reported. |
 | `structured/team_directory.yaml` lines 99, 103 | An ambiguous bare `name:` key starts at 0.35 and reaches 0.45 (LOW) with two PII siblings. | `person-name` at 0.85, confirmed: `presidio_pii` reports the value itself, and that finding replaces the key-inferred one. |
 | `csv/orders_export.csv` line 4 | Postcode and city are part of an address. | `JA Utrecht` (from `3512 JA Utrecht`) is reported as a `person-name` at 0.95. |
+| `csv/idp_users_export.csv` line 7 | A street name is part of an address. | `Nehru Nagar` (from `Flat 4B Nehru Nagar`) is reported as a `person-name` at 0.95, next to the `column-inferred-address` finding for the cell. |
 | `config/application.properties` line 2; `ci/github_actions_deploy.yml` line 2 | An author named in a comment. | `Jan de Vries` is not reported on these two lines, and is reported as `person-name` on comparable lines of other files. |
 
 ## Known Detection Gaps

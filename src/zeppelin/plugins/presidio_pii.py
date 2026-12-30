@@ -76,6 +76,13 @@ Post-NER name validation:
   improvement (e.g., context-aware detection in structured formats like CSV
   columns or log fields where casing is unreliable).
 
+Name recovery:
+- A multi-word PERSON entity that fails name validation often holds a name next
+  to stray text ("# Klaus von Braun", "Klaus Mueller <klaus").  Each name inside
+  it that passes validation on its own is reported, with only the name as text.
+  Entities that pass validation are untouched.  The rule is specified in the
+  ``plugins-presidio-pii`` spec under ``name-recovery``.
+
 Post-NER location validation:
 - LOCATION entities are validated by ``_validate_location()`` before becoming
   findings.  The validator rejects timezone identifiers (Europe/Amsterdam),
@@ -102,7 +109,7 @@ from __future__ import annotations
 
 import logging
 import re
-from functools import cache
+from functools import cache, lru_cache
 from typing import Any, ClassVar
 
 from zeppelin.fileutil import line_index, read_text
@@ -392,6 +399,108 @@ def _normalise_hint_entries(raw: list[str]) -> set[tuple[str, ...]]:
 
 
 # ---------------------------------------------------------------------------
+# Name recovery from rejected PERSON entities
+# ---------------------------------------------------------------------------
+
+# Decomposed text stores an accent as a separate mark, which ``\w`` does not match.
+_MARKS = r"\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+_APOSTROPHES = "'\u2019"
+_LETTER = rf"[^\W\d_][{_MARKS}]*"
+
+_NAME_WORD_RE = re.compile(
+    rf"""(?x)
+    (?<![\w{_MARKS}]) (?<![\w{_MARKS}]-)
+    (?:
+        # Not from inside a chain: each start would rescan the rest of it.
+        (?P<initials> (?<!\.) (?<!\.-) {_LETTER}\. (?:-?{_LETTER}\.)* )
+        |
+        (?: '[tT] | (?:{_LETTER})+ (?:[{_APOSTROPHES}\-](?:{_LETTER})+)* ) (?![\w{_MARKS}]) (?!-\w)
+    )
+    """
+)
+_WRITTEN_ESCAPE_RE = re.compile(r"\\[nrt]")
+# Markdown emphasis around a word; an underscore inside an identifier is not matched.
+_EDGE_UNDERSCORE_RE = re.compile(
+    rf"(?<!\w)_{{1,2}}(?=[^\W\d_]) | (?<=[^\W\d_]|[{_MARKS}])_{{1,2}}(?![\w{_MARKS}])", re.VERBOSE
+)
+
+
+def _name_runs(line: str) -> list[list[tuple[int, int]]]:
+    """Group the name-like words of one line into runs of word offsets."""
+    # Same length, so offsets keep pointing into ``line``.
+    masked = _WRITTEN_ESCAPE_RE.sub("||", line)
+    masked = _EDGE_UNDERSCORE_RE.sub(lambda m: "|" * len(m[0]), masked)
+    runs: list[list[tuple[int, int]]] = [[]]
+    after_initials = False
+    for m in _NAME_WORD_RE.finditer(masked):
+        start, end = m.span()
+        word = m.group()
+        if runs[-1]:
+            gap = masked[runs[-1][-1][1] : start]
+            # J.de Vries: initials written against the next word stay with it.
+            if not (gap.isspace() or (after_initials and not gap)):
+                runs.append([])
+        after_initials = bool(m["initials"])
+
+        if m["initials"]:
+            capitalised = all(c.isupper() for c in word if c.isalpha())
+            possessive = False
+        else:
+            # A string prefix (u'Klaus) is not part of the name; Dell'Orto is one word.
+            prefix_is_lower = False
+            for i, char in enumerate(word):
+                if char.isupper():
+                    break
+                if char in _APOSTROPHES:
+                    if prefix_is_lower and word[i + 1].isupper():
+                        runs.append([])
+                        start += i + 1
+                        word = word[i + 1 :]
+                        break
+                elif char.islower():
+                    prefix_is_lower = True
+            possessive = word[-1] == "s" and word[-2:-1] in tuple(_APOSTROPHES)
+            if possessive:
+                word = word[:-2]
+                end -= 2
+            capitalised = word[0].isupper()
+
+        name_like = (
+            (capitalised or word.lower() in _CONNECTORS)
+            and len(word) <= _MAX_NAME_WORD_LENGTH
+            # ``\d`` misses superscript digits; the validator would void the whole run.
+            and not any(c.isdigit() for c in word)
+        )
+        if name_like:
+            runs[-1].append((start, end))
+        if possessive or not name_like:
+            runs.append([])
+    return runs
+
+
+def _recover_name_spans(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Return the offsets in ``text`` of every reportable name in ``text[start:end]``."""
+    spans: list[tuple[int, int]] = []
+    line_start = start
+    for line in text[start:end].splitlines(keepends=True):
+        for run in _name_runs(line):
+            while run:
+                last = line[slice(*run[-1])]
+                if not (last.islower() and last in _CONNECTORS):
+                    break
+                run.pop()
+            if len(run) < 2:
+                continue
+            run_start, run_end = run[0][0], run[-1][1]
+            name = line[run_start:run_end]
+            # J.Bakker: initials against the surname make one word for the single-word rule.
+            if len(name.split()) >= 2 and PresidioPiiPlugin._validate_person_name(name):
+                spans.append((line_start + run_start, line_start + run_end))
+        line_start += len(line)
+    return spans
+
+
+# ---------------------------------------------------------------------------
 # spaCy models: installed packages only
 # ---------------------------------------------------------------------------
 
@@ -500,7 +609,7 @@ class PresidioPiiPlugin:
 
     name = "presidio_pii"
     # The scan cache replays only results stored under this exact version.
-    version = "0.4.0"
+    version = "0.5.0"
     categories: ClassVar[list[Category]] = [Category.PII]
     # Values printed in reports (see zeppelin.redaction): the entity type and
     # recognizer name (fixed vocabularies), scores, counts and a flag. None of
@@ -876,11 +985,46 @@ class PresidioPiiPlugin:
                 for result in results:
                     global_start = chunk_offset + result.start
                     global_end = chunk_offset + result.end
-                    finding = self._make_finding(
-                        result, file_path, text, newline_offsets, global_start, global_end
+                    findings.extend(
+                        self._make_findings(
+                            result, file_path, text, newline_offsets, global_start, global_end
+                        )
                     )
-                    if finding is not None:
-                        findings.append(finding)
+        return findings
+
+    def _make_findings(
+        self,
+        result: Any,
+        file_path: str,
+        text: str,
+        newline_offsets: list[int],
+        global_start: int,
+        global_end: int,
+    ) -> list[Finding]:
+        """Convert one Presidio result to findings, recovering names from a rejected PERSON."""
+        entity_text = text[global_start:global_end].strip()
+        recover = (
+            result.entity_type == "PERSON"
+            and len(entity_text.split()) > 1
+            and not self._validate_person_name(entity_text)
+        )
+        spans = (
+            _recover_name_spans(text, global_start, global_end)
+            if recover
+            else [(global_start, global_end)]
+        )
+        candidates = (
+            self._make_finding(result, file_path, text, newline_offsets, start, end)
+            for start, end in spans
+        )
+        findings = [finding for finding in candidates if finding is not None]
+        if recover:
+            logger.debug(
+                "Rejected PERSON entity '%s' in %s -- failed name validation, names recovered: %d",
+                mask(entity_text),
+                file_path,
+                len(findings),
+            )
         return findings
 
     def _make_finding(
@@ -1159,7 +1303,10 @@ class PresidioPiiPlugin:
 
         return max(0.0, min(0.99, confidence)), tier, hits, penalty_applied
 
+    # Cached: a minified file has thousands of names on one line, and each
+    # one would search the whole line again.
     @staticmethod
+    @lru_cache(maxsize=8)
     def _has_name_context(line: str) -> bool:
         """Check whether the line contains a keyword indicating a person-name field.
 

@@ -5467,3 +5467,441 @@ rule_id = "hardcoded-secret"
 match = "GITHUB_TOKEN={token}\\n\")"
 reason = "Synthetic secret value in documentation example or test fixture"
 path = "tests/"
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Claude API'
+reason = 'Example name or product/tool name misdetected as a person name'
+path = 'docs/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus von Braun`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'docs/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Bakker-de Groot'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'J.P. de Vries`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'J.R.R. Bakker`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Jan Jansen'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Jan Jansen`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus M.'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller Zq`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Klaus Mueller's"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller\nJan Jansen'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller\nreturn'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Peter'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Peter`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus von Braun'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus von Braun`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'M Unmask'
+reason = 'Example name or product/tool name misdetected as a person name'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mu'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mu`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Müller'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Mueller Jansen`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "N'Klaus Mueller"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "O'Brien Smith"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Rajesh Kumar Sharma`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus H. Mueller'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus H. Mueller`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Sean O'Brien"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Sean O’Brien'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'de Stegge'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Anna von Trapp'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Anna-Maria Schmidt'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Bakker-de Groot'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Bob Fake'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'END DIFFERENT'
+reason = 'Example name or product/tool name misdetected as a person name'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'J.P. de Vries'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'J.R.R. Bakker'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Jan Jansen'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus   von   Braun'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus M.'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Klaus Mueller's"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller\nJan Jansen'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller\nreturn'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller\treturn'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Peter'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus von Braun'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Lars J'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Mueller Jansen'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Mueller\nJan Jansen'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "N'Klaus Mueller"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "O'Brien Smith"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'REM Klaus Mueller'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus H. Mueller'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Rosa Dell'Orto"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Sean O'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = "Sean O'Brien"
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'TODO Klaus Mueller'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'User Id'
+reason = 'Example name or product/tool name misdetected as a person name'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'de Stegge'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Jan J.`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus M.`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Lars J'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Lars J`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Bakker J.P.'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'J.P.de Vries'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Jan J.'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Abcdefghijklmnopqrst'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus M."'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller_Foo'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Mueller K.'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller_Foo`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Müller`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mu'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'

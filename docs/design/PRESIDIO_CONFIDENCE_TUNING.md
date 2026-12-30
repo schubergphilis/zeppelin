@@ -80,6 +80,20 @@ We apply a confidence penalty rather than rejecting matches entirely. This provi
 - `test_penalty_terms_case_insensitive()` - Verifies case-insensitive matching
 - `test_context_boost_plus_penalty()` - Verifies context boost AND penalty can coexist
 
+## Recovered Names
+
+A multi-word PERSON entity that fails name validation is not reported as a whole. The names inside it are (spec `plugins-presidio-pii`, requirement `name-recovery`). They get the same tiers, penalties and NER score cap as any other PERSON match, computed from the name and the line it is on.
+
+**Why no discount.** A recovered name has the same two pieces of evidence: the model tagged a person there, and the text passes name validation. The boundary errors come from the characters around the name (markers, addresses, line ends), not from doubt about the name. A useful discount would move real names from REVIEW (0.70) to LOW, where they no longer affect the TLP.
+
+**Signals checked for a narrower discount.** Neither holds up:
+- The share of the entity that the name covers does not separate names from non-names.
+- Names from entities that span lines looked weak on one third-party sample, but most of the non-names came from a single data file.
+
+**Known weak spots.**
+- Entities that span several lines.
+- An added language model. On this repository, 3 of the 16 names recovered at REVIEW or higher with `en` are not names (19%, against 22% for entities accepted as a whole). With `nl` added it is 24 of 45 (53%, against 12%), 17 of them one product name. A third-party sample showed the opposite (3 of 161), so the share depends on what the files contain.
+
 ## Similar Patterns Addressed
 
 All **connector + acronym** patterns now penalized to ~0.27 confidence (LOW):
