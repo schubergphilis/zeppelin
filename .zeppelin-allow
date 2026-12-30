@@ -5893,3 +5893,15 @@ rule_id = 'person-name'
 match = 'Klaus Mueller_Foo`'
 reason = 'Synthetic example name in name-recovery tests, docs or specs'
 path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Müller`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mu'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'tests/'
