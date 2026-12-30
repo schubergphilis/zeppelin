@@ -37,6 +37,7 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 - A name in lower case gives no run.
 - A name written as `Surname, Given` is split at the comma. Each side is reported only if it is a run of two words on its own: `Mueller, Klaus` gives nothing, `de Vries, Jan` gives `de Vries`, `Mueller, Klaus Peter` gives `Klaus Peter`.
 - A particle that is not a connector of `name-validation` ends the run (`Jan aan de Stegge` gives `de Stegge`), and so does a word over the length limit, including a long hyphenated surname. `’t` written with a typographic apostrophe is not a connector, as in `name-validation`: `Pieter van ’t Hof` gives no run.
+- A name with a written-out Unicode escape, as JSON and source code write a non-ASCII letter, is cut at the escape: `Lars J\u00f8rgensen` gives `Lars J`, where `\u00f8` stands for a backslash, the letter u and four hex digits.
 - An upper-case string prefix stays glued to the name (`# N'Klaus Mueller'` gives `N'Klaus Mueller`).
 - A capitalised word next to the name is part of the run and of the reported text (`TODO Klaus Mueller`).
 - An entity that passes `name-validation` is not narrowed: `REM Klaus Mueller` stays the reported text when the model tagged it that way.

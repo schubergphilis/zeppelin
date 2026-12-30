@@ -1401,6 +1401,8 @@ _RECOVERY_CASES: list[tuple[str, list[str]]] = [
     (r"Klaus Mueller\nJan Jansen x", ["Klaus Mueller", "Jan Jansen"]),
     (r"Klaus Mueller\rJan Jansen x", ["Klaus Mueller", "Jan Jansen"]),
     (r"\tKlaus Mueller\t", ["Klaus Mueller"]),
+    (r"Lars J\u00f8rgensen x", ["Lars J"]),
+    (r"Sean O\u2019Brien x", ["Sean O"]),
     # word length
     ("Klaus Mueller Softwareentwicklungsabteilung", ["Klaus Mueller"]),
     ("Anna Mueller-Schwarzenberger x", []),
