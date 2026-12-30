@@ -50,7 +50,7 @@ A recovered name is an ordinary `person-name` finding for every later step. Thre
 
 - `cross-plugin-dedup` applies. When another plugin reports the same text at the same place (for example `structured_pii` for a name cell in a CSV file), one of the two findings survives, and it can be the recovered one. The place is still reported; its rule id can change from the other plugin's to `person-name`.
 - Context adjustment applies, so the final confidence can be higher than the tier value stated here.
-- The recovered name counts for `co-occurrence-boosting` of `pipeline-context-adjustment`. Findings of other plugins near it can gain confidence, and with that a higher trust level, as next to any other `person-name` finding.
+- The recovered name counts for `co-occurrence-boosting` of `pipeline-context-adjustment`. Findings of other plugins near it can gain confidence, and with that a higher trust level, as next to any other `person-name` finding. A finding can also lose confidence: when a recovered name replaces another plugin's finding (first consequence), a `person-name` finding near that place no longer has a neighbour with a different rule id, so it loses that boost and can drop a trust level.
 
 With several configured languages, two models can tag the same name with different boundaries. A run recovered from one model's entity and a different text reported from the other model's entity are then both reported.
 
