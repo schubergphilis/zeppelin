@@ -412,25 +412,35 @@ _NAME_WORD_RE = re.compile(
     (?<![\w{_MARKS}]) (?<![\w{_MARKS}]-)
     (?:
         # Not from inside a chain: each start would rescan the rest of it.
-        (?P<initials> (?<!\.) (?<!\.-) {_LETTER}\. (?:-?{_LETTER}\.)* ) (?=\s|$)
+        (?P<initials> (?<!\.) (?<!\.-) {_LETTER}\. (?:-?{_LETTER}\.)* )
         |
         (?: '[tT] | (?:{_LETTER})+ (?:[{_APOSTROPHES}\-](?:{_LETTER})+)* ) (?![\w{_MARKS}]) (?!-\w)
     )
     """
 )
 _WRITTEN_ESCAPE_RE = re.compile(r"\\[nrt]")
+# Markdown emphasis around a word; an underscore inside an identifier is not matched.
+_EDGE_UNDERSCORE_RE = re.compile(
+    rf"(?<!\w)_{{1,2}}(?=[^\W\d_]) | (?<=[^\W\d_]|[{_MARKS}])_{{1,2}}(?![\w{_MARKS}])", re.VERBOSE
+)
 
 
 def _name_runs(line: str) -> list[list[tuple[int, int]]]:
     """Group the name-like words of one line into runs of word offsets."""
     # Same length, so offsets keep pointing into ``line``.
     masked = _WRITTEN_ESCAPE_RE.sub("||", line)
+    masked = _EDGE_UNDERSCORE_RE.sub(lambda m: "|" * len(m[0]), masked)
     runs: list[list[tuple[int, int]]] = [[]]
+    after_initials = False
     for m in _NAME_WORD_RE.finditer(masked):
         start, end = m.span()
         word = m.group()
-        if runs[-1] and not masked[runs[-1][-1][1] : start].isspace():
-            runs.append([])
+        if runs[-1]:
+            gap = masked[runs[-1][-1][1] : start]
+            # J.de Vries: initials written against the next word stay with it.
+            if not (gap.isspace() or (after_initials and not gap)):
+                runs.append([])
+        after_initials = bool(m["initials"])
 
         if m["initials"]:
             capitalised = all(c.isupper() for c in word if c.isalpha())

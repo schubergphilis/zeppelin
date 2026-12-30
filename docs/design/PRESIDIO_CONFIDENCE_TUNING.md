@@ -90,7 +90,9 @@ A multi-word PERSON entity that fails name validation is not reported as a whole
 - The share of the entity that the name covers does not separate names from non-names.
 - Names from entities that span lines looked weak on one third-party sample, but most of the non-names came from a single data file.
 
-**Known weak spot.** Entities that span several lines.
+**Known weak spots.**
+- Entities that span several lines.
+- An added language model. On this repository, 3 of the 16 names recovered at REVIEW or higher with `en` are not names (19%, against 22% for entities accepted as a whole). With `nl` added it is 24 of 45 (53%, against 12%), 17 of them one product name. A third-party sample showed the opposite (3 of 161), so the share depends on what the files contain.
 
 ## Similar Patterns Addressed
 

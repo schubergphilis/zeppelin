@@ -1383,6 +1383,8 @@ _RECOVERY_CASES: list[tuple[str, list[str]]] = [
     ("An RFC-2231-formatted", []),
     ("x Klaus-Peter2 Mueller Jansen", ["Mueller Jansen"]),
     ("Klaus_Mueller Jan Jansen", ["Jan Jansen"]),
+    ("# Klaus Mueller Foo\u00b2", ["Klaus Mueller"]),
+    ("2024-Klaus Mueller x", []),
     # initials
     ("Klaus H. Mueller <", ["Klaus H. Mueller"]),
     ("Klaus M. said", ["Klaus M."]),
@@ -1390,6 +1392,22 @@ _RECOVERY_CASES: list[tuple[str, list[str]]] = [
     ("# J.R.R. Bakker", ["J.R.R. Bakker"]),
     ("# K.-H. Mueller", ["K.-H. Mueller"]),
     ("e.g. Klaus Mueller x", ["Klaus Mueller"]),
+    ("e.g.Klaus Mueller x", ["Klaus Mueller"]),
+    ("# J.de Vries", ["J.de Vries"]),
+    ("J.P.de Vries <jp", ["J.P.de Vries"]),
+    ("# Klaus M.Bakker", ["Klaus M.Bakker"]),
+    ("# Klaus M., Jan J.", ["Klaus M.", "Jan J."]),
+    ("# Bakker J.P., Mueller K.", ["Bakker J.P.", "Mueller K."]),
+    ("# J.p. Bakker", []),
+    ("# J.\tBakker", ["J.\tBakker"]),
+    ("self.P.Klaus Mueller", ["Klaus Mueller"]),
+    # Markdown emphasis
+    ("_Klaus Mueller_ (owner)", ["Klaus Mueller"]),
+    ("__Klaus Mueller__ (owner)", ["Klaus Mueller"]),
+    ("**Klaus Mueller** (owner)", ["Klaus Mueller"]),
+    ("_Klaus Mu\u0308ller_ x", ["Klaus Mu\u0308ller"]),
+    ("_Klaus Mueller_Foo", []),
+    ("__init__ Klaus Mueller x", ["Klaus Mueller"]),
     # possessive
     ("# Jan de Vries's code", ["Jan de Vries"]),
     ("Jan de Vries\u2019s Code x", ["Jan de Vries"]),
@@ -1406,6 +1424,8 @@ _RECOVERY_CASES: list[tuple[str, list[str]]] = [
     # word length
     ("Klaus Mueller Softwareentwicklungsabteilung", ["Klaus Mueller"]),
     ("Anna Mueller-Schwarzenberger x", []),
+    ("# Klaus Abcdefghijklmnopqrst", ["Klaus Abcdefghijklmnopqrst"]),
+    ("# Klaus Abcdefghijklmnopqrstu", []),
     # apostrophes
     ("Jan in 't Veld zei", ["Jan in 't Veld"]),
     ("O'Brien Smith said", ["O'Brien Smith"]),
@@ -1415,6 +1435,8 @@ _RECOVERY_CASES: list[tuple[str, list[str]]] = [
     ("f'Klaus Mueller'", ["Klaus Mueller"]),
     ("rb'Klaus Mueller'", ["Klaus Mueller"]),
     ("u'Klaus von Braun'", ["Klaus von Braun"]),
+    ("zei'Klaus Mueller'", ["Klaus Mueller"]),
+    ("Klaus u'Jan Jansen'", ["Jan Jansen"]),
     ("# N'Klaus Mueller'", ["N'Klaus Mueller"]),
     ("-- Rosa Dell'Orto", ["Rosa Dell'Orto"]),
     ("Dall\u2019Oglio Rosa x", ["Dall\u2019Oglio Rosa"]),
@@ -1440,6 +1462,9 @@ _RECOVERY_CASES: list[tuple[str, list[str]]] = [
     ("van der Berg today", ["van der Berg"]),
     ("Jan aan de Stegge x", ["de Stegge"]),
     ("# van de", []),
+    ("# De La", []),
+    ("# Thu Le", ["Thu Le"]),
+    ("# JAN IN 'T VELD", ["JAN IN 'T VELD"]),
     # no run
     ("klaus mueller", []),
     ("# Jan", []),
@@ -2845,6 +2870,12 @@ return rotate
     "AUTHORS": (
         "Maria Elena Rodriguez",
         """Maria Elena Rodriguez <maria@example.com>
+""",
+    ),
+    "CONTRIBUTORS": (
+        "J.P.de Vries",
+        """# Klaus M., Jan J.
+-- J.P.de Vries <jp@example.com>
 """,
     ),
 }

@@ -11,14 +11,15 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 - A **word** is an unbroken sequence of letters. A combining mark after a letter belongs to that letter, so a name stored in decomposed form (`ä` as `a` followed by U+0308) is one word. An apostrophe (`'` or `’`) or a hyphen between two letters is part of the word (`O'Brien`, `Bakker-de`). The connector `'t` is a word.
 - When everything before an apostrophe in a word is lower case and the letter after it is upper case, the apostrophe is not part of a word: it separates the two. A prefixed string literal such as `u'Klaus Mueller'` or `rb'Klaus Mueller'` therefore holds the words `Klaus` and `Mueller`, not `u'Klaus`. A surname with a capitalised first part stays one word (`Dell'Orto`, `O'Brien`).
 - Letters joined to a digit or an underscore, directly or through a hyphen, are not a word (`Zq8R7x`, `SEEN_PRS`, the `RFC` of `RFC-2231`).
-- **Initials**: upper-case letters that are each followed by a period, optionally joined by a hyphen, and followed by whitespace or the end of the line, are one word that includes the periods (`H.`, `J.P.`, `K.-H.`).
+- **Emphasis underscores**: one or two underscores at the outer edge of a word, with no letter, digit or underscore on their other side, are Markdown emphasis. They separate like punctuation (`_Klaus Mueller_` and `__Klaus Mueller__` hold the words `Klaus` and `Mueller`).
+- **Initials**: upper-case letters that are each followed by a period, optionally joined by a hyphen, are one word that includes the periods (`H.`, `J.P.`, `K.-H.`), whatever follows them (`Klaus M., Jan J.` holds `Klaus M.` and `Jan J.`).
 - **Possessive**: a word that ends in `'s` or `’s` is taken without that ending, and ends the run it is in (`Jan de Vries's code` gives `Jan de Vries`).
 - **Written-out escapes**: a backslash followed by `n`, `r` or `t` is a separator, not a letter. It ends a run (`"line\nJan de Vries"` in a string literal gives `Jan de Vries`).
 
 #### Rule: what a name run is
 
 - A word is **name-like** when its first letter is upper case or it is one of the connectors of `name-validation` (compared case-insensitively), and it is not longer than the word length `name-validation` allows.
-- A **name run** is a longest possible sequence of name-like words on one line with only whitespace between them (space, tab, no-break space). A word that is not name-like, any other character between two words, and the end of the line each end the run.
+- A **name run** is a longest possible sequence of name-like words on one line with only whitespace between them (space, tab, no-break space). Initials written directly against the next word stay joined to it (`J.de Vries`, `Klaus M.Bakker`). A word that is not name-like, any other character between two words, and the end of the line each end the run.
 - Lower-case connectors at the end of a run are dropped (`Jan de Vries van` gives `Jan de Vries`). Connectors at the start are kept (`van der Berg`).
 - The run's text is taken from the file as written, from the first character of its first word to the last character of its last word.
 
@@ -33,7 +34,7 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 
 - It does not find a name the model did not tag: with no PERSON entity there is nothing to recover from.
 - It does not look outside the entity. When the model ends the entity inside a name (`Pieter van '` of `Pieter van 't Hof`), only the part inside the entity is considered.
-- A run of one word is not reported, as for any single-word PERSON match.
+- A run of one word is not reported, as for any single-word PERSON match. Initials written against a single surname (`J.Bakker`) are not reported either: that text has no whitespace, so it is a single-word match, as it is when the model tags exactly that text.
 - A name in lower case gives no run.
 - A name written as `Surname, Given` is split at the comma. Each side is reported only if it is a run of two words on its own: `Mueller, Klaus` gives nothing, `de Vries, Jan` gives `de Vries`, `Mueller, Klaus Peter` gives `Klaus Peter`.
 - A particle that is not a connector of `name-validation` ends the run (`Jan aan de Stegge` gives `de Stegge`), and so does a word over the length limit, including a long hyphenated surname. `’t` written with a typographic apostrophe is not a connector, as in `name-validation`: `Pieter van ’t Hof` gives no run.
@@ -99,6 +100,19 @@ With several configured languages, two models can tag the same name with differe
 - GIVEN each of the PERSON entities `Klaus H. Mueller <`, `-- J.P. de Vries` and `# K.-H. Mueller`
 - WHEN the entity is processed
 - THEN one finding is produced, with text `Klaus H. Mueller`, `J.P. de Vries` and `K.-H. Mueller` respectively
+
+#### Scenario: initials written against the name or before punctuation
+
+- GIVEN each of the PERSON entities `# J.de Vries` and `# Klaus M., Jan J.`
+- WHEN the entity is processed
+- THEN the first gives one finding with text `J.de Vries`
+- AND the second gives two findings, with text `Klaus M.` and `Jan J.`
+
+#### Scenario: name in Markdown emphasis
+
+- GIVEN each of the PERSON entities `_Klaus Mueller_ (owner)` and `__Klaus Mueller__ (owner)`
+- WHEN the entity is processed
+- THEN one finding is produced with text `Klaus Mueller`
 
 #### Scenario: token with digits next to a name
 
