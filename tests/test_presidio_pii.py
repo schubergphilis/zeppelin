@@ -1514,6 +1514,7 @@ class TestNameRecoveryRule:
     - code touching the name: splitting on whitespace loses ``Jan`` in ``name="Jan``.
     - digits and underscores: a plain letter run cuts ``Zq`` or ``RFC`` out of a token.
     - initials: the period ends the run, so ``H.`` or ``J.P.`` cuts the name.
+    - Markdown emphasis: ``_`` is a word character, so a word boundary misses ``_Klaus``.
     - possessive: ``'s`` stays in the name, or the run goes on into the next word.
     - written-out escapes: the letter of ``\n`` is glued to the first name.
     - word length: one long word voids the whole entity.
@@ -1629,6 +1630,18 @@ class TestRecoveredFindings:
         (finding,) = _analyze(text, _person(text, entity))
         assert finding.match == "Klaus von Braun"
         assert finding.line_number == line_number
+
+    def test_name_in_a_later_chunk(self, monkeypatch) -> None:
+        first, second = "# Jan Jansen xx\n", "# Klaus Mueller\n"
+        monkeypatch.setattr(presidio_pii, "_SPACY_CHUNK_CHARS", len(first))
+        plugin = PresidioPiiPlugin()
+        plugin.configure({})
+        plugin._analyzer = SimpleNamespace(
+            analyze=lambda text, **_: [_person(text, text.strip())] if text == second else []
+        )
+        (finding,) = plugin._analyze_text(first + second, "notes.txt")
+        assert finding.match == "Klaus Mueller"
+        assert finding.line_number == 2
 
     def test_two_names_give_two_findings(self) -> None:
         findings = _analyze("Klaus Mueller, Jan Jansen and")

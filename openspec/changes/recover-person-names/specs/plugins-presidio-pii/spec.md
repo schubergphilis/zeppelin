@@ -171,7 +171,7 @@ With several configured languages, two models can tag the same name with differe
 
 #### Scenario: name stored in decomposed form
 
-- GIVEN the PERSON entity `-- Klaus Müller` in which `ä` is stored as `a` followed by U+0308
+- GIVEN the PERSON entity `-- Klaus Müller` in which `ü` is stored as `u` followed by U+0308
 - WHEN the entity is processed
 - THEN one finding is produced whose text is the full name as stored, not `Klaus Mu`
 
