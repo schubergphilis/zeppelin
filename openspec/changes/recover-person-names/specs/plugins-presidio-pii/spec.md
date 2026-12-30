@@ -8,7 +8,7 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 
 #### Rule: what a word is
 
-- A **word** is an unbroken sequence of letters. An apostrophe (`'` or `’`) or a hyphen between two letters is part of the word (`O'Brien`, `Bakker-de`). The connector `'t` is a word.
+- A **word** is an unbroken sequence of letters. A combining mark after a letter belongs to that letter, so a name stored in decomposed form (`ä` as `a` followed by U+0308) is one word. An apostrophe (`'` or `’`) or a hyphen between two letters is part of the word (`O'Brien`, `Bakker-de`). The connector `'t` is a word.
 - When everything before an apostrophe in a word is lower case and the letter after it is upper case, the apostrophe is not part of a word: it separates the two. A prefixed string literal such as `u'Klaus Mueller'` or `rb'Klaus Mueller'` therefore holds the words `Klaus` and `Mueller`, not `u'Klaus`. A surname with a capitalised first part stays one word (`Dell'Orto`, `O'Brien`).
 - Letters joined to a digit or an underscore, directly or through a hyphen, are not a word (`Zq8R7x`, `SEEN_PRS`, the `RFC` of `RFC-2231`).
 - **Initials**: upper-case letters that are each followed by a period, optionally joined by a hyphen, and followed by whitespace or the end of the line, are one word that includes the periods (`H.`, `J.P.`, `K.-H.`).
@@ -152,6 +152,12 @@ With several configured languages, two models can tag the same name with differe
 - GIVEN the PERSON entity `# Klaus Mueller` in which the character between `Klaus` and `Mueller` is U+00A0
 - WHEN the entity is processed
 - THEN one finding is produced whose text is `Klaus`, U+00A0, `Mueller`
+
+#### Scenario: name stored in decomposed form
+
+- GIVEN the PERSON entity `-- Klaus Müller` in which `ä` is stored as `a` followed by U+0308
+- WHEN the entity is processed
+- THEN one finding is produced whose text is the full name as stored, not `Klaus Mu`
 
 #### Scenario: lower-case connector after the name
 
