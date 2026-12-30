@@ -973,6 +973,8 @@ SARIF carries no match and no metadata. The finding description in `message.text
 
 The `presidio_pii` plugin uses Microsoft Presidio with spaCy's `en_core_web_lg` NER model to detect person names that regex patterns cannot catch — names like "Jan de Vries" or "Maria Elena Rodriguez" in comments, documentation, or configuration values.
 
+The model often tags a name together with a comment marker or neighbouring text, such as `# Klaus von Braun`. Such a match fails name validation as a whole, so Zeppelin reports the name inside it (`Klaus von Braun`) on its own. A name is still missed when the model tags nothing there, when only one word of it is left, when it is written in lower case, or when it is written as `Surname, Given` with fewer than two words on each side of the comma. A name recovered from a CSV cell can replace another plugin's finding of the same text, so the rule id becomes `person-name`; an allow entry written for the other rule id no longer covers it. The exact rule is in the spec capability `plugins-presidio-pii`, requirement `name-recovery`.
+
 The NER model was trained on web text (news articles, Wikipedia), not code repositories. It has no knowledge of technology terms or product names. Title Case phrases that structurally resemble person names can trigger false positives — examples: "Setup Terraform" in a GitHub Actions workflow, "Active Directory" in configuration comments, or "Hourly EventBridge" in technical documentation.
 
 Zeppelin mitigates this with:
@@ -1013,6 +1015,8 @@ Every model must be installed as a package in the environment Zeppelin runs in:
 ```bash
 python -m spacy download nl_core_news_lg
 ```
+
+An added language model, such as `nl`, can tag much more code as a person than the English model does. Zeppelin then also recovers more phrases that are not names, such as product names and Title Case headings. Add recurring ones to [`false_positive_hints`](#false-positive-suppression).
 
 Zeppelin never downloads or installs a model during a scan, and never loads one from a directory, so a model directory committed to the scanned repository is not used. A scan that needs a model that is not installed stops with exit code 255:
 

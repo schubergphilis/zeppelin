@@ -7,6 +7,8 @@ Structured in two sections:
       TestNameValidation     : _validate_person_name() structural checks
       TestPluginInterface    : protocol compliance, name/version/categories
       TestConfiguration      : default and custom configure() values
+      TestNameRecoveryRule   : which name runs a rejected PERSON entity holds
+      TestRecoveredFindings  : findings built from a rejected PERSON entity
       TestSharedNlpEngine    : one spaCy pipeline per model set, shared process-wide
       TestStrictInit         : init failures raise PluginInitError (fail loud)
 
@@ -15,6 +17,7 @@ Structured in two sections:
       TestPresidioDetection          : real NER detection, Finding field correctness
       TestFalsePositiveRegression    : code patterns that should not produce findings
       TestDutchFalsePositiveRegression: Dutch text patterns that should be suppressed
+      TestNameRecoveryWithModel  : names behind markers in realistic files
 
 All names, locations, and identifiers used here are synthetic.
 No real person's data is used anywhere in this file.
@@ -23,8 +26,11 @@ No real person's data is used anywhere in this file.
 from __future__ import annotations
 
 import gc
+import re
 import tempfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,6 +69,7 @@ presidio_required = pytest.mark.skipif(
 from tests import binary_samples  # noqa: E402
 from zeppelin.fileutil import line_index  # noqa: E402
 from zeppelin.models import Category, ScanContext  # noqa: E402
+from zeppelin.plugins import presidio_pii  # noqa: E402
 from zeppelin.plugins.presidio_pii import (  # noqa: E402
     PresidioPiiPlugin,
     _shared_nlp_engine,
@@ -1347,6 +1354,335 @@ class TestNameContext:
         assert PresidioPiiPlugin._has_name_context("Submitted  by Jan de Vries") is True
 
 
+# ---------------------------------------------------------------------------
+# Name recovery: the names inside a PERSON entity that fails validation
+# SPEC: plugins-presidio-pii/name-recovery
+# ---------------------------------------------------------------------------
+
+# (entity text, expected run texts). Raw strings hold a written-out escape:
+# a backslash followed by a letter, as it appears in the scanned file.
+_RECOVERY_CASES: list[tuple[str, list[str]]] = [
+    # markers and neighbouring text
+    ("# Klaus von Braun", ["Klaus von Braun"]),
+    ("-- Klaus Mueller", ["Klaus Mueller"]),
+    ("// Klaus Mueller", ["Klaus Mueller"]),
+    ("* Klaus Mueller", ["Klaus Mueller"]),
+    ("- Klaus Mueller", ["Klaus Mueller"]),
+    ("--Klaus Mueller", ["Klaus Mueller"]),
+    ("#Klaus Mueller", ["Klaus Mueller"]),
+    ("@Klaus Mueller", ["Klaus Mueller"]),
+    ("/* Klaus von Braun */", ["Klaus von Braun"]),
+    ("Klaus Mueller <klaus", ["Klaus Mueller"]),
+    ("see Klaus Mueller.", ["Klaus Mueller"]),
+    # code touching the name
+    ('name="Jan de Vries"', ["Jan de Vries"]),
+    ('get("Jan de Vries")', ["Jan de Vries"]),
+    # digits and underscores
+    ("Klaus Mueller Zq8R7x", ["Klaus Mueller"]),
+    ("-A SEEN_PRS=", []),
+    ("An RFC-2231-formatted", []),
+    ("x Klaus-Peter2 Mueller Jansen", ["Mueller Jansen"]),
+    ("Klaus_Mueller Jan Jansen", ["Jan Jansen"]),
+    # initials
+    ("Klaus H. Mueller <", ["Klaus H. Mueller"]),
+    ("Klaus M. said", ["Klaus M."]),
+    ("-- J.P. de Vries", ["J.P. de Vries"]),
+    ("# J.R.R. Bakker", ["J.R.R. Bakker"]),
+    ("# K.-H. Mueller", ["K.-H. Mueller"]),
+    ("e.g. Klaus Mueller x", ["Klaus Mueller"]),
+    # possessive
+    ("# Jan de Vries's code", ["Jan de Vries"]),
+    ("Jan de Vries\u2019s Code x", ["Jan de Vries"]),
+    ("Klaus Mueller's code", ["Klaus Mueller"]),
+    # written-out escapes
+    (r'"line\nJan de Vries"', ["Jan de Vries"]),
+    (r"line\nJan de Vries", ["Jan de Vries"]),
+    (r"\nKlaus Mueller x", ["Klaus Mueller"]),
+    (r"Klaus Mueller\nJan Jansen x", ["Klaus Mueller", "Jan Jansen"]),
+    (r"Klaus Mueller\rJan Jansen x", ["Klaus Mueller", "Jan Jansen"]),
+    (r"\tKlaus Mueller\t", ["Klaus Mueller"]),
+    # word length
+    ("Klaus Mueller Softwareentwicklungsabteilung", ["Klaus Mueller"]),
+    ("Anna Mueller-Schwarzenberger x", []),
+    # apostrophes
+    ("Jan in 't Veld zei", ["Jan in 't Veld"]),
+    ("O'Brien Smith said", ["O'Brien Smith"]),
+    ("# Sean O'Brien wrote", ["Sean O'Brien"]),
+    ("Sean O\u2019Brien wrote", ["Sean O\u2019Brien"]),
+    ("u'Klaus Mueller'", ["Klaus Mueller"]),
+    ("f'Klaus Mueller'", ["Klaus Mueller"]),
+    ("rb'Klaus Mueller'", ["Klaus Mueller"]),
+    ("u'Klaus von Braun'", ["Klaus von Braun"]),
+    ("# N'Klaus Mueller'", ["N'Klaus Mueller"]),
+    ("-- Rosa Dell'Orto", ["Rosa Dell'Orto"]),
+    ("Dall\u2019Oglio Rosa x", ["Dall\u2019Oglio Rosa"]),
+    ("Pieter van \u2019t Hof x", []),
+    # whitespace
+    ("Klaus Mueller\treturn", ["Klaus Mueller"]),
+    ("# Klaus\tMueller", ["Klaus\tMueller"]),
+    ("# Klaus\u00a0Mueller", ["Klaus\u00a0Mueller"]),
+    ("#  Klaus   von   Braun  ", ["Klaus   von   Braun"]),
+    # line ends
+    ("Klaus Mueller\nreturn result", ["Klaus Mueller"]),
+    ("see below\nKlaus Mueller", ["Klaus Mueller"]),
+    ("Klaus Mueller\nJan Jansen x", ["Klaus Mueller", "Jan Jansen"]),
+    ("Klaus Mueller\r\nreturn result", ["Klaus Mueller"]),
+    ("see below\r\nKlaus Mueller\r\n", ["Klaus Mueller"]),
+    # punctuation between parts
+    ("Mueller, Klaus x", []),
+    ("# de Vries, Jan", ["de Vries"]),
+    ("Mueller, Klaus Peter x", ["Klaus Peter"]),
+    ("Klaus Mueller, Jan Jansen and", ["Klaus Mueller", "Jan Jansen"]),
+    # connectors
+    ("Jan de Vries van afdeling", ["Jan de Vries"]),
+    ("van der Berg today", ["van der Berg"]),
+    ("Jan aan de Stegge x", ["de Stegge"]),
+    ("# van de", []),
+    # no run
+    ("klaus mueller", []),
+    ("# Jan", []),
+    ("Bedankt voor uw medewerking", []),
+    # letters
+    ("Bakker-de Groot is", ["Bakker-de Groot"]),
+    ("# Klaus M\u00fcller", ["Klaus M\u00fcller"]),
+    ("-- Klaus Mu\u0308ller", ["Klaus Mu\u0308ller"]),
+    ("# Lars J\u00f8rgensen", ["Lars J\u00f8rgensen"]),
+    # capitalised words that are not the name
+    ("TODO Klaus Mueller", ["TODO Klaus Mueller"]),
+    ("# Jan Lambda", ["Jan Lambda"]),
+]
+
+
+def _person(
+    text: str, span: str | None = None, *, score: float = 0.85, **extra
+) -> SimpleNamespace:
+    """A hand-built recognizer result over *span* (default: all of *text*)."""
+    start = text.index(span) if span is not None else 0
+    fields = {
+        "entity_type": "PERSON",
+        "start": start,
+        "end": start + len(span if span is not None else text),
+        "score": score,
+        "recognition_metadata": None,
+    }
+    return SimpleNamespace(**(fields | extra))
+
+
+def _analyze(text: str, *results: SimpleNamespace) -> list:
+    """Run ``_analyze_text`` with an analyzer that returns *results*, without a model."""
+    plugin = PresidioPiiPlugin()
+    plugin.configure({})
+    plugin._analyzer = SimpleNamespace(analyze=lambda **_: list(results or [_person(text)]))
+    return plugin._analyze_text(text, "notes.txt")
+
+
+class TestNameRecoveryRule:
+    """``_recover_name_spans``: entity text to the names inside it. No model.
+
+    Each group of ``_RECOVERY_CASES`` guards against one mistake of a simpler rule:
+
+    - markers: a list of known comment markers misses trailing and other text.
+    - code touching the name: splitting on whitespace loses ``Jan`` in ``name="Jan``.
+    - digits and underscores: a plain letter run cuts ``Zq`` or ``RFC`` out of a token.
+    - initials: the period ends the run, so ``H.`` or ``J.P.`` cuts the name.
+    - possessive: ``'s`` stays in the name, or the run goes on into the next word.
+    - written-out escapes: the letter of ``\n`` is glued to the first name.
+    - word length: one long word voids the whole entity.
+    - apostrophes: a string prefix is glued to the name, or a surname is split.
+    - whitespace, line ends: the run crosses a line, or the text is rewritten.
+    - punctuation between parts: ``Surname, Given`` is joined into one text.
+    - connectors: a trailing ``van`` is kept, or a leading one is dropped.
+    - letters: an ASCII or precomposed-only pattern cuts a name at an accent.
+    """
+
+    @pytest.mark.parametrize(("entity", "expected"), _RECOVERY_CASES)
+    def test_runs(self, entity: str, expected: list[str]) -> None:
+        spans = presidio_pii._recover_name_spans(entity, 0, len(entity))
+        assert [entity[s:e] for s, e in spans] == expected
+
+    def test_offsets_are_into_the_whole_text(self) -> None:
+        text = "x = 1\n# Klaus Mueller and\nreviewed\nJan Jansen */\ny = 2\n"
+        start = text.index("# Klaus")
+        end = text.index("*/")
+        spans = presidio_pii._recover_name_spans(text, start, end)
+        names = ["Klaus Mueller", "Jan Jansen"]
+        assert spans == [(text.index(n), text.index(n) + len(n)) for n in names]
+
+    def test_text_outside_the_entity_is_not_considered(self) -> None:
+        text = "# Pieter van 't Hof"
+        end = text.index("t Hof")
+        assert presidio_pii._recover_name_spans(text, 0, end) == []
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            pytest.param(
+                "a.b." * 100_000 + "x9 Klaus Mueller", ["Klaus Mueller"], id="dotted-letters"
+            ),
+            pytest.param("A.-" * 133_000 + "9", [], id="initials-chain"),
+            pytest.param("a'" * 200_000 + "9 Klaus Mueller", ["Klaus Mueller"], id="apostrophes"),
+            pytest.param(
+                "a\u2019" * 200_000 + "9 Klaus Mueller",
+                ["Klaus Mueller"],
+                id="typographic-apostrophes",
+            ),
+            pytest.param(
+                "a" + "'a" * 200_000 + " Klaus Mueller x", ["Klaus Mueller"], id="one-long-word"
+            ),
+        ],
+    )
+    def test_long_crafted_input_stays_linear(self, text: str, expected: list[str]) -> None:
+        """A chain of initials or apostrophes must not make each word start rescan the rest."""
+        started = time.perf_counter()
+        spans = presidio_pii._recover_name_spans(text, 0, len(text))
+        elapsed = time.perf_counter() - started
+        assert [text[s:e] for s, e in spans] == expected
+        assert elapsed < 5
+
+
+class TestRecoveredFindings:
+    """Findings from a rejected PERSON entity, through ``_analyze_text``. No model."""
+
+    @staticmethod
+    def _spy(monkeypatch) -> list[tuple[int, int]]:
+        """Record the entities sent to recovery."""
+        calls: list[tuple[int, int]] = []
+        original = presidio_pii._recover_name_spans
+
+        def recording(text: str, start: int, end: int) -> list[tuple[int, int]]:
+            calls.append((start, end))
+            return original(text, start, end)
+
+        monkeypatch.setattr(presidio_pii, "_recover_name_spans", recording)
+        return calls
+
+    @pytest.mark.parametrize(
+        ("text", "match", "line_number", "confidence"),
+        [
+            ("# Klaus von Braun", "Klaus von Braun", 1, 0.70),
+            ("Klaus Mueller\nreturn result", "Klaus Mueller", 1, 0.70),
+            ("see below\nKlaus Mueller", "Klaus Mueller", 2, 0.70),
+            ("# Author: Klaus von Braun", "Klaus von Braun", 1, 0.85),
+            ('get("Jan de Vries")', "Jan de Vries", 1, 0.70),
+            # The label counts on the line of the name only.
+            ("# Author: see\nKlaus Mueller", "Klaus Mueller", 2, 0.70),
+            ("see below\n# Author: Klaus Mueller", "Klaus Mueller", 2, 0.85),
+            ("# de Vries", "de Vries", 1, 0.52),
+            ("# de Vries, Jan", "de Vries", 1, 0.52),
+            ("# Jan Lambda", "Jan Lambda", 1, 0.45),
+        ],
+    )
+    def test_finding(self, text: str, match: str, line_number: int, confidence: float) -> None:
+        (finding,) = _analyze(text)
+        assert finding.rule_id == "person-name"
+        assert finding.match == match
+        assert finding.line_number == line_number
+        assert finding.confidence == pytest.approx(confidence)
+
+    def test_low_ner_score_caps_a_recovered_name(self) -> None:
+        text = "# Klaus von Braun"
+        (finding,) = _analyze(text, _person(text, score=0.4))
+        assert finding.match == "Klaus von Braun"
+        assert finding.confidence == pytest.approx(0.55)
+
+    def test_label_outside_the_entity_on_the_same_line_counts(self) -> None:
+        text = 'author = get("Jan de Vries")'
+        (finding,) = _analyze(text, _person(text, 'get("Jan de Vries")'))
+        assert finding.match == "Jan de Vries"
+        assert finding.confidence == pytest.approx(0.85)
+
+    @pytest.mark.parametrize(
+        ("entity", "line_number"),
+        [("# Klaus von Braun", 40), ("# see\n# Klaus von Braun", 41)],
+    )
+    def test_line_number_deep_in_a_file(self, entity: str, line_number: int) -> None:
+        text = "x = 1\n" * 39 + entity + "\ny = 2\n"
+        (finding,) = _analyze(text, _person(text, entity))
+        assert finding.match == "Klaus von Braun"
+        assert finding.line_number == line_number
+
+    def test_two_names_give_two_findings(self) -> None:
+        findings = _analyze("Klaus Mueller, Jan Jansen and")
+        assert [f.match for f in findings] == ["Klaus Mueller", "Jan Jansen"]
+
+    @pytest.mark.parametrize(
+        "text",
+        ["# Jan", "Bedankt voor uw medewerking", "# Mueller, Klaus", "An RFC-2231-formatted"],
+    )
+    def test_no_name_no_finding(self, text: str) -> None:
+        assert _analyze(text) == []
+
+    def test_passing_entity_is_not_narrowed(self, monkeypatch) -> None:
+        calls = self._spy(monkeypatch)
+        (finding,) = _analyze("REM Klaus Mueller")
+        assert finding.match == "REM Klaus Mueller"
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        ("text", "extra"),
+        [
+            ("Mueller", {}),
+            ('get("Jan")', {}),
+            # Passes validation and is dropped by the confidence floor.
+            ("Klaus Mueller", {"score": 0.0}),
+            # Fails location validation, and holds a name-shaped run.
+            ("# New York/Newark", {"entity_type": "LOCATION"}),
+        ],
+    )
+    def test_not_sent_to_recovery(self, monkeypatch, text: str, extra: dict) -> None:
+        calls = self._spy(monkeypatch)
+        assert _analyze(text, _person(text, **extra)) == []
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        ("entity", "runs"),
+        [
+            (entity, runs)
+            for entity, runs in _RECOVERY_CASES
+            if len(entity.split()) > 1 and not PresidioPiiPlugin._validate_person_name(entity)
+        ],
+    )
+    def test_findings_agree_with_the_rule(self, entity: str, runs: list[str]) -> None:
+        assert [f.match for f in _analyze(entity)] == runs
+
+    @pytest.mark.parametrize("name", ["Klaus Mueller", "Jan Lambda"])
+    @pytest.mark.parametrize("label", ["", "Author: "])
+    def test_same_fields_as_a_directly_reported_name(self, name: str, label: str) -> None:
+        recognition = {"recognizer_name": "SpacyRecognizer"}
+        found = []
+        for entity in (name, f"# {name}"):
+            text = f"{label}{entity}"
+            result = _person(text, entity, recognition_metadata=recognition)
+            (finding,) = _analyze(text, result)
+            found.append(finding)
+        direct, recovered = found
+        assert recovered.metadata == direct.metadata
+        for field in ("rule_id", "category", "severity", "description", "plugin", "match"):
+            assert getattr(recovered, field) == getattr(direct, field)
+        assert recovered.confidence == pytest.approx(direct.confidence)
+
+    @pytest.mark.parametrize(
+        ("text", "recovered"),
+        [("# Klaus von Braun", 1), ("# Mueller, Klaus", 0)],
+    )
+    def test_rejection_is_logged_masked_with_the_count(
+        self, caplog, text: str, recovered: int
+    ) -> None:
+        with caplog.at_level("DEBUG", logger="zeppelin.plugins.presidio_pii"):
+            _analyze(text)
+
+        (message,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("Rejected PERSON entity")
+        ]
+        assert "failed name validation" in message
+        assert f"'{'*' * len(text)}'" in message
+        assert re.findall(r"\d+", message) == [str(recovered)]
+        for piece in ("Kla", "Mue", "Braun"):
+            assert piece not in caplog.text
+
+
 class TestPluginInterface:
     """The plugin must satisfy the ScannerPlugin protocol and expose correct metadata."""
 
@@ -1359,12 +1695,12 @@ class TestPluginInterface:
         assert PresidioPiiPlugin().name == "presidio_pii"
 
     def test_version(self):
-        assert PresidioPiiPlugin().version == "0.4.0"
+        assert PresidioPiiPlugin().version == "0.5.0"
 
     def test_name_and_version_together(self):
         plugin = PresidioPiiPlugin()
         assert plugin.name == "presidio_pii"
-        assert plugin.version == "0.4.0"
+        assert plugin.version == "0.5.0"
 
     def test_categories(self):
         plugin = PresidioPiiPlugin()
@@ -2430,3 +2766,110 @@ class TestRejectionLogsMaskMatchedText:
         (record,) = [r for r in caplog.records if "Rejected" in r.getMessage()]
         assert logged in record.getMessage()
         assert span not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Name recovery with the real model
+# SPEC: plugins-presidio-pii/name-recovery
+# ---------------------------------------------------------------------------
+
+# Each file holds one person name, on a line the model returns as one entity
+# together with the surrounding marker or text.
+_MARKED_NAME_FILES = {
+    "billing/invoice_export.py": (
+        "Klaus von Braun",
+        '''# Klaus von Braun
+# Maintained by the platform team
+"""Export invoices to the ledger."""
+
+import csv
+
+
+def export(rows, path):
+    with open(path, "w", newline="") as fh:
+        writer = csv.writer(fh, delimiter=";")
+        writer.writerows(rows)
+''',
+    ),
+    "db/migrations/0042_add_cost_centre.sql": (
+        "Klaus Mueller",
+        """-- Klaus Mueller
+-- 0042: add the cost centre column
+
+ALTER TABLE invoices ADD COLUMN cost_centre VARCHAR(16);
+UPDATE invoices SET cost_centre = 'UNASSIGNED' WHERE cost_centre IS NULL;
+""",
+    ),
+    "src/scheduler.c": (
+        "Klaus von Braun",
+        """/* Klaus von Braun */
+/*
+ * Batch scheduler.
+ */
+#include <stdio.h>
+
+int main(void) {
+    return 0;
+}
+""",
+    ),
+    "src/main.c": (
+        "Maria Elena Rodriguez",
+        """#include <stdio.h>
+
+int main(void) {
+    return 0; /* Maria Elena Rodriguez */
+}
+""",
+    ),
+    "scripts/cleanup.lua": (
+        "Klaus von Braun",
+        """-- Klaus von Braun
+local function cleanup(dir)
+  os.remove(dir .. "/tmp")
+end
+return cleanup
+""",
+    ),
+    "scripts/rotate.lua": (
+        "Klaus Mueller",
+        """local function rotate(dir)
+  os.rename(dir .. "/app.log", dir .. "/app.log.1")
+end
+--Klaus Mueller
+return rotate
+""",
+    ),
+    "AUTHORS": (
+        "Maria Elena Rodriguez",
+        """Maria Elena Rodriguez <maria@example.com>
+""",
+    ),
+}
+
+
+@presidio_required
+class TestNameRecoveryWithModel:
+    """Names the model tags together with a marker or neighbouring text."""
+
+    @staticmethod
+    def _scan_file(root: Path, rel_path: str, content: str) -> list:
+        target = root / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        plugin = PresidioPiiPlugin()
+        plugin.configure({})
+        return plugin.scan(ScanContext(root=root, files=[Path(rel_path)]))
+
+    @pytest.mark.parametrize("rel_path", _MARKED_NAME_FILES)
+    def test_file_is_not_left_without_the_name(self, tmp_path, rel_path: str) -> None:
+        name, content = _MARKED_NAME_FILES[rel_path]
+        findings = self._scan_file(tmp_path, rel_path, content)
+        assert any(
+            f.rule_id == "person-name" and name in f.match and f.confidence >= 0.6
+            for f in findings
+        )
+
+    def test_name_behind_a_comment_marker(self, tmp_path) -> None:
+        findings = self._scan_file(tmp_path, "main.py", "# Klaus von Braun\n")
+        assert [(f.match, f.line_number) for f in findings] == [("Klaus von Braun", 1)]
