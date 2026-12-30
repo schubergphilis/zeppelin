@@ -24,7 +24,7 @@ Constraints:
 
 - Names the model does not tag (no entity, nothing to recover from).
 - Cleaning stray characters from entities that pass validation today.
-- Changing `_validate_person_name` or `_CONNECTORS`. Particles missing from the connector list (`aan`, `op`, `zum`, `v.d.`) and the 20-character limit on a hyphenated double surname lose names with or without this change; they change which entities pass validation and need their own measurement.
+- Changing `_validate_person_name`, `_person_confidence` or `_CONNECTORS`. Particles missing from the connector list (`aan`, `op`, `zum`, `v.d.`, and `’t` with a typographic apostrophe) and the 20-character limit on a hyphenated double surname lose names with or without this change; they change which entities pass validation and how the tier counts words, and need their own measurement. Every recovered span goes through the unchanged `_make_finding`, so recovery can never report a text that validation or the tier logic would treat differently from a cleanly tagged entity of the same text.
 - Looking outside the entity, for an entity the model ended inside a name.
 - Merging overlapping findings from two language models.
 - New configuration, new metadata keys, changes to LOCATION handling, changes to pipeline deduplication or context adjustment.
@@ -60,7 +60,7 @@ Details that follow from replaying the rule on recorded entities:
 - A possessive ending is not part of the name and ends the run, so `Jan de Vries's code` and `Jan de Vries` give the same text.
 - A written-out `\n`, `\r` or `\t` is masked before words are searched. In test code, JSON and logs the letter of the escape is otherwise glued to the first name (`nJan`), which loses it: `de Vries` at LOW instead of `Jan de Vries` at REVIEW. The mask is a non-letter, so the escape ends a run like any other punctuation and does not join the names on either side of it.
 - A word over the validator's length limit ends the run instead of voiding it: `Klaus Mueller Softwareentwicklungsabteilung` gives `Klaus Mueller`.
-- `’` is read as `'` when a word is compared with the connectors and when the run is validated, so `Pieter van ’t Hof` is one run. The reported text keeps the character the file has. Because recovery also receives a cleanly tagged `Pieter van ’t Hof` (the validator rejects it today), this covers that spelling without changing the validator.
+- An apostrophe between a lower-case and an upper-case letter separates them. Without this, the prefix of a string literal is glued to the first name: for `author=u'Klaus Mueller',` the English model returns the entity `u'Klaus Mueller'`, `u'Klaus` is one lower-case word, and nothing is recovered. `O'Brien` and `D'Angelo` (upper case on both sides) stay one word. A name such as `d'Artagnan` is split, which loses nothing: the validator already rejects it for its lower-case first letter.
 - Whitespace between words is any whitespace except a line break, so a no-break space from an HTML or office export joins the parts of a name as a space does.
 - Lower-case connectors at the end are dropped (a name does not end in `van`), leading ones are kept (`van der Berg`, `de Vries` are how surnames are written on their own). No run in the recorded data started with a stray lower-case connector, so trimming the start would only cost real surnames.
 - "Letter" means a Unicode letter, so `Müller`, `Jørgensen` and `Kovač` form words. Scripts without letter case give no name-like word, consistent with the validator's Title Case rule.
@@ -86,7 +86,11 @@ No metadata key marks a finding as recovered. The reported text and line are sel
 - A thin method above it (called from `_analyze_text` in place of `_make_finding`) returns a list: for a multi-word PERSON entity that fails validation it calls `_make_finding` once per recovered span; for everything else it calls `_make_finding` once. The decision to recover is made from the validation result, not from `_make_finding` returning `None`, because `None` also means "single word" or "below the 0.05 floor", and recovery must not run for those.
 - The lazily built line index is threaded through unchanged.
 
-### 7. Version
+### 7. No option to switch recovery off
+
+Recovery has no configuration key. The remedies for an unwanted recovered finding are the ones for any `person-name` finding: `false_positive_hints` or `technical_terms` for a recurring phrase, an allow entry for a single place, and disabling the plugin. A switch would restore exactly the false GREEN this change removes, and would be one more setting to explain for a behaviour that adds 5 to 10 percent findings with the default model. The larger additions with `nl` come from how much code that model tags as PERSON; the same remedies apply, and the user manual says so where it explains adding a language.
+
+### 8. Version
 
 `version` goes from `0.4.0` to `0.5.0`: new detection behaviour, no change to existing findings. The scan cache keys on it, so cached results from before the change are not replayed.
 
