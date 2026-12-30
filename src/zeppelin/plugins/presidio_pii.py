@@ -109,7 +109,7 @@ from __future__ import annotations
 
 import logging
 import re
-from functools import cache
+from functools import cache, lru_cache
 from typing import Any, ClassVar
 
 from zeppelin.fileutil import line_index, read_text
@@ -1303,7 +1303,10 @@ class PresidioPiiPlugin:
 
         return max(0.0, min(0.99, confidence)), tier, hits, penalty_applied
 
+    # Cached: a minified file has thousands of names on one line, and each
+    # one would search the whole line again.
     @staticmethod
+    @lru_cache(maxsize=8)
     def _has_name_context(line: str) -> bool:
         """Check whether the line contains a keyword indicating a person-name field.
 

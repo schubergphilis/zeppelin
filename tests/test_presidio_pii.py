@@ -1631,6 +1631,21 @@ class TestRecoveredFindings:
         assert finding.match == "Klaus von Braun"
         assert finding.line_number == line_number
 
+    def test_label_is_searched_once_for_a_line(self, monkeypatch) -> None:
+        """A minified file has thousands of names on one line."""
+        pattern = presidio_pii._NAME_CONTEXT_RE
+        searched: list[str] = []
+        monkeypatch.setattr(
+            presidio_pii,
+            "_NAME_CONTEXT_RE",
+            SimpleNamespace(search=lambda line: searched.append(line) or pattern.search(line)),
+        )
+        PresidioPiiPlugin._has_name_context.cache_clear()
+        text = "x\n# Klaus Mueller, Jan Jansen, Jan de Vries\n"
+        findings = _analyze(text, _person(text, text.strip()[2:]))
+        assert [f.match for f in findings] == ["Klaus Mueller", "Jan Jansen", "Jan de Vries"]
+        assert searched == ["# Klaus Mueller, Jan Jansen, Jan de Vries"]
+
     def test_name_in_a_later_chunk(self, monkeypatch) -> None:
         first, second = "# Jan Jansen xx\n", "# Klaus Mueller\n"
         monkeypatch.setattr(presidio_pii, "_SPACY_CHUNK_CHARS", len(first))
