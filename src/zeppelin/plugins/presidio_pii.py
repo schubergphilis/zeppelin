@@ -492,7 +492,9 @@ def _recover_name_spans(text: str, start: int, end: int) -> list[tuple[int, int]
             if len(run) < 2:
                 continue
             run_start, run_end = run[0][0], run[-1][1]
-            if PresidioPiiPlugin._validate_person_name(line[run_start:run_end]):
+            name = line[run_start:run_end]
+            # J.Bakker: initials against the surname make one word for the single-word rule.
+            if len(name.split()) >= 2 and PresidioPiiPlugin._validate_person_name(name):
                 spans.append((line_start + run_start, line_start + run_end))
         line_start += len(line)
     return spans

@@ -46,10 +46,11 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 
 #### Boundary: recovered names in the rest of the pipeline
 
-A recovered name is an ordinary `person-name` finding for every later step. Two consequences:
+A recovered name is an ordinary `person-name` finding for every later step. Three consequences:
 
 - `cross-plugin-dedup` applies. When another plugin reports the same text at the same place (for example `structured_pii` for a name cell in a CSV file), one of the two findings survives, and it can be the recovered one. The place is still reported; its rule id can change from the other plugin's to `person-name`.
 - Context adjustment applies, so the final confidence can be higher than the tier value stated here.
+- The recovered name counts for `co-occurrence-boosting` of `pipeline-context-adjustment`. Findings of other plugins near it can gain confidence, and with that a higher trust level, as next to any other `person-name` finding.
 
 With several configured languages, two models can tag the same name with different boundaries. A run recovered from one model's entity and a different text reported from the other model's entity are then both reported.
 

@@ -1399,6 +1399,8 @@ _RECOVERY_CASES: list[tuple[str, list[str]]] = [
     ("# Klaus M., Jan J.", ["Klaus M.", "Jan J."]),
     ("# Bakker J.P., Mueller K.", ["Bakker J.P.", "Mueller K."]),
     ("# J.p. Bakker", []),
+    ("# J.Bakker", []),
+    ("# J.Bakker x", []),
     ("# J.\tBakker", ["J.\tBakker"]),
     ("self.P.Klaus Mueller", ["Klaus Mueller"]),
     # Markdown emphasis

@@ -5887,3 +5887,9 @@ rule_id = 'person-name'
 match = 'Mueller K.'
 reason = 'Synthetic example name in name-recovery tests, docs or specs'
 path = 'tests/'
+
+[[allow]]
+rule_id = 'person-name'
+match = 'Klaus Mueller_Foo`'
+reason = 'Synthetic example name in name-recovery tests, docs or specs'
+path = 'openspec/'

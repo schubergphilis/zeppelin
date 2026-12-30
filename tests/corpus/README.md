@@ -113,7 +113,7 @@ Identity-provider user export with camelCase column headers: 13 people and a "Te
 - Dutch, English, Indian, Chinese, Japanese, Korean, Russian, Romanian, Ukrainian and Serbian names; postal addresses in European and Asian formats.
 - Cells under `firstName`, `lastName` and `middleName` are reported as `column-inferred-name`, cells under `streetAddress`, `city` and `zipCode` as `column-inferred-address`, all between 0.92 and 0.95. The camelCase headers are recognised (`firstName` is read as `first_name`).
 - Three multi-word name cells (`van der Berg` on line 3, `Bakker-de Groot` on line 4, `Rajesh Kumar` on line 7) are reported as `person-name` by `presidio_pii` instead of as `column-inferred-name`. The model tags `Bakker-de Groot` together with the cells that follow it on the row; the name is recovered from that entity.
-- `Nehru Nagar` on line 7 is reported as `person-name` as well. It is part of the street address `Flat 4B Nehru Nagar` and not a person's name: the model tags it together with the cells that follow it, and the two words are recovered from that entity. The cell is also reported as `column-inferred-address`.
+- `Nehru Nagar` on line 7 is reported as `person-name` as well. It is part of the street address `Flat 4B Nehru Nagar` and not a person's name: the model tags it together with the cells that follow it, and the two words are recovered from that entity. The cell is also reported as `column-inferred-address`. See [Open questions](#open-questions).
 - Rows 8 to 14 use `example.org` addresses; the `email` finding on those rows is the manager's address in the last column.
 - Two phone numbers are not reported: `+31698765432` on line 3 (an unissued range that `phonenumbers` rejects) and the placeholder `+31600000000` on line 15.
 - The "Test User" row (line 15) yields one `column-inferred-name` and nothing else.
@@ -444,6 +444,7 @@ Behaviour that a corpus file was written to show, or that a reader would expect,
 | `code/django_settings.py` line 55 | The `DATABASES` password. | The literal fallback in `os.environ.get('DB_PASSWORD', 'fallback_pass_xyz')` is not reported. |
 | `structured/team_directory.yaml` lines 99, 103 | An ambiguous bare `name:` key starts at 0.35 and reaches 0.45 (LOW) with two PII siblings. | `person-name` at 0.85, confirmed: `presidio_pii` reports the value itself, and that finding replaces the key-inferred one. |
 | `csv/orders_export.csv` line 4 | Postcode and city are part of an address. | `JA Utrecht` (from `3512 JA Utrecht`) is reported as a `person-name` at 0.95. |
+| `csv/idp_users_export.csv` line 7 | A street name is part of an address. | `Nehru Nagar` (from `Flat 4B Nehru Nagar`) is reported as a `person-name` at 0.95, next to the `column-inferred-address` finding for the cell. |
 | `config/application.properties` line 2; `ci/github_actions_deploy.yml` line 2 | An author named in a comment. | `Jan de Vries` is not reported on these two lines, and is reported as `person-name` on comparable lines of other files. |
 
 ## Known Detection Gaps
