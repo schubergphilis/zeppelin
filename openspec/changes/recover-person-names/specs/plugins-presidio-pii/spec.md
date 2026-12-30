@@ -4,16 +4,22 @@
 
 ### Requirement: name-recovery
 
-When a multi-word PERSON entity fails `name-validation`, the system SHALL report each name run inside that entity that has two or more words and passes `name-validation` on its own, as a `person-name` finding whose text is the run. The entity as a whole stays rejected. A PERSON entity that passes `name-validation` SHALL be reported as before, with its text unchanged: recovery does not run for it.
+When a multi-word PERSON entity fails `name-validation`, the system SHALL report each name run inside that entity that has two or more words and passes `name-validation` on its own, as a `person-name` finding whose text is the run. The entity as a whole stays rejected. A PERSON entity that passes `name-validation` SHALL be reported by this plugin as before, with its text unchanged: recovery does not run for it.
+
+#### Rule: what a word is
+
+- A **word** is an unbroken sequence of letters. An apostrophe (`'` or `’`) or a hyphen between two letters is part of the word (`O'Brien`, `Bakker-de`). The connector `'t`, also written `’t`, is a word.
+- Letters joined to a digit or an underscore, directly or through a hyphen, are not a word (`Zq8R7x`, `SEEN_PRS`, the `RFC` of `RFC-2231`).
+- **Initials**: upper-case letters that are each followed by a period, optionally joined by a hyphen, and followed by whitespace or the end of the line, are one word that includes the periods (`H.`, `J.P.`, `K.-H.`).
+- **Possessive**: a word that ends in `'s` or `’s` is taken without that ending, and ends the run it is in (`Jan de Vries's code` gives `Jan de Vries`).
+- **Written-out escapes**: a backslash followed by `n`, `r` or `t` is a separator, not a letter. It ends a run (`"line\nJan de Vries"` in a string literal gives `Jan de Vries`).
 
 #### Rule: what a name run is
 
-- A **word** is an unbroken sequence of letters. An apostrophe or a hyphen between two letters is part of the word (`O'Brien`, `Bakker-de`). The connector `'t` is a word. Letters directly next to a digit or an underscore are not a word (`Zq8R7x`, `SEEN_PRS`).
-- A word is **name-like** when its first letter is upper case, or when it is one of the connectors of `name-validation` (compared case-insensitively).
-- A **name run** is a longest possible sequence of name-like words on one line with only spaces or tabs between them. A word that is not name-like, any other character between two words, and the end of the line each end the run.
-- **Initials**: one upper-case letter followed by a period, and then by whitespace or the end of the line, is a word that includes the period, and the period does not end the run (`Klaus H. Mueller`).
+- A word is **name-like** when its first letter is upper case or it is one of the connectors of `name-validation` (compared case-insensitively, `’` read as `'`), and it is not longer than the word length `name-validation` allows.
+- A **name run** is a longest possible sequence of name-like words on one line with only whitespace between them (space, tab, no-break space). A word that is not name-like, any other character between two words, and the end of the line each end the run.
 - Lower-case connectors at the end of a run are dropped (`Jan de Vries van` gives `Jan de Vries`). Connectors at the start are kept (`van der Berg`).
-- The run's text is taken from the file as written, from the first character of its first word to the last character of its last word.
+- The run's text is taken from the file as written, from the first character of its first word to the last character of its last word. `name-validation` is applied to that text with `’` read as `'`.
 
 #### Rule: the finding for a name run
 
@@ -25,17 +31,35 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 #### Boundary: what recovery does not do
 
 - It does not find a name the model did not tag: with no PERSON entity there is nothing to recover from.
+- It does not look outside the entity. When the model ends the entity inside a name (`Pieter van '` of `Pieter van 't Hof`), only the part inside the entity is considered.
 - A run of one word is not reported, as for any single-word PERSON match.
-- A name in lower case, and a name whose parts are separated by punctuation inside the entity (`Mueller, Klaus`), give no run of two words.
+- A name in lower case gives no run.
+- A name written as `Surname, Given` is split at the comma. Each side is reported only if it is a run of two words on its own: `Mueller, Klaus` gives nothing, `de Vries, Jan` gives `de Vries`, `Mueller, Klaus Peter` gives `Klaus Peter`.
+- A particle that is not a connector of `name-validation` ends the run (`Jan aan de Stegge` gives `de Stegge`), and so does a word over the length limit, including a long hyphenated surname.
 - A capitalised word next to the name is part of the run and of the reported text (`TODO Klaus Mueller`).
 - An entity that passes `name-validation` is not narrowed: `REM Klaus Mueller` stays the reported text when the model tagged it that way.
 - LOCATION entities are not recovered.
+
+#### Boundary: recovered names in the rest of the pipeline
+
+A recovered name is an ordinary `person-name` finding for every later step. Two consequences:
+
+- `cross-plugin-dedup` applies. When another plugin reports the same text at the same place (for example `structured_pii` for a name cell in a CSV file), one of the two findings survives, and it can be the recovered one. The place is still reported; its rule id can change from the other plugin's to `person-name`.
+- Context adjustment applies, so the final confidence can be higher than the tier value stated here.
+
+With several configured languages, two models can tag the same name with different boundaries. A run recovered from one model's entity and a different text reported from the other model's entity are then both reported.
 
 #### Scenario: name behind a comment marker
 
 - GIVEN a file whose only line is `# Klaus von Braun`, for which the model returns the PERSON entity `# Klaus von Braun`
 - WHEN the Presidio scanner runs with default config
 - THEN one person-name finding is produced with text `Klaus von Braun`, line 1 and confidence 0.70
+
+#### Scenario: comment and list markers in front of a name
+
+- GIVEN each of the PERSON entities `-- Klaus Mueller`, `// Klaus Mueller`, `* Klaus Mueller`, `- Klaus Mueller`, `--Klaus Mueller`, `#Klaus Mueller` and `@Klaus Mueller`
+- WHEN the entity is processed
+- THEN one finding is produced with text `Klaus Mueller`
 
 #### Scenario: marker on both sides
 
@@ -51,13 +75,13 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 
 #### Scenario: entity that runs into the next line
 
-- GIVEN the text `Klaus Mueller\nreturn result` and a PERSON entity covering all of it
+- GIVEN the text `Klaus Mueller\nreturn result` (two lines) and a PERSON entity covering all of it
 - WHEN the entity is processed
 - THEN one finding is produced with text `Klaus Mueller` on line 1
 
 #### Scenario: name on the second line of an entity
 
-- GIVEN the text `see below\nKlaus Mueller` and a PERSON entity covering all of it
+- GIVEN the text `see below\nKlaus Mueller` (two lines) and a PERSON entity covering all of it
 - WHEN the entity is processed
 - THEN one finding is produced with text `Klaus Mueller` on line 2
 
@@ -67,11 +91,11 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 - WHEN the entity is processed
 - THEN two findings are produced, with texts `Klaus Mueller` and `Jan Jansen`
 
-#### Scenario: initial inside a name
+#### Scenario: initials
 
-- GIVEN the PERSON entity `Klaus H. Mueller <`
+- GIVEN each of the PERSON entities `Klaus H. Mueller <`, `-- J.P. de Vries` and `# K.-H. Mueller`
 - WHEN the entity is processed
-- THEN one finding is produced with text `Klaus H. Mueller`
+- THEN one finding is produced, with text `Klaus H. Mueller`, `J.P. de Vries` and `K.-H. Mueller` respectively
 
 #### Scenario: token with digits next to a name
 
@@ -79,11 +103,47 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 - WHEN the entity is processed
 - THEN one finding is produced with text `Klaus Mueller`
 
+#### Scenario: capitalised stub of a numbered identifier
+
+- GIVEN the PERSON entity `An RFC-2231-formatted`
+- WHEN the entity is processed
+- THEN no finding is produced
+
 #### Scenario: name inside call syntax
 
 - GIVEN the line `author = get("Jan de Vries")` and the PERSON entity `get("Jan de Vries")`
 - WHEN the entity is processed
+- THEN one finding is produced with text `Jan de Vries` and confidence 0.85
+
+#### Scenario: written-out newline in a string literal
+
+- GIVEN a line holding the string literal `"line\nJan de Vries"`, where `\n` is a backslash and the letter n, and a PERSON entity covering the literal's content
+- WHEN the entity is processed
 - THEN one finding is produced with text `Jan de Vries`
+
+#### Scenario: possessive
+
+- GIVEN the PERSON entity `# Jan de Vries's code`
+- WHEN the entity is processed
+- THEN one finding is produced with text `Jan de Vries`
+
+#### Scenario: over-long word next to a name
+
+- GIVEN the PERSON entity `Klaus Mueller Softwareentwicklungsabteilung`
+- WHEN the entity is processed
+- THEN one finding is produced with text `Klaus Mueller`
+
+#### Scenario: typographic apostrophe in a connector
+
+- GIVEN the PERSON entity `Pieter van ’t Hof`
+- WHEN the entity is processed
+- THEN one finding is produced with text `Pieter van ’t Hof`
+
+#### Scenario: no-break space between name parts
+
+- GIVEN the PERSON entity `# Klaus Mueller` in which the character between `Klaus` and `Mueller` is U+00A0
+- WHEN the entity is processed
+- THEN one finding is produced whose text is `Klaus`, U+00A0, `Mueller`
 
 #### Scenario: lower-case connector after the name
 
@@ -91,17 +151,23 @@ When a multi-word PERSON entity fails `name-validation`, the system SHALL report
 - WHEN the entity is processed
 - THEN one finding is produced with text `Jan de Vries`
 
+#### Scenario: surname before given name
+
+- GIVEN the PERSON entity `# de Vries, Jan`
+- WHEN the entity is processed
+- THEN one finding is produced with text `de Vries` and confidence 0.52
+
 #### Scenario: label on the line gives Tier 1
 
 - GIVEN the line `# Author: Klaus von Braun` and a PERSON entity covering all of it
 - WHEN the entity is processed
 - THEN one finding is produced with text `Klaus von Braun` and confidence 0.85
 
-#### Scenario: technical terms are penalised
+#### Scenario: a technical term is penalised
 
-- GIVEN the PERSON entity `# Setup Terraform` with default `technical_terms`
+- GIVEN the PERSON entity `# Jan Lambda` with default `technical_terms`
 - WHEN the entity is processed
-- THEN the finding for `Setup Terraform` has confidence 0.35
+- THEN the finding for `Jan Lambda` has confidence 0.45
 
 #### Scenario: low NER score caps a recovered name
 
